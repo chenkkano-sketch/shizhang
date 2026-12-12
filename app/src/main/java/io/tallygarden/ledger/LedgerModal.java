@@ -2,6 +2,7 @@ package io.tallygarden.ledger;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -42,13 +43,13 @@ final class LedgerModal extends Dialog {
         }
     }
 
-    private final Activity host;
+    private final Context host;
     private final LinearLayout panel, content;
     final LinearLayout body;
     final boolean dark, compact;
     final int ink, muted, paper, tile, accent, primary, tint, danger;
 
-    LedgerModal(Activity host, String title) {
+    LedgerModal(Context host, String title) {
         super(host);
         this.host = host;
         dark = ThemeColors.dark(host);
@@ -97,16 +98,30 @@ final class LedgerModal extends Dialog {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         window.setWindowAnimations(R.style.LedgerModalMotion);
-        int width = host.getWindow().getDecorView().getWidth();
-        if (width <= 0) width = host.getResources().getDisplayMetrics().widthPixels;
-        window.setLayout(Math.min(dp(372), width - dp(36)), -2);
+        window.setLayout(Math.min(dp(372), hostWidth(host) - dp(36)), -2);
+    }
+
+    static int hostWidth(Context host) {
+        if (host instanceof Activity) {
+            int width = ((Activity) host).getWindow().getDecorView().getWidth();
+            if (width > 0) return width;
+        }
+        return host.getResources().getDisplayMetrics().widthPixels;
     }
 
     @Override public void show() {
-        if (!host.isFinishing() && !host.isDestroyed()) super.show();
+        if (host instanceof AutoBookingOverlay) {
+            ((AutoBookingOverlay) host).showChild(this, super::show);
+            return;
+        }
+        if (host instanceof Activity) {
+            Activity activity = (Activity) host;
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+        }
+        super.show();
     }
 
-    static void confirm(Activity host, Mark mark, String title, String message,
+    static void confirm(Context host, Mark mark, String title, String message,
                         String cancel, String confirm, Runnable done) {
         LedgerModal modal = new LedgerModal(host, title);
         modal.describe(mark, message);
@@ -150,7 +165,7 @@ final class LedgerModal extends Dialog {
         return modal;
     }
 
-    static void edit(Activity host, String title, String hint, String initial, int limit,
+    static void edit(Context host, String title, String hint, String initial, int limit,
                      String submit, Consumer<String> done) {
         LedgerModal modal = new LedgerModal(host, title);
         EditText field = new EditText(host);
@@ -217,7 +232,7 @@ final class LedgerModal extends Dialog {
         body.addView(row, size);
     }
 
-    void actions(String cancel, String confirm, boolean destructive, Runnable onConfirm) {
+    TextView actions(String cancel, String confirm, boolean destructive, Runnable onConfirm) {
         LinearLayout row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER);
         row.setBaselineAligned(false);
@@ -239,6 +254,7 @@ final class LedgerModal extends Dialog {
             row.addView(ok, size);
         }
         panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return ok;
     }
 
     void cancelAction(String label) {

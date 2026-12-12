@@ -13,33 +13,35 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Images.Media;
 
-import java.util.function.Consumer;
-
 /** Watches new image metadata while unlocked. Never opens an image stream. */
 final class ScreenshotObserver extends ContentObserver {
+    interface Listener {
+        void published(long id, long takenAt);
+    }
+
     private static final Uri IMAGES = Media.EXTERNAL_CONTENT_URI;
     private static final String[] COLUMNS = { Media._ID, Media.DISPLAY_NAME, Media.BUCKET_DISPLAY_NAME,
             Media.DATE_ADDED, Media.DATE_TAKEN };
     private static final String[] PATH_COLUMNS = { Media._ID, Media.DISPLAY_NAME, Media.BUCKET_DISPLAY_NAME,
             Media.DATE_ADDED, Media.DATE_TAKEN, Media.RELATIVE_PATH };
-    private static final int[] RETRY_MS = {400, 1000, 2000};
+    private static final int[] RETRY_MS = {400, 1000, 2000, 3000, 4000};
     private final Context context;
     private final ContentResolver resolver;
     private final Handler worker;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Consumer<Uri> onScreenshot;
+    private final Listener listener;
     private final long entered = System.currentTimeMillis();
     private final Runnable scan = this::checkLatest;
     private volatile boolean closed;
     private long lastAdded, lastId = -1, generation = -1;
     private int retry;
 
-    ScreenshotObserver(Context context, Handler worker, Consumer<Uri> onScreenshot) {
+    ScreenshotObserver(Context context, Handler worker, Listener listener) {
         super(worker);
         this.context = context;
         this.resolver = context.getContentResolver();
         this.worker = worker;
-        this.onScreenshot = onScreenshot;
+        this.listener = listener;
         resolver.registerContentObserver(IMAGES, true, this);
         if (Build.VERSION.SDK_INT >= 29) {
             try {
@@ -65,11 +67,19 @@ final class ScreenshotObserver extends ContentObserver {
         if (!closed) worker.postDelayed(this::checkGeneration, 3500);
     }
 
+    static Uri imageUri(long id) {
+        return id > 0 ? ContentUris.withAppendedId(IMAGES, id) : null;
+    }
+
+    void checkPreview() {
+        worker.post(() -> onChange(false));
+    }
+
     @Override public void onChange(boolean selfChange) {
         if (closed) return;
         retry = 0;
         worker.removeCallbacks(scan);
-        worker.postDelayed(scan, 130);
+        worker.post(scan);
     }
 
     private void checkLatest() {
@@ -86,12 +96,15 @@ final class ScreenshotObserver extends ContentObserver {
                 long added = cursor.getLong(3);
                 // Deleting the latest screenshot must not offer a previous one again.
                 if (added < lastAdded || (added == lastAdded && id <= lastId)) break;
-                if (!ScreenshotRules.matches(cursor.getString(1), cursor.getString(2),
-                        scoped ? cursor.getString(5) : null, added, cursor.getLong(4), entered, now)) continue;
+                String name = cursor.getString(1);
+                long taken = cursor.getLong(4);
+                if (!ScreenshotRules.matches(name, cursor.getString(2),
+                        scoped ? cursor.getString(5) : null, added, taken, entered, now)) continue;
                 lastAdded = added;
                 lastId = id;
+                long capturedAt = ScreenshotRules.captureTime(name, taken);
                 main.post(() -> {
-                    if (!closed) onScreenshot.accept(ContentUris.withAppendedId(IMAGES, id));
+                    if (!closed) listener.published(id, capturedAt);
                 });
                 return;
             }

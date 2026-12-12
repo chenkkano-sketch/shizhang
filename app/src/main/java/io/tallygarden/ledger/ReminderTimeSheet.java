@@ -1,6 +1,6 @@
 package io.tallygarden.ledger;
 
-import android.app.Activity;
+import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -28,7 +28,7 @@ import java.util.function.IntConsumer;
 final class ReminderTimeSheet {
     private static final double FULL_CIRCLE = 2 * Math.PI;
 
-    private final Activity host;
+    private final Context host;
     private final LedgerModal modal;
     private final IntConsumer confirmed;
     private final boolean twelveHour;
@@ -39,15 +39,15 @@ final class ReminderTimeSheet {
     private EditText hourInput, minuteInput;
     private Dial dial;
 
-    static void show(Activity host, int minutes, IntConsumer confirmed) {
+    static void show(Context host, int minutes, IntConsumer confirmed) {
         new ReminderTimeSheet(host, minutes, false, confirmed).open();
     }
 
-    static void showEntry(Activity host, int minutes, IntConsumer confirmed) {
+    static void showEntry(Context host, int minutes, IntConsumer confirmed) {
         new ReminderTimeSheet(host, minutes, true, confirmed).open();
     }
 
-    private ReminderTimeSheet(Activity host, int minutes, boolean twelveHour, IntConsumer confirmed) {
+    private ReminderTimeSheet(Context host, int minutes, boolean twelveHour, IntConsumer confirmed) {
         this.host = host;
         this.twelveHour = twelveHour;
         this.confirmed = confirmed;

@@ -258,7 +258,7 @@ final class ReplicaSettings {
         boolean images = AutoBooking.hasImages(host);
         boolean service = AutoBooking.serviceEnabled(host);
         LinearLayout group = card(20);
-        toggle(group, "scan", "截屏自动记账", "在任意应用截屏并保存到相册后，从右侧询问是否记账。", enabled, true, checked -> {
+        toggle(group, "scan", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
             AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
             build();
             if (checked && !images) AutoBooking.requestImages(host);
@@ -270,7 +270,7 @@ final class ReplicaSettings {
                         : "请选择「允许所有照片」，仅选部分照片无法检测新截屏。",
                 images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
                 () -> AutoBooking.requestImages(host), enabled && !images ? ORANGE : ink);
-        link(permissions, "device", "无障碍服务", service ? "保持截屏监听并显示右侧提示"
+        link(permissions, "device", "无障碍服务", service ? "监听截屏并直接显示记账弹窗"
                         : "在系统无障碍设置中开启「拾账自动记账」。",
                 service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
                 enabled && !service ? ORANGE : ink);
@@ -289,7 +289,7 @@ final class ReplicaSettings {
         }
 
         LinearLayout details = card(18);
-        line(details, "info", "只在本机识别", "拾账不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+        line(details, "info", "只在本机识别", "拾账通过相册检测截屏，也支持小米系统的截屏预览信号。不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
         line(details, "book", "核对后再保存", "在底部弹出的记账界面核对金额、备注和账户，点「完成」保存。选择「否」或忽略提示都不会记账。",
                 "", null, null, false, ink, false);

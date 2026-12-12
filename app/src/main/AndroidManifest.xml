@@ -26,9 +26,6 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/auto_booking" />
         </service>
-        <activity android:name="io.tallygarden.ledger.AutoBookingActivity" android:exported="false"
-            android:theme="@style/AutoBookingTheme" android:taskAffinity=""
-            android:excludeFromRecents="true" android:noHistory="true" android:windowSoftInputMode="adjustResize" />
         <receiver android:name="io.tallygarden.ledger.LedgerReminders$Receiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

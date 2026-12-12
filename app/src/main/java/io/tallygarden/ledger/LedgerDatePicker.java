@@ -1,6 +1,6 @@
 package io.tallygarden.ledger;
 
-import android.app.Activity;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -23,7 +23,7 @@ final class LedgerDatePicker {
     private enum Mode { DAYS, MONTHS, YEARS }
     private static final DateTimeFormatter SUMMARY = DateTimeFormatter.ofPattern("uuuu年M月d日 EEE", Locale.CHINA);
     private static final DateTimeFormatter EDIT = DateTimeFormatter.ofPattern("uuuu/MM/dd", Locale.ROOT);
-    private final Activity host;
+    private final Context host;
     private final LedgerModal modal;
     private final PickerDates dates;
     private final Consumer<LocalDate> done;
@@ -33,17 +33,17 @@ final class LedgerDatePicker {
     private EditText input;
     private FieldError error;
 
-    static void show(Activity host, String title, LocalDate initial, Consumer<LocalDate> done) {
+    static void show(Context host, String title, LocalDate initial, Consumer<LocalDate> done) {
         show(host, title, initial, LocalDate.of(Math.min(1900, initial.getYear()), 1, 1),
                 LocalDate.of(Math.max(2100, initial.getYear()), 12, 31), done);
     }
 
-    static void show(Activity host, String title, LocalDate initial, LocalDate min, LocalDate max,
+    static void show(Context host, String title, LocalDate initial, LocalDate min, LocalDate max,
                      Consumer<LocalDate> done) {
         new LedgerDatePicker(host, title, new PickerDates(initial, min, max), done);
     }
 
-    private LedgerDatePicker(Activity host, String title, PickerDates dates, Consumer<LocalDate> done) {
+    private LedgerDatePicker(Context host, String title, PickerDates dates, Consumer<LocalDate> done) {
         this.host = host;
         this.dates = dates;
         this.done = done;

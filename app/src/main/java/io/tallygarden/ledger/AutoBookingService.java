@@ -2,17 +2,17 @@ package io.tallygarden.ledger;
 
 import android.accessibilityservice.AccessibilityService;
 import android.app.KeyguardManager;
-import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.Toast;
 
@@ -20,7 +20,7 @@ import java.lang.ref.WeakReference;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 
-/** Keeps one MediaStore listener across app switches and hosts the consent overlay. */
+/** Keeps one MediaStore listener across app switches and hosts the screenshot UI. */
 public final class AutoBookingService extends AccessibilityService
         implements SharedPreferences.OnSharedPreferenceChangeListener {
     // All service, settings and overlay callbacks run on the main thread.
@@ -29,6 +29,8 @@ public final class AutoBookingService extends AccessibilityService
     private HandlerThread thread;
     private ScreenshotObserver observer;
     private AutoBookingPrompt prompt;
+    private ScreenshotRequest request;
+    private AutoBookingOverlay booking;
     private String lastCapture = "";
 
     private final BroadcastReceiver screen = new BroadcastReceiver() {
@@ -91,10 +93,26 @@ public final class AutoBookingService extends AccessibilityService
         if (!AutoBooking.enabled(this)) disableSelf();
     }
 
-    // No accessibility events are requested. Screenshots come only from the media library.
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+    // HyperOS can show its preview before publishing the image. Only inspect the
+    // screenshot component and window class, never the event text or window tree.
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (observer == null || event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                || !TextUtils.equals(event.getPackageName(), "com.miui.screenshot")
+                || !TextUtils.equals(event.getClassName(), "android.widget.RelativeLayout") || !ready()) return;
+        long age = SystemClock.uptimeMillis() - event.getEventTime();
+        if (age < 0 || age > 3000) return;
+        long preview = System.currentTimeMillis() - age;
+        if (request != null && request.samePreview(preview)) return;
+        if (booking != null) {
+            // A second preview makes a pending match ambiguous. Keep the first draft editable.
+            booking.stopWaiting();
+            return;
+        }
+        ask(ScreenshotRequest.preview(preview, request));
+        observer.checkPreview();
+    }
 
-    private boolean ready() {
+    boolean ready() {
         return AutoBooking.enabled(this) && AutoBooking.hasImages(this)
                 && getSystemService(PowerManager.class).isInteractive()
                 && !getSystemService(KeyguardManager.class).isKeyguardLocked();
@@ -111,46 +129,73 @@ public final class AutoBookingService extends AccessibilityService
             thread.start();
         }
         try {
-            observer = new ScreenshotObserver(getApplicationContext(), new Handler(thread.getLooper()), this::ask);
+            observer = new ScreenshotObserver(getApplicationContext(), new Handler(thread.getLooper()), this::published);
             notifyStatus();
         } catch (SecurityException | IllegalArgumentException denied) {
             stopWatching();
         }
     }
 
-    private void ask(Uri screenshot) {
+    private void published(long id, long takenAt) {
         if (!ready()) return;
+        long now = System.currentTimeMillis();
+        if (request != null && request.attach(id, takenAt, now)) {
+            // A declined or expired prompt stays dismissed even when the file arrives later.
+            if (booking != null) booking.recognize(ScreenshotObserver.imageUri(id));
+            return;
+        }
+        if (request != null && request.awaitingPublication(now)) {
+            if (request.tooEarly(takenAt)) return;
+            if (takenAt == 0 && prompt == null) {
+                // Never apply consent to an undated row or reopen a dismissed preview for it.
+                request = null;
+                if (booking != null) booking.stopWaiting();
+                return;
+            }
+        }
+        if (booking == null) ask(ScreenshotRequest.published(now, id));
+    }
+
+    private void ask(ScreenshotRequest capture) {
+        if (!ready() || booking != null) return;
         if (prompt != null) prompt.dismiss();
-        boolean test = screenshot == null;
+        boolean test = capture == null;
         if (!test) {
+            request = capture;
             lastCapture = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
             notifyStatus();
         }
         prompt = new AutoBookingPrompt(this, test, accepted -> {
             prompt = null;
-            if (test || !accepted || !ready()) return;
-            Intent open = new Intent(this, AutoBookingActivity.class).setData(screenshot)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            try {
-                startActivity(open);
-            } catch (ActivityNotFoundException | SecurityException unavailable) {
-                Toast.makeText(this, "系统未允许打开拾账，请检查后台弹窗设置", Toast.LENGTH_LONG).show();
+            if (test || !accepted) return;
+            if (!ready()) {
+                Toast.makeText(this, "请解锁手机并检查自动记账和照片访问权限", Toast.LENGTH_LONG).show();
+                return;
             }
+            // A background startActivity can be silently dropped even after a tap on the prompt.
+            booking = new AutoBookingOverlay(this, () -> booking = null);
+            booking.show(ScreenshotObserver.imageUri(capture.mediaId()));
         });
         prompt.show();
     }
 
     private void stopWatching() {
+        request = null;
         if (observer != null) {
             observer.close();
             observer = null;
             notifyStatus();
         }
-        if (prompt != null) prompt.dismiss();
+        dismissOverlays();
     }
 
     @Override public void onInterrupt() {
+        dismissOverlays();
+    }
+
+    private void dismissOverlays() {
         if (prompt != null) prompt.dismiss();
+        if (booking != null) booking.close();
     }
 
     private void disconnect() {

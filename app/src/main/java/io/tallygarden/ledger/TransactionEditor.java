@@ -144,7 +144,7 @@ final class TransactionEditor {
         long pay(long amount, long account, LocalDate date, LocalTime time, String note);
     }
 
-    private final Activity host;
+    private final Context host;
     private final List<Ledger.Account> accounts;
     private final Supplier<List<Ledger.Entry>> history;
     private final Ledger.Entry existing;
@@ -152,7 +152,7 @@ final class TransactionEditor {
     private final Runnable onDelete;
     private final Consumer<TransferDraft> onTransfer;
     private final LongUnaryOperator balances;
-    private final Dialog dialog;
+    private Dialog dialog;
     private float scale;
     private int mode;
     private Category category;
@@ -220,15 +220,15 @@ final class TransactionEditor {
         return show(host, accounts, draft, draft.date, onSave, null, onTransfer, 0, balances);
     }
 
-    static Dialog showRecognized(Activity host, List<Ledger.Account> accounts, Supplier<List<Ledger.Entry>> history,
-                                 AutoBillParser.Result result, long accountId, SaveAction save,
-                                 Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
+    static void showRecognized(Context host, Dialog window, List<Ledger.Account> accounts,
+                               Supplier<List<Ledger.Entry>> history,
+                               AutoBillParser.Result result, long accountId, SaveAction save,
+                               Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
         TransactionEditor editor = new TransactionEditor(host, accounts, null, LocalDate.now(), null, save, null,
                 transfer, accountId, balances, result.income ? INCOME : EXPENSE, history);
         if (result.cents > 0) editor.amount = BigDecimal.valueOf(result.cents, 2).toPlainString();
-        Dialog dialog = editor.open(true);
+        editor.open(window);
         editor.noteValue.setText(result.remark);
-        return dialog;
     }
 
     static Dialog showRepayment(Activity host, List<Ledger.Account> accounts, LocalDate date, long creditAccountId,
@@ -261,7 +261,7 @@ final class TransactionEditor {
         return editor.open();
     }
 
-    private TransactionEditor(Activity host, List<Ledger.Account> accounts, Ledger.Entry existing, LocalDate defaultDay,
+    private TransactionEditor(Context host, List<Ledger.Account> accounts, Ledger.Entry existing, LocalDate defaultDay,
                               ReceiptPresentation receipt, SaveAction onSave, Runnable onDelete, Consumer<TransferDraft> onTransfer,
                               long linkedAccountId, LongUnaryOperator balances, int presetMode,
                               Supplier<List<Ledger.Entry>> history) {
@@ -276,9 +276,7 @@ final class TransactionEditor {
             for (Ledger.Account account : accounts) if (account.id == id) return account.opening;
             return 0;
         };
-        this.dialog = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar);
-        int width = host.getWindow().getDecorView().getWidth();
-        this.scale = (width > 0 ? width : host.getResources().getDisplayMetrics().widthPixels) / 1080f;
+        this.scale = LedgerModal.hostWidth(host) / 1080f;
         boolean isTransfer = existing != null && existing.transfer != 0;
         this.mode = existing == null ? presetMode : isTransfer ? TRANSFER : existing.nativeCents > 0 ? INCOME : EXPENSE;
         this.category = mode == TRANSFER ? TRANSFER_CATEGORY : existing == null ? defaultCategory() : findCategory(existing.displayCategory());
@@ -315,7 +313,7 @@ final class TransactionEditor {
     }
 
     private long defaultAccount() {
-        long remembered = host.getPreferences(Activity.MODE_PRIVATE).getLong("editor-account", 0);
+        long remembered = ThemeColors.settings(host).getLong("editor-account", 0);
         for (Ledger.Account account : accounts) if (account.id == remembered) return account.id;
         for (Ledger.Account account : accounts) if (account.name.equals("支付宝")) return account.id;
         return accounts.get(0).id;
@@ -335,14 +333,17 @@ final class TransactionEditor {
 
     private void rememberAccount() {
         if (accountId <= 0) return;
-        host.getPreferences(Activity.MODE_PRIVATE).edit().putLong("editor-account", accountId).apply();
+        ThemeColors.settings(host).edit().putLong("editor-account", accountId).apply();
     }
 
     private Dialog open() {
-        return open(false);
+        return open(null);
     }
 
-    private Dialog open(boolean bottomSheet) {
+    private Dialog open(Dialog reviewWindow) {
+        // The screenshot flow already has a visible, focusable window showing OCR progress.
+        boolean bottomSheet = reviewWindow != null;
+        dialog = bottomSheet ? reviewWindow : new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar);
         int height = host.getResources().getDisplayMetrics().heightPixels;
         // Leave room for at least one category row, the remark and keypad on shorter screens.
         if (bottomSheet) scale = Math.min(scale, height / 2110f);
@@ -404,7 +405,7 @@ final class TransactionEditor {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         }
-        dialog.show();
+        if (!bottomSheet) dialog.show();
         if (window != null) window.setLayout(-1, -1);
         attachInsets(root);
         return dialog;
@@ -636,7 +637,7 @@ final class TransactionEditor {
     }
 
     private Set<String> customCategoryNames() {
-        return new TreeSet<>(host.getPreferences(Activity.MODE_PRIVATE)
+        return new TreeSet<>(ThemeColors.settings(host)
                 .getStringSet("editor-custom-categories-" + mode, java.util.Collections.emptySet()));
     }
 
@@ -1184,7 +1185,11 @@ final class TransactionEditor {
     }
 
     private void showSaveNotice(String kind, long cents, boolean keepOpen) {
-        Window window = keepOpen ? dialog.getWindow() : host.getWindow();
+        if (!keepOpen && !(host instanceof Activity)) {
+            Toast.makeText(host, "已保存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Window window = keepOpen ? dialog.getWindow() : ((Activity) host).getWindow();
         if (window == null || !(window.getDecorView() instanceof FrameLayout)) return;
         FrameLayout decor = (FrameLayout) window.getDecorView();
         View previous = decor.findViewWithTag(SAVE_NOTICE);

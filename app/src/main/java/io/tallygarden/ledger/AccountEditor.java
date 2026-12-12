@@ -49,12 +49,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class AccountEditor {
     private static final int PAPER = 0xfff1f1f3, INK = 0xff1c1c1e, WHITE = 0xfffefefe;
     private static final int CHIP = 0xffefeff2, GREY = 0xff68696e, HINT = 0xff94959a;
     private static final int BLUE = 0xff1065da;
     private static final int PHOTO_REQUEST = 5172;
+    private static final Pattern BILL_CARD = Pattern.compile("^(.+?)(?:储蓄卡|借记卡|信用卡)?[（(]([0-9]{4})[)）]$");
     private static final Map<Activity, WeakReference<AccountEditor>> OPEN_EDITORS = new WeakHashMap<>();
     private static final String[][] TYPES = {
             {"储蓄卡", "信用卡", "花呗白条"}, {"借记卡", "虚拟卡", "Apple Store"}, {"钱包", "其他"}
@@ -107,6 +110,11 @@ final class AccountEditor {
             this.darkText = darkText;
             this.cardTerms = cardTerms;
         }
+
+        Ledger.Account account() {
+            return new Ledger.Account(id, name, opening, type, suffix, currency, icon, color, trackBalance,
+                    colorEnd, darkText, cardTerms);
+        }
     }
 
     private final Activity host;
@@ -122,6 +130,7 @@ final class AccountEditor {
     private final Map<String, FrameLayout> iconPills = new HashMap<>();
     private final Map<Integer, View> swatches = new HashMap<>();
     private String type, currency, icon;
+    private String importName, importSuffix = "";
     private int color;
     private boolean trackBalance;
     private Integer colorEnd;
@@ -157,6 +166,27 @@ final class AccountEditor {
     static Dialog show(Activity host, Ledger.Account account, long balance, int walletPosition, Consumer<Draft> onSave,
                        Runnable onDelete, String deletionMessage) {
         return new AccountEditor(host, account, balance, walletPosition, onSave, onDelete, deletionMessage).open();
+    }
+
+    static Dialog forImport(Activity host, BillImport.Source source, String method, Consumer<Ledger.Account> select) {
+        AccountEditor editor = new AccountEditor(host, null, 0, 0, draft -> select.accept(draft.account()), null, "");
+        boolean wallet = method == null || method.isEmpty() || method.startsWith("零钱") || method.startsWith("余额");
+        editor.importName = wallet ? source.label + (method == null || method.isEmpty() ? "钱包" : method) : method;
+        if (wallet) editor.type = "钱包";
+        else if (method.contains("信用卡")) editor.type = "信用卡";
+        else if (method.contains("借记卡")) editor.type = "借记卡";
+        else if (method.contains("花呗") || method.contains("白条")) editor.type = "花呗白条";
+        editor.icon = source.label;
+        for (String bank : ICONS[0]) if (editor.importName.contains(bank)) editor.icon = bank;
+        Matcher card = BILL_CARD.matcher(editor.importName);
+        if (!wallet && card.matches()) {
+            editor.importName = card.group(1).trim();
+            editor.importSuffix = card.group(2);
+        }
+        int[] palette = PALETTES[source == BillImport.Source.WECHAT ? 3 : 2];
+        editor.color = palette[1];
+        editor.colorEnd = palette[2];
+        return editor.open();
     }
 
     static boolean handleActivityResult(Activity host, int requestCode, int resultCode, Intent data) {
@@ -222,7 +252,7 @@ final class AccountEditor {
         preview = new PreviewCard(false);
         add(content, preview, 54, 48, 528);
         add(content, fields(), 54, 48, -2);
-        add(content, button("保存", 46, WHITE, INK, 75, this::save), 60, 48, 168);
+        add(content, button(importName == null ? "保存" : "使用此账户", 46, WHITE, INK, 75, this::save), 60, 48, 168);
         if (existing != null && onDelete != null) {
             add(content, button("删除账户", 44, 0xffb83227, Color.TRANSPARENT, 40, this::delete), 19, 48, 107);
         }
@@ -273,11 +303,16 @@ final class AccountEditor {
         Mark arrow = new Mark("back", INK);
         back.addView(arrow, new FrameLayout.LayoutParams(px(59), px(59), Gravity.CENTER));
         row.addView(back, new LinearLayout.LayoutParams(px(138), px(138)));
-        TextView title = text(existing == null ? "添加账户" : "编辑账户", 53, INK, true);
+        TextView title = text(importName != null ? "新建账户" : existing == null ? "添加账户" : "编辑账户", 53, INK, true);
         title.setTypeface(ReferenceAssets.text(host, 700));
         LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(-2, -2);
         titleSize.leftMargin = px(45);
         row.addView(title, titleSize);
+        if (importName != null) {
+            row.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1));
+            row.addView(button("使用此账户", 40, WHITE, BLUE, 64, this::save),
+                    new LinearLayout.LayoutParams(px(286), px(122)));
+        }
         return row;
     }
 
@@ -286,8 +321,10 @@ final class AccountEditor {
         body.setBackground(shape(WHITE, 76));
         body.setElevation(px(10));
         pad(body, 48, 48, 48, 48);
-        nameField = edit(existing == null ? "" : existing.name, "名称，比如「招商银行」「美国区」", false, 30);
-        suffixField = edit(existing == null ? "" : fallback(existing.suffix, ""), "卡号后四位（可不填）", true, 4);
+        String name = existing == null ? "" : existing.name;
+        nameField = edit(importName == null ? name : importName, "名称，比如「招商银行」「美国区」", false, 30);
+        if (importName != null) nameField.setSelectAllOnFocus(true);
+        suffixField = edit(existing == null ? importSuffix : fallback(existing.suffix, ""), "卡号后四位（可不填）", true, 4);
         add(body, nameField, 0, 0, 168);
         nameError = new FieldError(body, nameField);
         add(body, suffixField, 30, 0, 168);
@@ -296,11 +333,16 @@ final class AccountEditor {
         suffixField.addTextChangedListener(observe(() -> preview.update()));
         section(body, "类型", 45);
         add(body, chips(TYPES, typeChips, false), 36, 0, -2);
-        section(body, "币种", 45);
-        add(body, chips(CURRENCIES, currencyChips, true), 36, 0, -2);
-        TextView subtitle = text("虚拟币", 36, GREY, false);
-        add(body, subtitle, 47, 8, 58);
-        add(body, chips(CRYPTO, currencyChips, true), 18, 0, -2);
+        if (importName == null) {
+            section(body, "币种", 45);
+            add(body, chips(CURRENCIES, currencyChips, true), 36, 0, -2);
+            TextView subtitle = text("虚拟币", 36, GREY, false);
+            add(body, subtitle, 47, 8, 58);
+            add(body, chips(CRYPTO, currencyChips, true), 18, 0, -2);
+        } else {
+            section(body, "币种　¥ 人民币", 45);
+            add(body, text("确认导入时才会创建这个账户。", 36, GREY, false), 14, 0, -2);
+        }
         balanceHeading = section(body, "余额", 45);
         add(body, balanceFields(), 49, 0, -2);
         add(body, titledAction("图标", null, "相册选图", "photo", this::pickPhoto), 45, 0, 80);
@@ -329,6 +371,9 @@ final class AccountEditor {
                         }
                     } else {
                         if (key.equals("Apple Store") && !type.equals(key)) trackBalance = false;
+                        if (existing == null && Ledger.Account.isCreditType(key) && !Ledger.Account.isCreditType(type)) {
+                            balance = Math.min(0, balance);
+                        }
                         type = key;
                     }
                     refreshAppearance();
@@ -565,13 +610,17 @@ final class AccountEditor {
         if (suffixField.getVisibility() == View.GONE) suffixError.clear();
         balanceHeading.setText(credit ? "欠款与额度" : "余额");
         trackingTitle.setText(credit ? "跟踪欠款" : "跟踪余额");
-        trackingHelp.setText(credit ? "刷这张卡记支出时欠款自动增加，还款时减少；欠款会算进「欠款」和净资产"
+        if (importName != null) trackingHelp.setText(trackBalance
+                ? "请填写第一笔导入流水发生前的金额，导入后会自动计算收支。"
+                : "只记录收支，不计入账户余额。");
+        else trackingHelp.setText(credit ? "刷这张卡记支出时欠款自动增加，还款时减少；欠款会算进「欠款」和净资产"
                 : "记账时余额自动增减，还会推演哪天不够扣账单；绑卡自动扣的可以关掉");
         toggle.setContentDescription(trackingTitle.getText());
         toggle.setSelected(trackBalance);
         toggle.invalidate();
         balanceRow.setVisibility(trackBalance ? View.VISIBLE : View.GONE);
-        balanceLabel.setText(credit ? "当前欠款" : "当前余额");
+        if (importName == null) balanceLabel.setText(credit ? "当前欠款" : "当前余额");
+        else balanceLabel.setText(credit ? "期初欠款" : "期初余额");
         balanceValue.setText(money(credit ? Math.max(0, -balance) : balance, false));
         limitRow.setVisibility(credit ? View.VISIBLE : View.GONE);
         limitValue.setText(creditLimit == null || creditLimit == 0 ? "未设置" : money(creditLimit, false));
@@ -594,13 +643,13 @@ final class AccountEditor {
 
     private void editBalance() {
         if (Ledger.Account.isCreditType(type)) {
-            WalletInputSheet.amount(host, "当前欠款", currency, Math.max(0, -balance), value -> {
+            WalletInputSheet.amount(host, balanceLabel.getText().toString(), currency, Math.max(0, -balance), value -> {
                 balance = -value;
                 refreshAppearance();
             });
             return;
         }
-        WalletInputSheet.balance(host, "当前余额", currency, balance, value -> {
+        WalletInputSheet.balance(host, balanceLabel.getText().toString(), currency, balance, value -> {
             balance = value;
             refreshAppearance();
         });
@@ -656,11 +705,12 @@ final class AccountEditor {
             onSave.accept(new Draft(existing == null ? 0 : existing.id, opening, balance,
                     name, type, suffix, currency, icon, color, trackBalance, colorEnd, darkText, terms));
             dialog.dismiss();
-            Toast.makeText(host, "已保存", Toast.LENGTH_SHORT).show();
+            if (importName == null) Toast.makeText(host, "已保存", Toast.LENGTH_SHORT).show();
         } catch (SQLiteConstraintException error) {
             nameError.show("账户名称已存在");
         } catch (IllegalArgumentException error) {
-            Toast.makeText(host, fallback(error.getMessage(), "请检查账户资料"), Toast.LENGTH_LONG).show();
+            if (importName != null) nameError.show(error.getMessage());
+            else Toast.makeText(host, fallback(error.getMessage(), "请检查账户资料"), Toast.LENGTH_LONG).show();
         } catch (ArithmeticException error) {
             Toast.makeText(host, "请检查账户余额", Toast.LENGTH_SHORT).show();
         }

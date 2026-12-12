@@ -20,6 +20,8 @@ import android.widget.Toast;
 final class AutoBooking {
     static final int IMAGES_REQUEST = 415;
     static final String ENABLED = "enabled";
+    // Main-thread only. An overlay can save while the ledger activity remains resumed.
+    static int revision;
 
     static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("auto_booking", Context.MODE_PRIVATE);

@@ -30,6 +30,7 @@ import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
+import android.widget.ScrollView;
 
 import org.json.JSONObject;
 
@@ -43,8 +44,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
-import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -54,6 +53,7 @@ import java.util.function.Consumer;
  */
 final class OverviewHero extends View {
     static final int TOP_INTERACTION_INSET_DP = 32;
+    private static final int CACHED_DAYS = 14;
     private static final float WIDTH = 1000f;
     private static final float HEIGHT = 915f;
     private static final float CENTER = WIDTH / 2f;
@@ -91,8 +91,19 @@ final class OverviewHero extends View {
     private final RectF paperBounds = new RectF(PAPER_LEFT, PAPER_TOP,
             PAPER_LEFT + PAPER_WIDTH, PAPER_TOP + PAPER_HEIGHT);
     private final Bitmap[] papers = new Bitmap[Paper.values().length];
-    private final LruCache<Long, Receipt> receipts = new LruCache<>(14);
-    private final Map<Long, Day> days = new HashMap<>();
+    private int paperWidth;
+    private final LruCache<Long, Receipt> receipts = new LruCache<>(CACHED_DAYS);
+    private final Map<Long, List<Ledger.Entry>> entriesByDay = new HashMap<>();
+    // Ruler ticks only need the index. Resolve amounts and merchant badges for dates near the deck.
+    private final LruCache<Long, Day> summaries = new LruCache<Long, Day>(CACHED_DAYS) {
+        @Override protected Day create(Long date) {
+            List<Ledger.Entry> entries = entriesByDay.get(date);
+            if (entries == null) return null;
+            Day summary = new Day();
+            for (Ledger.Entry entry : entries) summary.add(entry);
+            return summary;
+        }
+    };
     private final Map<Long, List<Ledger.Occurrence>> upcoming = new HashMap<>();
     private final List<Long> receiptDays = new ArrayList<>();
     private final Map<String, CategoryCatalog.Item> expenseCategories = new HashMap<>();
@@ -130,9 +141,10 @@ final class OverviewHero extends View {
     private boolean dragging;
     private boolean rulerTouch;
     private boolean suppressTicketClick;
+    private final Runnable showTicketPress = () -> animatePress(true);
 
     OverviewHero(Context context, LocalDate date, List<Ledger.Entry> entries, JSONObject originalTransactions,
-            BiConsumer<OverviewHero, LocalDate> onDateChanged) {
+            List<Ledger.Occurrence> projections, BiConsumer<OverviewHero, LocalDate> onDateChanged) {
         super(context);
         this.originalTransactions = originalTransactions;
         this.onDateChanged = onDateChanged;
@@ -154,14 +166,18 @@ final class OverviewHero extends View {
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         topInteractionInset = Math.round(TOP_INTERACTION_INSET_DP * getResources().getDisplayMetrics().density);
         for (Ledger.Entry entry : entries) {
-            if (entry.transfer == 0) days.computeIfAbsent(entry.date.toEpochDay(), key -> new Day()).add(entry);
+            if (entry.transfer != 0) continue;
+            entriesByDay.computeIfAbsent(entry.date.toEpochDay(), key -> new ArrayList<>(4)).add(entry);
+        }
+        for (Ledger.Occurrence occurrence : projections) {
+            upcoming.computeIfAbsent(occurrence.date.toEpochDay(), key -> new ArrayList<>()).add(occurrence);
         }
         refreshReceiptDays();
         fanShadow = new RadialGradient(CENTER, 603, 435,
                 new int[]{0x56362722, 0x27362722, 0x00362722},
                 new float[]{0f, .57f, 1f}, Shader.TileMode.CLAMP);
-        selectedDate = Objects.requireNonNull(date);
-        datePosition = positionOf(date.toEpochDay());
+        selectedDate = LocalDate.ofEpochDay(nearestDay(positionOf(date.toEpochDay())));
+        datePosition = positionOf(selectedDate.toEpochDay());
         setClickable(true);
         setFocusable(true);
         updateAccessibility();
@@ -175,33 +191,28 @@ final class OverviewHero extends View {
         onDatePreview = listener;
     }
 
-    void setUpcoming(List<Ledger.Occurrence> projections) {
-        upcoming.clear();
-        for (Ledger.Occurrence occurrence : projections) {
-            upcoming.computeIfAbsent(occurrence.date.toEpochDay(), key -> new ArrayList<>()).add(occurrence);
-        }
-        refreshReceiptDays();
-        selectedDate = LocalDate.ofEpochDay(nearestDay(datePosition));
-        datePosition = positionOf(selectedDate.toEpochDay());
-        receipts.evictAll();
-        updateAccessibility();
-        invalidate();
-    }
-
     LocalDate selectedDate() {
         return selectedDate;
     }
 
+    boolean canReuse(LocalDate date, LocalDate currentDay) {
+        return today == currentDay.toEpochDay() && dark == ThemeColors.dark(getContext())
+                && hidden == ThemeColors.hidden(getContext()) && settle == null
+                && selectedDate.equals(date) && datePosition == positionOf(date.toEpochDay());
+    }
+
     private void refreshReceiptDays() {
-        TreeSet<Long> available = new TreeSet<>(days.keySet());
-        available.addAll(upcoming.keySet());
-        available.add(today);
         receiptDays.clear();
-        receiptDays.addAll(available);
+        receiptDays.addAll(entriesByDay.keySet());
+        for (Long day : upcoming.keySet()) {
+            if (!entriesByDay.containsKey(day)) receiptDays.add(day);
+        }
+        if (!entriesByDay.containsKey(today) && !upcoming.containsKey(today)) receiptDays.add(today);
+        Collections.sort(receiptDays);
     }
 
     boolean hasEntriesOn(LocalDate day) {
-        return days.containsKey(day.toEpochDay());
+        return entriesByDay.containsKey(day.toEpochDay());
     }
 
     Ledger.Occurrence upcomingOn(LocalDate day) {
@@ -211,17 +222,17 @@ final class OverviewHero extends View {
 
     int[] backdropPalette(LocalDate day) {
         long id = day.toEpochDay();
-        if (id != today && !days.containsKey(id) && !upcoming.containsKey(id)) {
+        if (id != today && !entriesByDay.containsKey(id) && !upcoming.containsKey(id)) {
             long nearby = nearestDay(positionOf(id));
             if (Math.abs(nearby - id) > 1) {
                 return dark ? PageBackdrop.DARK_OVERVIEW_IDLE : PageBackdrop.OVERVIEW_IDLE;
             }
             id = nearby;
         }
-        if (id == today && !days.containsKey(id) && !upcoming.containsKey(id)) {
+        if (id == today && !entriesByDay.containsKey(id) && !upcoming.containsKey(id)) {
             return dark ? PageBackdrop.DARK_WARM : PageBackdrop.OVERVIEW_WARM;
         }
-        Day payments = days.get(id);
+        Day payments = summaries.get(id);
         if (payments == null) {
             String service = ruleIdentity(upcoming.get(id).get(0).rule);
             if (service.startsWith("icloud")) {
@@ -269,9 +280,44 @@ final class OverviewHero extends View {
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec));
     }
 
+    // The deck is measured before the scroll layer. Leave an unpainted hit area over its
+    // exposed part so ScrollView still arbitrates vertical swipes and cancels pending taps.
+    View scrollSpace(ScrollView scroll) {
+        View space = new View(getContext()) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                setMeasuredDimension(OverviewHero.this.getMeasuredWidth(), OverviewHero.this.getMeasuredHeight());
+            }
+
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                float offset = scroll.getScrollY() - scroll.getChildAt(0).getTranslationY();
+                event.offsetLocation(0, -offset);
+                try {
+                    boolean wasDragging = dragging;
+                    boolean handled = handleGesture(event);
+                    if (dragging != wasDragging) scroll.requestDisallowInterceptTouchEvent(dragging);
+                    return handled;
+                } finally {
+                    event.offsetLocation(0, offset);
+                }
+            }
+        };
+        space.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return space;
+    }
+
+    // Only share the unprinted paper textures. The first layout checks the new view's width.
+    void inheritPapers(OverviewHero previous) {
+        if (previous == null || previous.getContext() != getContext() || previous.dark != dark) return;
+        if (getWidth() != 0 && getWidth() != previous.paperWidth) return;
+        paperWidth = previous.paperWidth;
+        System.arraycopy(previous.papers, 0, papers, 0, papers.length);
+    }
+
     @Override
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-        if (width != oldWidth) java.util.Arrays.fill(papers, null);
+        if (width == paperWidth) return;
+        java.util.Arrays.fill(papers, null);
+        paperWidth = width;
     }
 
     @Override
@@ -323,7 +369,7 @@ final class OverviewHero extends View {
         float strength = 1 - smoothstep(distance * 1.57f);
         if (strength < .996f) {
             long day = receiptDays.get(slot);
-            Day summary = days.get(day);
+            Day summary = summaries.get(day);
             List<Ledger.Occurrence> schedule = upcoming.get(day);
             Paper tint = tintOf(summary, schedule);
             boolean subduedPaper = summary != null && (tint == Paper.SKY || tint == Paper.AQUA || tint == Paper.LILAC);
@@ -498,7 +544,7 @@ final class OverviewHero extends View {
                 paint.setStrokeWidth(3.5f);
                 canvas.drawCircle(x, 895, 9.1f, paint);
                 paint.setStyle(Paint.Style.FILL);
-            } else if (days.containsKey(date)) {
+            } else if (entriesByDay.containsKey(date)) {
                 paint.setColor(whiteWithAlpha(.86f * opacity));
                 canvas.drawCircle(x, 895, 6.2f, paint);
             } else if (upcoming.containsKey(date)) {
@@ -530,7 +576,7 @@ final class OverviewHero extends View {
     private Receipt receipt(long day) {
         Receipt cached = receipts.get(day);
         if (cached != null) return cached;
-        Day summary = days.get(day);
+        Day summary = summaries.get(day);
         List<Ledger.Occurrence> due = upcoming.get(day);
         LocalDate date = LocalDate.ofEpochDay(day);
         Receipt receipt;
@@ -687,8 +733,12 @@ final class OverviewHero extends View {
                 (int) (Color.green(color) * .90f), (int) (Color.blue(color) * .90f));
     }
 
-    @Override
-    public boolean onTouchEvent(MotionEvent event) {
+    // Direct touches on the background (for example above a pinned panel) aren't card taps.
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        return false;
+    }
+
+    private boolean handleGesture(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 float area = (event.getY() - topInteractionInset) * HEIGHT / Math.max(1, getHeight() - topInteractionInset);
@@ -704,7 +754,9 @@ final class OverviewHero extends View {
                 downPosition = datePosition;
                 downDeckPosition = deckPosition(datePosition);
                 dragging = false;
-                if (!rulerTouch && !suppressTicketClick) animatePress(true);
+                if (!rulerTouch && !suppressTicketClick) {
+                    postDelayed(showTicketPress, ViewConfiguration.getTapTimeout());
+                }
                 velocity = VelocityTracker.obtain();
                 velocity.addMovement(event);
                 return true;
@@ -721,7 +773,6 @@ final class OverviewHero extends View {
                         cancelSettle();
                     }
                     dragging = true;
-                    getParent().requestDisallowInterceptTouchEvent(true);
                     animatePress(false);
                 }
                 if (dragging) {
@@ -760,7 +811,9 @@ final class OverviewHero extends View {
             case MotionEvent.ACTION_CANCEL:
                 if (activePointer == MotionEvent.INVALID_POINTER_ID) return false;
                 releaseTouch();
-                animateTo(cancelTouchDay);
+                if (cancelTouchDay != selectedDate.toEpochDay() || datePosition != positionOf(cancelTouchDay)) {
+                    animateTo(cancelTouchDay);
+                }
                 return true;
             default:
                 return activePointer != MotionEvent.INVALID_POINTER_ID;
@@ -774,9 +827,11 @@ final class OverviewHero extends View {
     }
 
     private void animatePress(boolean pressed) {
+        if (!pressed) removeCallbacks(showTicketPress);
         float target = pressed ? 1f : 0f;
         if (pressAnimator != null) pressAnimator.cancel();
-        if (ticketPress == target || !ValueAnimator.areAnimatorsEnabled()) {
+        if (ticketPress == target) return;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
             ticketPress = target;
             invalidate();
             return;
@@ -792,7 +847,6 @@ final class OverviewHero extends View {
     }
 
     private void releaseTouch() {
-        if (dragging && getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
         activePointer = MotionEvent.INVALID_POINTER_ID;
         dragging = false;
         suppressTicketClick = false;
@@ -1020,7 +1074,7 @@ final class OverviewHero extends View {
     }
 
     private void updateAccessibility() {
-        Day summary = days.get(selectedDate.toEpochDay());
+        Day summary = summaries.get(selectedDate.toEpochDay());
         Ledger.Occurrence scheduled = upcomingOn(selectedDate);
         String body = summary != null ? summary.visibleCount() + " 笔流水"
                 : scheduled != null ? scheduled.rule.name + " 待扣" : "没有流水，记一笔";

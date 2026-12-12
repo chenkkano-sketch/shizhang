@@ -589,7 +589,7 @@ final class Ledger extends SQLiteOpenHelper {
         return keys;
     }
 
-    int importBills(BillImport bill, Map<String, Long> mapping) {
+    int importBills(BillImport bill, Map<String, Account> mapping) {
         CategoryCatalog catalog = new CategoryCatalog(context);
         Map<String, String> income = new HashMap<>(), expense = new HashMap<>();
         for (CategoryCatalog.Item item : catalog.items(true)) income.put(item.id, item.name);
@@ -602,14 +602,24 @@ final class Ledger extends SQLiteOpenHelper {
             JSONObject transactions = objectChild(objectChild(archive, "_shizhangSourceRows"), "txns");
             // Another import may have finished while this preview was open.
             Set<String> seen = importedBillKeys(transactions);
-            Set<Long> available = new HashSet<>();
-            for (Account account : accounts()) if ("CNY".equals(account.currency)) available.add(account.id);
+            Map<Long, String> available = new HashMap<>();
+            for (Account account : accounts()) if ("CNY".equals(account.currency)) available.put(account.id, account.name);
+            Map<String, Long> created = new HashMap<>();
             int added = 0;
             for (BillImport.Row row : bill.rows) {
                 if (!seen.add(row.key)) continue;
-                long account = mapping.getOrDefault(row.method, UNASSIGNED_ACCOUNT);
-                if (account == UNASSIGNED_ACCOUNT && available.add(account)) ensureUnassignedAccount(db);
-                if (!available.contains(account)) throw new IllegalArgumentException("所选人民币账户已变更，请重新导入");
+                Account target = mapping.get(row.method);
+                if (target == null || target.id < 0 || !"CNY".equals(target.currency)) {
+                    throw new IllegalArgumentException("请为每种支付方式选择人民币账户");
+                }
+                long account = target.id;
+                if (account == 0) {
+                    // Create a shared draft only once, and only when a new receipt actually needs it.
+                    account = created.computeIfAbsent(target.name,
+                            name -> saveAccountValues(0, accountValues(target, target.opening)));
+                } else if (!target.name.equals(available.get(account))) {
+                    throw new IllegalArgumentException("所选人民币账户已变更，请重新导入");
+                }
                 String category = (row.cents > 0 ? income : expense).get(row.categoryId);
                 String note = ReferenceAssets.merchantNote(row.merchant, row.remark);
                 Entry entry = new Entry(0, row.cents, account, 0, row.time.toLocalDate(),

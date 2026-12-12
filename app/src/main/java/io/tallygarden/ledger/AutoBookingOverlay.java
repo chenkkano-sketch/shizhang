@@ -1,0 +1,212 @@
+package io.tallygarden.ledger;
+
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+/** One accepted screenshot. Keep progress, review and pickers on the service's window token. */
+final class AutoBookingOverlay extends ContextThemeWrapper {
+    private static final ExecutorService OCR = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final AutoBookingService service;
+    private final Runnable onClosed;
+    private final Dialog dialog;
+    private final Runnable waitTimeout = this::stopWaiting;
+    private TextView progressLabel;
+    private TextView manual;
+    private Dialog child;
+    private Future<?> work;
+    private Ledger ledger;
+    private List<Ledger.Entry> entries;
+    private boolean closed;
+
+    AutoBookingOverlay(AutoBookingService service, Runnable onClosed) {
+        super(service, R.style.AppTheme);
+        this.service = service;
+        this.onClosed = onClosed;
+        dialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+        dialog.setOnDismissListener(ignored -> close());
+    }
+
+    void show(Uri screenshot) {
+        Window window = dialog.getWindow();
+        window.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+        dialog.setTitle("拾账截屏记账");
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setWindowAnimations(0);
+        if (screenshot == null) {
+            // Keep the system preview interactive while HyperOS finishes saving.
+            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            window.setLayout(-2, -2);
+        }
+        dialog.setContentView(progressView(screenshot == null));
+        try {
+            dialog.show();
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
+            Toast.makeText(this, "无法显示记账窗口，请重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+            close();
+            return;
+        }
+        if (screenshot == null) {
+            progressLabel.setText("正在等待系统保存截屏…");
+            main.postDelayed(waitTimeout, 12_000);
+        } else {
+            recognize(screenshot);
+        }
+    }
+
+    void stopWaiting() {
+        if (closed || work != null || ledger != null || !dialog.isShowing()) return;
+        main.removeCallbacks(waitTimeout);
+        showEditor(new AutoBillParser.Result(0, "", false));
+    }
+
+    void recognize(Uri screenshot) {
+        if (closed || work != null || ledger != null || !dialog.isShowing()) return;
+        main.removeCallbacks(waitTimeout);
+        if (manual != null) manual.setVisibility(View.GONE);
+        progressLabel.setText("正在本机识别截屏…");
+        work = OCR.submit(() -> {
+            AutoBillParser.Result result;
+            try {
+                result = AutoBillParser.parse(AutoBillOcr.recognize(getApplicationContext(), screenshot));
+            } catch (IOException | RuntimeException | LinkageError unavailable) {
+                // A missing device-specific ML Kit native library must still allow manual entry.
+                result = new AutoBillParser.Result(0, "", false);
+            }
+            AutoBillParser.Result draft = result;
+            main.post(() -> {
+                // Cancellation and a completed recognition can already be queued together.
+                if (closed || !dialog.isShowing()) return;
+                showEditor(draft);
+            });
+        });
+    }
+
+    void showChild(Dialog modal, Runnable show) {
+        if (closed || !dialog.isShowing()) return;
+        modal.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+        try {
+            show.run();
+            child = modal;
+            modal.setOnDismissListener(ignored -> {
+                if (child == modal) child = null;
+            });
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
+            Toast.makeText(this, "无法显示弹窗，请重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private View progressView(boolean waiting) {
+        FrameLayout shade = new FrameLayout(this);
+        if (!waiting) {
+            shade.setBackgroundColor(0x33000000);
+            shade.setOnClickListener(view -> close());
+        }
+        LinearLayout message = new LinearLayout(this);
+        message.setGravity(Gravity.CENTER);
+        int unit = Math.round(8 * getResources().getDisplayMetrics().density);
+        message.setPadding(2 * unit, 2 * unit, 2 * unit, 2 * unit);
+        GradientDrawable background = new GradientDrawable();
+        background.setCornerRadius(3 * unit);
+        background.setColor(ThemeColors.surface(this, Color.WHITE));
+        message.setBackground(background);
+        message.addView(new ProgressBar(this), new LinearLayout.LayoutParams(3 * unit, 3 * unit));
+        progressLabel = new TextView(this);
+        progressLabel.setTextColor(ThemeColors.text(this, 0xff1b1b1d));
+        progressLabel.setPadding(unit, 0, 0, 0);
+        message.addView(progressLabel);
+        if (waiting) {
+            manual = new TextView(this);
+            manual.setText("手动填写");
+            manual.setTextColor(ThemeColors.text(this, 0xff0966e9));
+            manual.setPadding(2 * unit, 0, 0, 0);
+            manual.setGravity(Gravity.CENTER);
+            manual.setMinHeight(6 * unit);
+            manual.setOnClickListener(view -> stopWaiting());
+            message.setPadding(2 * unit, unit, 2 * unit, unit);
+            message.addView(manual);
+        }
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        position.bottomMargin = 8 * unit;
+        shade.addView(message, position);
+        return shade;
+    }
+
+    private void showEditor(AutoBillParser.Result draft) {
+        if (!service.ready()) {
+            close();
+            return;
+        }
+        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        ledger = new Ledger(this);
+        entries = ledger.entries();
+        List<Ledger.Account> accounts = ledger.accounts();
+        long remembered = ThemeColors.settings(this).getLong("editor-account", 0);
+        long accountId = Ledger.UNASSIGNED_ACCOUNT;
+        for (Ledger.Account account : accounts) {
+            if (!"CNY".equals(account.currency)) continue;
+            if (accountId == Ledger.UNASSIGNED_ACCOUNT) accountId = account.id;
+            if (account.id == remembered) {
+                accountId = account.id;
+                break;
+            }
+        }
+        TransactionEditor.showRecognized(this, dialog, accounts, () -> entries, draft, accountId,
+                (entry, merchant, remark) -> {
+                    ledger.saveTransaction(entry, merchant, remark);
+                    saved();
+                }, transfer -> {
+                    ledger.saveTransfer(0, transfer.cents, transfer.sourceAccount, transfer.destinationAccount,
+                            transfer.date, transfer.time, transfer.note);
+                    saved();
+                }, id -> {
+                    for (Ledger.Account account : accounts) {
+                        if (account.id == id) return Ledger.accountBalance(account, entries, LocalDate.now());
+                    }
+                    return 0;
+                });
+        if (draft.cents == 0) {
+            Toast.makeText(this, "未能确定金额，请手动填写并核对备注", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saved() {
+        AutoBooking.revision++;
+        entries = ledger.entries();
+    }
+
+    void close() {
+        if (closed) return;
+        closed = true;
+        main.removeCallbacks(waitTimeout);
+        if (work != null) work.cancel(true);
+        if (child != null) child.dismiss();
+        dialog.setOnDismissListener(null);
+        dialog.dismiss();
+        if (ledger != null) ledger.close();
+        onClosed.run();
+    }
+}

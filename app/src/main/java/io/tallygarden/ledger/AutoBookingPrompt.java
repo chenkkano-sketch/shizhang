@@ -62,8 +62,10 @@ final class AutoBookingPrompt extends LinearLayout {
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(dp(230), LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-        params.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
+        // Leave the upper-right corner available for the HyperOS screenshot preview.
+        params.gravity = Gravity.RIGHT | Gravity.BOTTOM;
         params.x = dp(12);
+        params.y = getResources().getDisplayMetrics().heightPixels / 7;
         params.setTitle("拾账自动记账");
         setTranslationX(params.width);
         try {

@@ -1,9 +1,32 @@
 package io.tallygarden.ledger;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 final class ScreenshotRules {
-    static final long MAX_AGE_MS = 12_000;
+    static final long MAX_AGE_MS = 20_000;
+    private static final DateTimeFormatter XIAOMI_TIME = DateTimeFormatter
+            .ofPattern("uuuu-MM-dd-HH-mm-ss-SSS", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
+
+    // HyperOS may timestamp a media row when the preview closes. The timestamp
+    // in the name records the capture itself. Ignore everything after it.
+    static long captureTime(String name, long taken) {
+        if (name != null && name.startsWith("Screenshot_") && name.length() >= 34) {
+            try {
+                return LocalDateTime.parse(name.substring(11, 34), XIAOMI_TIME)
+                        .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            } catch (DateTimeParseException ignored) {
+                // Other devices use different naming conventions.
+            }
+        }
+        // DATE_ADDED is publication time, not evidence that the user accepted this image.
+        return taken < 10_000_000_000L ? taken * 1000 : taken;
+    }
 
     // Match complete folder names or the first part of a generated screenshot filename.
     // An arbitrary substring (e.g. "my_screenshot_guide") is not a capture marker.
