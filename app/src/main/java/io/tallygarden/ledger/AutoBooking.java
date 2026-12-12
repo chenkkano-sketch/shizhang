@@ -50,12 +50,14 @@ final class AutoBooking {
     }
 
     static void openAccessibility(Activity host) {
-        open(host, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "请在系统无障碍设置中开启「拾账自动记账」");
+        open(host, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                "请在系统无障碍设置中开启「" + host.getString(R.string.auto_booking_service) + "」");
     }
 
     static void openAppSettings(Activity host) {
         open(host, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", host.getPackageName(), null)), "请在系统设置中允许拾账访问所有照片");
+                Uri.fromParts("package", host.getPackageName(), null)),
+                "请在系统设置中允许「" + host.getString(R.string.app_name) + "」访问所有照片");
     }
 
     private static void open(Activity host, Intent intent, String fallback) {

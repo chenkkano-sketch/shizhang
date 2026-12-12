@@ -1,6 +1,5 @@
 package io.tallygarden.ledger;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -15,7 +14,7 @@ final class ThemeColors {
                     + "[+−-]?[0-9][0-9,]*(?:\\.[0-9]+)?");
 
     static SharedPreferences settings(Context context) {
-        if (context instanceof Activity) return ((Activity) context).getPreferences(Context.MODE_PRIVATE);
+        // Keep one historical file for the activity and background services, regardless of applicationId.
         return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
     }
 

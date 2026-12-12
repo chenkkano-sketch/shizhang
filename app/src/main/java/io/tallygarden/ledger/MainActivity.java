@@ -89,10 +89,7 @@ public final class MainActivity extends Activity {
 
     private static final int EXPORT_BACKUP = 410, IMPORT_BACKUP = 411;
     private static final int IMPORT_WECHAT = 412, IMPORT_ALIPAY = 413;
-    private static final String ORIGINAL_RELEASES = "https://github.com/MoyerZhang-Claude/cungen-releases";
-    private static final String ORIGINAL_BASELINE = "v0.8.6.1";
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
-    private static final ExecutorService RELEASE_IO = Executors.newSingleThreadExecutor();
     private enum Screen { PRIMARY, SEARCH, ASSISTANT, SETTINGS, YEAR, BILLS, QUICK, DEBTS, DEBT_DETAIL }
 
     private Ledger ledger;
@@ -138,7 +135,6 @@ public final class MainActivity extends Activity {
     private LedgerModal importProgress;
     private BillImportDialog billPreview;
     private boolean openedReminderPermission;
-    private boolean checkingRelease, showReleaseResult;
     private List<Ledger.Entry> entries;
     private List<Ledger.Account> accounts;
     private List<Ledger.Rule> rules;
@@ -233,6 +229,7 @@ public final class MainActivity extends Activity {
         AutoBookingService.refreshPermissions();
         boolean refreshBooking = resumed && (autoBookingRevision != AutoBooking.revision
                 || screen == Screen.SETTINGS && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
+                || settingsPage == ReplicaSettings.Page.STABILITY
                 || settingsPage == ReplicaSettings.Page.ROOT));
         autoBookingRevision = AutoBooking.revision;
         if (resumed) primaryArchive = null;
@@ -248,7 +245,6 @@ public final class MainActivity extends Activity {
                 && !LocalDate.now().toString().equals(prefs().getString("fx_refresh_attempt", ""))) {
             refreshRates(false);
         }
-        if (prefs().getBoolean(ReplicaSettings.CHECK_UPDATES, true)) checkOriginalUpdates(false);
         Display display = getWindowManager().getDefaultDisplay();
         Display.Mode active = display.getMode();
         Display.Mode preferred = active;
@@ -2177,17 +2173,20 @@ public final class MainActivity extends Activity {
     }
 
     private void backFromSettings() {
-        if (settingsPage == ReplicaSettings.Page.ROOT || screenHistory.peek() == Screen.SEARCH) {
+        if (settingsPage == ReplicaSettings.Page.STABILITY) {
+            settingsPage = ReplicaSettings.Page.AUTO_BOOKING;
+        } else if (settingsPage == ReplicaSettings.Page.ROOT || screenHistory.peek() == Screen.SEARCH) {
             closeScreen();
+            return;
         } else {
             settingsPage = ReplicaSettings.Page.ROOT;
-            pageMotion = -1;
-            render();
         }
+        pageMotion = -1;
+        render();
     }
 
     private SharedPreferences prefs() {
-        return getPreferences(MODE_PRIVATE);
+        return ThemeColors.settings(this);
     }
 
     private String baseCurrency() {
@@ -2253,8 +2252,6 @@ public final class MainActivity extends Activity {
             case CLEAR_DEMO: confirmClearDemo(); break;
             case LOAD_DEMO: confirmLoadDemo(); break;
             case TEST_AI: testAssistant(); break;
-            case CHECK_UPDATES: checkOriginalUpdates(true); break;
-            case OPEN_SOURCE: openOriginal(ORIGINAL_RELEASES); break;
             case PREFERENCE_CHANGED: preferenceChanged(arg); break;
             default: break;
         }
@@ -2271,8 +2268,6 @@ public final class MainActivity extends Activity {
         } else if (ReplicaSettings.THEME.equals(key) || ReplicaSettings.HIDE_AMOUNTS.equals(key)
                 || ReplicaSettings.BASE_CURRENCY.equals(key)) {
             render();
-        } else if (ReplicaSettings.CHECK_UPDATES.equals(key) && prefs().getBoolean(key, true)) {
-            checkOriginalUpdates(false);
         }
     }
 
@@ -2493,93 +2488,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void openOriginal(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (android.content.ActivityNotFoundException missing) {
-            Toast.makeText(this, "设备上没有可打开链接的应用", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void checkOriginalUpdates(boolean feedback) {
-        String today = LocalDate.now().toString();
-        if (checkingRelease) {
-            if (feedback) {
-                showReleaseResult = true;
-                Toast.makeText(this, "正在检查原版更新", Toast.LENGTH_SHORT).show();
-            }
-            return;
-        }
-        if (!feedback && today.equals(prefs().getString("release_check_day", ""))) return;
-        checkingRelease = true;
-        showReleaseResult = feedback;
-        prefs().edit().putString("release_check_day", today).apply();
-        RELEASE_IO.execute(() -> {
-            java.net.HttpURLConnection connection = null;
-            try {
-                connection = (java.net.HttpURLConnection) new java.net.URL(
-                        "https://api.github.com/repos/MoyerZhang-Claude/cungen-releases/releases/latest").openConnection();
-                connection.setConnectTimeout(6500);
-                connection.setReadTimeout(6500);
-                connection.setInstanceFollowRedirects(false);
-                if (connection.getResponseCode() != 200) throw new java.io.IOException();
-                try (InputStream body = connection.getInputStream()) {
-                    String release = new JSONObject(ExchangeRates.readBody(body, 128 * 1024))
-                            .getString("tag_name").trim();
-                    boolean newer = compareReleaseVersions(release, ORIGINAL_BASELINE) > 0;
-                    runOnUiThread(() -> finishReleaseCheck(release, newer));
-                }
-            } catch (Exception unavailable) {
-                runOnUiThread(() -> finishReleaseCheck(null, false));
-            } finally {
-                if (connection != null) connection.disconnect();
-            }
-        });
-    }
-
-    private void finishReleaseCheck(String release, boolean newer) {
-        boolean feedback = showReleaseResult;
-        showReleaseResult = false;
-        checkingRelease = false;
-        if (isDestroyed() || isFinishing()) return;
-        if (release == null) {
-            if (feedback) Toast.makeText(this, "暂时无法检查原版发布", Toast.LENGTH_LONG).show();
-        } else if (!newer) {
-            if (feedback) Toast.makeText(this, "当前原版 " + ORIGINAL_BASELINE + " 已是最新版本", Toast.LENGTH_SHORT).show();
-        } else {
-            String skipped = prefs().getString("release_skipped_version", "");
-            if (!feedback && !skipped.isEmpty() && compareReleaseVersions(release, skipped) <= 0) return;
-            String label = release.startsWith("v") || release.startsWith("V") ? release : "v" + release;
-            LedgerModal update = new LedgerModal(this, "发现原版新版本 " + label);
-            update.describe(LedgerModal.Mark.RELEASE, "可在 GitHub Releases 查看更新内容与安装包。");
-            update.actions("稍后", "查看发布页", false, () -> {
-                update.dismiss();
-                openOriginal(ORIGINAL_RELEASES + "/releases/latest");
-            });
-            update.extraAction("跳过此版本", () -> prefs().edit().putString("release_skipped_version", release).apply());
-            update.show();
-        }
-    }
-
-    private static int compareReleaseVersions(String left, String right) {
-        String[] a = releaseParts(left);
-        String[] b = releaseParts(right);
-        for (int index = 0; index < Math.max(a.length, b.length); index++) {
-            int leftPart = index < a.length ? Integer.parseInt(a[index]) : 0;
-            int rightPart = index < b.length ? Integer.parseInt(b[index]) : 0;
-            if (leftPart != rightPart) return Integer.compare(leftPart, rightPart);
-        }
-        return 0;
-    }
-
-    private static String[] releaseParts(String value) {
-        String version = value.trim().replaceFirst("^[vV]", "");
-        if (!version.matches("[0-9]{1,9}(?:\\.[0-9]{1,9}){0,7}")) {
-            throw new IllegalArgumentException("不支持的版本号");
-        }
-        return version.split("\\.");
-    }
-
     private void requestBill(int request) {
         String[] types = request == IMPORT_WECHAT
                 ? new String[]{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -2611,12 +2519,17 @@ public final class MainActivity extends Activity {
 
     private String backupFilename() {
         String date = java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT));
-        return "存根备份-" + date + ".json";
+        return getString(R.string.app_name) + "备份-" + date + ".json";
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ScreenshotFolder.REQUEST) {
+            if (result == RESULT_OK && data != null) ScreenshotFolder.authorize(this, data.getData());
+            if (screen == Screen.SETTINGS) render();
+            return;
+        }
         if (AccountEditor.handleActivityResult(this, request, result, data)) return;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == EXPORT_BACKUP) exportBackup(data.getData());
@@ -2693,7 +2606,7 @@ public final class MainActivity extends Activity {
                 .put("notifyMinutes", LedgerReminders.minutes(this))
                 .put("billReminder", LedgerReminders.enabled(this))
                 .put("autoRecord", prefs().getBoolean(ReplicaSettings.AUTO_POST, true))
-                .put("checkUpdates", prefs().getBoolean(ReplicaSettings.CHECK_UPDATES, true))
+                .put("checkUpdates", prefs().getBoolean(ReplicaSettings.LEGACY_CHECK_UPDATES, false))
                 .put("hideAmounts", ThemeColors.hidden(this))
                 .put("cardFilm", prefs().getBoolean(ReplicaSettings.FILM_ENABLED, true))
                 .put("weatherEnabled", prefs().getBoolean(ReplicaSettings.WEATHER_ENABLED, true))
@@ -2859,7 +2772,7 @@ public final class MainActivity extends Activity {
             restoreBoolean(edit, settings, "fxAuto", ReplicaSettings.AUTO_UPDATE_RATES);
             restoreBoolean(edit, settings, "haptics", ReplicaSettings.VIBRATION);
             restoreBoolean(edit, settings, "autoRecord", ReplicaSettings.AUTO_POST);
-            restoreBoolean(edit, settings, "checkUpdates", ReplicaSettings.CHECK_UPDATES);
+            restoreBoolean(edit, settings, "checkUpdates", ReplicaSettings.LEGACY_CHECK_UPDATES);
             restoreBoolean(edit, settings, "hideAmount", ReplicaSettings.HIDE_AMOUNTS);
             restoreBoolean(edit, settings, "hideAmounts", ReplicaSettings.HIDE_AMOUNTS);
             restoreBoolean(edit, settings, "cardFilm", ReplicaSettings.FILM_ENABLED);

@@ -177,7 +177,8 @@ final class LedgerReminders {
         try {
             activity.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException unavailable) {
-            Toast.makeText(activity, "请在系统的「闹钟和提醒」设置中允许拾账准时提醒", Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, "请在系统的「闹钟和提醒」设置中允许「" + activity.getString(R.string.app_name)
+                    + "」准时提醒", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -444,8 +445,7 @@ final class LedgerReminders {
     }
 
     private static SharedPreferences settings(Context context) {
-        // MainActivity.getPreferences(...) already stores the time under the activity's local class name.
-        return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        return ThemeColors.settings(context);
     }
 
     public static final class Receiver extends BroadcastReceiver {

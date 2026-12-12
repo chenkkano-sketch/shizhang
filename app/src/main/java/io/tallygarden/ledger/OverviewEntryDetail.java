@@ -946,7 +946,7 @@ final class OverviewEntryDetail {
         String service = ReferenceAssets.brandKey(host, rule.service);
         Ledger.Account method = findAccount(rule.account);
         if ("netflix".equals(service) && method != null && "appstore".equals(ReferenceAssets.brandKey(host, method.icon))) {
-            message += "\n\n这里是在拾账里标记，记得去 Netflix 或 App Store 里真正退订。";
+            message += "\n\n这里只会停止「" + host.getString(R.string.app_name) + "」内的记账。请前往 Netflix 或 App Store 退订。";
         }
         LedgerModal.confirm(host, LedgerModal.Mark.STOP, "取消这个周期账单？", message,
                 "再想想", "取消账单", () -> changeBillStatus(Ledger.Rule.Status.CANCELLED));

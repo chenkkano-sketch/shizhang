@@ -40,6 +40,10 @@ final class ScreenshotRules {
     private static final Pattern FOLDER = Pattern.compile(
             "(?:^|[/\\\\])" + MARKER + "(?:$|[/\\\\])", Pattern.CASE_INSENSITIVE);
 
+    static boolean screenshotFolder(String folder) {
+        return folder != null && FOLDER.matcher(folder).matches();
+    }
+
     static boolean matches(String name, String album, long addedSeconds, long takenMillis,
                            long enteredMillis, long now) {
         return matches(name, album, null, addedSeconds, takenMillis, enteredMillis, now);

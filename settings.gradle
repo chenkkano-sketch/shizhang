@@ -18,5 +18,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'Shizhang'
+rootProject.name = 'KuikuiLedger'
 include ':app'

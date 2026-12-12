@@ -1,8 +1,8 @@
 package io.tallygarden.ledger;
 
 import android.app.Dialog;
+import android.content.Context;
 import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
@@ -31,7 +31,8 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AutoBookingService service;
     private final Runnable onClosed;
-    private final Dialog dialog;
+    private final ScreenshotReviewDialog dialog;
+    private ScreenshotCleanup cleanup;
     private final Runnable waitTimeout = this::stopWaiting;
     private TextView progressLabel;
     private TextView manual;
@@ -45,16 +46,14 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         super(service, R.style.AppTheme);
         this.service = service;
         this.onClosed = onClosed;
-        dialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+        dialog = new ScreenshotReviewDialog(this);
         dialog.setOnDismissListener(ignored -> close());
     }
 
     void show(Uri screenshot) {
         Window window = dialog.getWindow();
         window.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-        dialog.setTitle("拾账截屏记账");
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setWindowAnimations(0);
+        dialog.setTitle(getString(R.string.app_name) + " · 截屏记账");
         if (screenshot == null) {
             // Keep the system preview interactive while HyperOS finishes saving.
             window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -65,7 +64,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         try {
             dialog.show();
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
-            Toast.makeText(this, "无法显示记账窗口，请重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "无法显示记账窗口，请重新开启「" + getString(R.string.auto_booking_service) + "」", Toast.LENGTH_LONG).show();
             close();
             return;
         }
@@ -89,6 +88,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         if (manual != null) manual.setVisibility(View.GONE);
         progressLabel.setText("正在本机识别截屏…");
         work = OCR.submit(() -> {
+            ScreenshotCleanup source = ScreenshotFolder.identify(getApplicationContext(), screenshot);
             AutoBillParser.Result result;
             try {
                 result = AutoBillParser.parse(AutoBillOcr.recognize(getApplicationContext(), screenshot));
@@ -100,6 +100,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             main.post(() -> {
                 // Cancellation and a completed recognition can already be queued together.
                 if (closed || !dialog.isShowing()) return;
+                if (draft.cents > 0) cleanup = source;
                 showEditor(draft);
             });
         });
@@ -115,7 +116,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 if (child == modal) child = null;
             });
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
-            Toast.makeText(this, "无法显示弹窗，请重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "无法显示弹窗，请重新开启「" + getString(R.string.auto_booking_service) + "」", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -194,6 +195,13 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     }
 
     private void saved() {
+        // The first successful save consumes this screenshot, even when “再记” keeps the form open.
+        ScreenshotCleanup target = cleanup;
+        cleanup = null;
+        if (target != null) {
+            Context app = getApplicationContext();
+            OCR.execute(() -> ScreenshotFolder.deleteUnchanged(app, target));
+        }
         AutoBooking.revision++;
         entries = ledger.entries();
     }

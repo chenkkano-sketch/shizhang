@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="72dp" android:height="72dp"
+    android:viewportWidth="72" android:viewportHeight="72">
+    <group android:translateX="-18" android:translateY="-18">
+        <!-- The folded end of the green strip passes behind the blue ticket. -->
+        <path android:fillColor="#009B90"
+            android:pathData="M53,43 L70,40 Q77,39 76,46 L74,58 Q73,62 69,64 L57,68 Z M31.1,68 C31.1,72 34.7,72.9 39,71 L38,61 Z" />
+        <group android:rotation="-9" android:pivotX="54" android:pivotY="54">
+            <path android:pathData="M36,39 Q36,32 43,32 H62 Q69,32 69,39 V74 Q69,77 66.8,75.3 L61.7,71.6 Q60.8,71 60,71.6 L53.7,76 Q52.5,76.8 51.3,76 L45,71.6 Q44.2,71 43.3,71.6 L38.2,75.3 Q36,77 36,74 Z">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:type="linear" android:startX="38" android:startY="33"
+                        android:endX="64" android:endY="74"
+                        android:startColor="#389FFF" android:endColor="#1850EB" />
+                </aapt:attr>
+            </path>
+            <path android:strokeColor="#FFFFFF" android:strokeWidth="3.7"
+                android:strokeLineCap="round" android:pathData="M44,41 H60 M44,49 H54" />
+        </group>
+        <path android:fillColor="#1053C2"
+            android:pathData="M36.7,60 Q40,55 46,58 L52,61 Q63,53 69,52.5 L70.45,62 Q61,69 55.5,71 Q52,72.5 48.5,70 L37.52,65 Z" />
+        <path android:pathData="M31.1,68 C30.8,59 37.5,51.2 45,55 L52,58.6 C53.6,59.4 55,59 56.8,57.7 L72,46 Q76,42.9 74.1,40.7 C77.3,42.5 77.7,47.7 75.8,52.2 C74.5,55.4 71,58.3 68,60.6 L57.5,68 C54.8,69.9 52,70 49,68.4 L41,64 C35.8,61.2 30.5,68 33.4,71.5 Q31.1,70.8 31.1,68 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="33" android:startY="69"
+                    android:endX="76" android:endY="45"
+                    android:startColor="#06BC91" android:endColor="#35E6A4" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

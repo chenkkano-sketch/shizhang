@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="bill_accounts_remaining">还有 %1$d 种支付方式需要选择账户。</string>
-    <string name="auto_booking_service">拾账自动记账</string>
-    <string name="auto_booking_description">手机解锁时，拾账通过系统相册检测新截屏，在小米和 Redmi 手机上还会接收系统截屏预览的窗口信号。选择“是”后才在本机识别这张截图，并直接弹出记账窗口。不判断当前应用，不读取页面内容，不主动截屏。</string>
+    <string name="auto_booking_description">手机解锁后，盔盔记账通过系统相册检测新截屏，在小米和 Redmi 手机上还会接收系统截屏预览的窗口信号。选择“是”后才在本机识别这张截图，并直接弹出记账窗口。点击“打开最近任务”可手动锁定应用。此服务不判断当前应用，不读取页面内容，不主动截屏。</string>
 </resources>

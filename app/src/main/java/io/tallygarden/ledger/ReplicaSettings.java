@@ -2,8 +2,10 @@ package io.tallygarden.ledger;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -36,6 +38,7 @@ import android.view.animation.PathInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -51,7 +54,8 @@ import java.util.function.Function;
 /** Settings views delegate operations that act on the ledger or platform to the host. */
 final class ReplicaSettings {
     enum Page {
-        ROOT("设置"), LEDGER("记账"), AUTO_BOOKING("自动记账"), NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
+        ROOT("设置"), LEDGER("记账"), AUTO_BOOKING("自动记账"), STABILITY("稳定运行设置"),
+        NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
         DATA("数据"), APPEARANCE("外观"), EXPERIENCE("体验"), REMINDERS("账单提醒"), ABOUT("关于");
 
         final String title;
@@ -61,7 +65,7 @@ final class ReplicaSettings {
     enum Action {
         EDIT_BUDGET, OPEN_CATEGORIES, OPEN_BILLS, EDIT_START_DATE, REMINDER_TIME,
         REMINDER_TEST, REMINDER_PERMISSION, REMINDER_EXACT_PERMISSION, UPDATE_RATES, MANUAL_RATE, EXPORT_BACKUP, IMPORT_BACKUP,
-        IMPORT_WECHAT, IMPORT_ALIPAY, CLEAR_DEMO, LOAD_DEMO, TEST_AI, CHECK_UPDATES, OPEN_SOURCE, PREFERENCE_CHANGED
+        IMPORT_WECHAT, IMPORT_ALIPAY, CLEAR_DEMO, LOAD_DEMO, TEST_AI, PREFERENCE_CHANGED
     }
 
     static final String WEATHER_ENABLED = "calendar_weather";
@@ -71,7 +75,8 @@ final class ReplicaSettings {
     static final String BASE_CURRENCY = "base_currency";
     static final String NETWORK_ENABLED = "network_enabled";
     static final String AUTO_UPDATE_RATES = "auto_update_rates";
-    static final String CHECK_UPDATES = "check_updates";
+    // Round-trip this field in older backups only. No automatic update source is configured.
+    static final String LEGACY_CHECK_UPDATES = "check_updates";
     static final String AI_ONLINE = "ai_online";
     static final String AUTO_POST = "auto_post_bills";
     static final String HIDE_AMOUNTS = "hide_amounts";
@@ -163,6 +168,7 @@ final class ReplicaSettings {
             case ROOT: showRoot(); break;
             case LEDGER: showLedger(); break;
             case AUTO_BOOKING: showAutoBooking(); break;
+            case STABILITY: showStability(); break;
             case NETWORK: showNetwork(); break;
             case ASSISTANT: showAssistant(); break;
             case EXCHANGE: showExchange(); break;
@@ -218,9 +224,7 @@ final class ReplicaSettings {
 
         LinearLayout network = card(18);
         boolean online = networkAllowed();
-        boolean updates = prefs.getBoolean(CHECK_UPDATES, true);
-        String networkState = online ? "开着" : updates ? "仅查更新" : "关着";
-        link(network, "globe", "联网", "更新汇率、AI 助手、自动检查更新", networkState, () -> open.accept(Page.NETWORK));
+        link(network, "globe", "联网", "更新汇率、AI 助手", online ? "开着" : "关着", () -> open.accept(Page.NETWORK));
         AiGateway.Config config = AiGateway.config(host);
         link(network, "spark", "AI 助手", "DeepSeek、Gemini、OpenAI 兼容",
                 config.keyPresent ? providerName(config.provider) : "未设置", () -> open.accept(Page.ASSISTANT));
@@ -231,7 +235,7 @@ final class ReplicaSettings {
         link(app, "theme", "外观", "深色模式、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
         link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
                 () -> open.accept(Page.EXPERIENCE));
-        link(app, "info", "关于", "版本、更新日志", "", () -> open.accept(Page.ABOUT));
+        link(app, "info", "关于" + host.getString(R.string.app_name), "版本、更新与许可", "", () -> open.accept(Page.ABOUT));
     }
 
     private void showLedger() {
@@ -265,13 +269,23 @@ final class ReplicaSettings {
             else if (checked && !service) AutoBooking.openAccessibility(host);
         });
 
+        boolean cleanup = ScreenshotFolder.selected(host) != null;
+        toggle(group, "trash", "记账后自动删除截图", cleanup
+                        ? "保存成功后永久删除本次识别的截图，不再询问。关闭开关可取消文件夹授权。"
+                        : "开启时请选择 Screenshots 文件夹。保存成功后永久删除本次识别的截图，不再询问。",
+                cleanup, true, checked -> {
+                    if (checked) ScreenshotFolder.choose(host);
+                    else ScreenshotFolder.disable(host);
+                    build();
+                });
+
         LinearLayout permissions = card(18);
         link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏"
                         : "请选择「允许所有照片」，仅选部分照片无法检测新截屏。",
                 images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
                 () -> AutoBooking.requestImages(host), enabled && !images ? ORANGE : ink);
         link(permissions, "device", "无障碍服务", service ? "监听截屏并直接显示记账弹窗"
-                        : "在系统无障碍设置中开启「拾账自动记账」。",
+                        : "在系统无障碍设置中开启「" + host.getString(R.string.auto_booking_service) + "」。",
                 service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
                 enabled && !service ? ORANGE : ink);
 
@@ -288,10 +302,38 @@ final class ReplicaSettings {
                     }, watching ? ink : ORANGE);
         }
 
+        link(card(18), "shield", "稳定运行设置", "在其他应用截屏后没有提示时，检查后台运行和省电设置。", "",
+                () -> open.accept(Page.STABILITY));
+
         LinearLayout details = card(18);
-        line(details, "info", "只在本机识别", "拾账通过相册检测截屏，也支持小米系统的截屏预览信号。不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+        line(details, "info", "只在本机识别", host.getString(R.string.app_name)
+                        + "通过相册检测截屏，也支持小米系统的截屏预览信号。不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
-        line(details, "book", "核对后再保存", "在底部弹出的记账界面核对金额、备注和账户，点「完成」保存。选择「否」或忽略提示都不会记账。",
+        line(details, "book", "核对后再保存", "核对金额、备注和账户后，点「完成」保存。用系统返回手势或下拉顶部白条可关闭表单，未保存的内容会丢弃。",
+                "", null, null, false, ink, false);
+    }
+
+    private void showStability() {
+        boolean xiaomi = StabilitySettings.isXiaomi();
+        String appName = host.getString(R.string.app_name);
+        LinearLayout app = card(20);
+        link(app, "chip", "允许后台运行", xiaomi
+                        ? "在「省电策略」中选择「无限制」，避免切换应用后监听暂停。"
+                        : "在「" + appName + "」的电池设置中允许后台活动，避免监听暂停。",
+                "去设置", () -> StabilitySettings.background(host));
+        link(app, "refresh", "允许自启动", xiaomi
+                        ? "在「自启动管理」中打开「" + appName + "」的开关。"
+                        : "在系统的应用启动管理中允许「" + appName + "」自启动。",
+                "去设置", () -> StabilitySettings.autostart(host));
+        link(app, "lock", "应用后台锁定", "在最近任务中锁定「" + appName + "」，防止一键清理时被关闭。",
+                "查看步骤", () -> StabilitySettings.lockTask(host));
+
+        boolean saving = host.getSystemService(android.os.PowerManager.class).isPowerSaveMode();
+        link(card(18), "battery", "关闭省电模式", xiaomi
+                        ? "将手机的「当前模式」改为「均衡模式」。此设置影响整部手机。"
+                        : "在系统电池设置中关闭省电模式。此设置影响整部手机。",
+                saving ? "省电中" : "已关闭", () -> StabilitySettings.batterySaver(host), saving ? ORANGE : ink);
+        line(card(18), "info", "检查截屏提示", "允许后台运行可能增加耗电。设置后切换到微信，截屏并停留几秒，检查右下角是否出现记账提示。",
                 "", null, null, false, ink, false);
     }
 
@@ -303,9 +345,6 @@ final class ReplicaSettings {
         toggle(group, "refresh", "打开时自动更新汇率", "每天最多一次",
                 allowed && prefs.getBoolean(AUTO_UPDATE_RATES, false), allowed,
                 enabled -> setBoolean(AUTO_UPDATE_RATES, enabled, false));
-        toggle(group, "download", "启动时自动检查新版本",
-                "仅查询 GitHub 公开仓库的最新版本号和更新内容，不上传任何账本数据；发现新版后会弹窗提醒并可跳转浏览器下载。",
-                prefs.getBoolean(CHECK_UPDATES, true), true, enabled -> setBoolean(CHECK_UPDATES, enabled, false));
     }
 
     private void showAssistant() {
@@ -383,7 +422,7 @@ final class ReplicaSettings {
 
     private void showAppearance() {
         LinearLayout group = card(20);
-        line(group, "theme", "深色模式", "选「跟随系统」时，手机切到深色，存根也跟着变",
+        line(group, "theme", "深色模式", "选择「跟随系统」后，应用会随手机切换深浅色模式",
                 "", null, null, false, ink, false);
         LinearLayout previews = horizontal();
         padding(previews, 16, 4, 16, 12);
@@ -426,14 +465,15 @@ final class ReplicaSettings {
 
     private void showReminders() {
         LinearLayout group = card(20);
+        String appName = host.getString(R.string.app_name);
         boolean allowed = reminderAllowed();
         boolean enabled = LedgerReminders.enabled(host);
         String description = allowed ? "到期前按各账单的设置发送提醒"
-                : "系统没允许拾账发通知，到点也收不到";
+                : "请允许「" + appName + "」发送通知，以便收到到期提醒";
         toggle(group, "bell", "账单到期提醒", description, enabled, true,
                 checked -> setBoolean(REMINDER_ENABLED, checked, true));
         if (!allowed) {
-            link(group, "warning", "去打开通知权限", "系统设置 › 拾账 › 通知：允许通知",
+            link(group, "warning", "去打开通知权限", "系统设置 › " + appName + " › 通知 › 允许通知",
                     "", action(Action.REMINDER_PERMISSION), ORANGE);
         }
         if (allowed && enabled && !LedgerReminders.exactAlarmsAllowed(host)) {
@@ -472,12 +512,25 @@ final class ReplicaSettings {
     }
 
     private void showAbout() {
-        LinearLayout group = card(20);
-        String version = value("version", "");
-        link(group, "info", ("拾账 " + version).trim(), "记账 · 每天一张小票 · 数据只存在本机", "",
-                () -> showLicenses(version));
-        link(group, "download", "检查更新", "从 GitHub Releases 检查最新版本，有新版时可跳转浏览器下载",
-                "检查", action(Action.CHECK_UPDATES));
+        ImageView logo = new ImageView(host);
+        logo.setImageResource(R.drawable.app_icon);
+        logo.setBackground(round(Color.WHITE, 20));
+        logo.setClipToOutline(true);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(88), dp(88));
+        size.gravity = Gravity.CENTER_HORIZONTAL;
+        size.topMargin = dp(32);
+        parent.addView(logo, size);
+        TextView brand = text(host.getString(R.string.app_name), 24, ink, BOLD);
+        brand.setGravity(Gravity.CENTER);
+        add(parent, brand, 12);
+        TextView release = text("版本 " + value("version", "未知"), 14, muted, REGULAR);
+        release.setGravity(Gravity.CENTER);
+        add(parent, release, 4);
+
+        LinearLayout group = card(28);
+        link(group, "download", "查看更新", "前往 GitHub 查看发行说明、下载最新安装包", "", this::openLatestRelease);
+        link(group, "info", "第三方许可", "MiSans、Nunito 和 Tabler Icons", "", this::showLicenses);
         TextView credits = text("商户与服务图标来自各自官网和 App Store 公开素材，版权归各公司所有，仅供个人使用。"
                 + "字体：MiSans（小米）、Nunito（OFL）；界面图标：Tabler Icons（MIT）。", 13, muted, REGULAR);
         credits.setLineSpacing(dp(2), 1);
@@ -485,14 +538,17 @@ final class ReplicaSettings {
         add(group, credits, 0);
     }
 
-    private void showLicenses(String version) {
+    private void openLatestRelease() {
+        Uri latest = Uri.parse("https://github.com/chenkkano-sketch/shizhang/releases/latest");
+        try {
+            host.startActivity(new Intent(Intent.ACTION_VIEW, latest).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            toast("无法打开 GitHub 发布页，请检查浏览器设置");
+        }
+    }
+
+    private void showLicenses() {
         LinearLayout content = vertical();
-        TextView brand = text("拾账", 24, ink, REGULAR);
-        brand.setGravity(Gravity.CENTER);
-        add(content, brand, 29);
-        TextView release = text(version, 14, ink, REGULAR);
-        release.setGravity(Gravity.CENTER);
-        add(content, release, 3);
         String[][] assets = {{"MiSans", "MiSans-NOTICE.txt", "字体声明"},
                 {"Nunito", "Nunito-OFL.txt", "1 份许可"}, {"Tabler Icons", "Tabler-MIT.txt", "1 份许可"}};
         for (int index = 0; index < assets.length; index++) {
@@ -503,7 +559,7 @@ final class ReplicaSettings {
             item.addView(text(asset[0], 16, ink, MEDIUM));
             add(item, text(asset[2], 14, muted, REGULAR), 2);
             item.setOnClickListener(view -> showLicenseAsset(asset[0], asset[1]));
-            add(content, item, index == 0 ? 46 : 0);
+            add(content, item, index == 0 ? 12 : 0);
         }
         licensePage("许可", content);
     }
@@ -1117,7 +1173,7 @@ final class ReplicaSettings {
         item.setMinimumHeight(dp(detail.isEmpty() ? 56 : 57));
         boolean compact = current == Page.ROOT || current == Page.DATA || current == Page.NETWORK
                 || current == Page.EXCHANGE || current == Page.ABOUT || current == Page.REMINDERS
-                || current == Page.EXPERIENCE || current == Page.AUTO_BOOKING;
+                || current == Page.EXPERIENCE || current == Page.AUTO_BOOKING || current == Page.STABILITY;
         padding(item, 16, 10, toggle == null && !chevron ? 16 : 28, compact ? 8 : 10);
         if (click != null) {
             item.setBackground(ripple());
@@ -1494,6 +1550,30 @@ final class ReplicaSettings {
                     path.close();
                     canvas.drawPath(path, paint);
                     dot(canvas, 16.7f, 9, .9f);
+                    break;
+                case "shield":
+                    path.reset();
+                    path.moveTo(12, 2.7f);
+                    path.lineTo(20, 5.8f);
+                    path.lineTo(20, 10.3f);
+                    path.cubicTo(20, 15.5f, 16.7f, 19.4f, 12, 21.4f);
+                    path.cubicTo(7.3f, 19.4f, 4, 15.5f, 4, 10.3f);
+                    path.lineTo(4, 5.8f);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                    poly(canvas, 8.5f, 11.8f, 11, 14.3f, 15.8f, 9.4f);
+                    break;
+                case "lock":
+                    canvas.drawRoundRect(4.5f, 10, 19.5f, 21, 2.5f, 2.5f, paint);
+                    canvas.drawArc(7.5f, 3, 16.5f, 12, 180, 180, false, paint);
+                    canvas.drawLine(7.5f, 7.5f, 7.5f, 10, paint);
+                    canvas.drawLine(16.5f, 7.5f, 16.5f, 10, paint);
+                    canvas.drawLine(12, 14.5f, 12, 16.5f, paint);
+                    break;
+                case "battery":
+                    canvas.drawRoundRect(2, 6, 19.5f, 18, 2.5f, 2.5f, paint);
+                    canvas.drawLine(22, 10.5f, 22, 13.5f, paint);
+                    poly(canvas, 11.5f, 8.8f, 8.8f, 12, 12.8f, 12, 10.1f, 15.2f);
                     break;
                 case "chip":
                     canvas.drawRoundRect(5, 5, 19, 19, 1.4f, 1.4f, paint);

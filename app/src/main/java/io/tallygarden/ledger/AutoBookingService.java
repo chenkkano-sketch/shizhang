@@ -45,6 +45,12 @@ public final class AutoBookingService extends AccessibilityService
         return service != null && service.observer != null;
     }
 
+    // Only invoked by the explicit “打开最近任务” button. The user controls the lock.
+    static boolean openRecents() {
+        AutoBookingService service = connected.get();
+        return service != null && AutoBooking.enabled(service) && service.performGlobalAction(GLOBAL_ACTION_RECENTS);
+    }
+
     static void onStatusChanged(Runnable listener) {
         statusListener = new WeakReference<>(listener);
     }
@@ -67,7 +73,8 @@ public final class AutoBookingService extends AccessibilityService
     static void testPrompt(Context host) {
         AutoBookingService service = connected.get();
         if (service == null || !service.ready()) {
-            Toast.makeText(host, "请检查照片访问权限，并重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+            Toast.makeText(host, "请检查照片访问权限，并重新开启「" + host.getString(R.string.auto_booking_service)
+                    + "」", Toast.LENGTH_LONG).show();
             return;
         }
         service.ask(null);

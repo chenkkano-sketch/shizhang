@@ -40,7 +40,8 @@ final class AutoBookingPrompt extends LinearLayout {
         ImageView logo = new ImageView(context);
         logo.setImageResource(R.drawable.app_icon);
         header.addView(logo, new LayoutParams(dp(22), dp(22)));
-        TextView label = text(test ? "拾账  ·  提示测试" : "拾账  ·  检测到截屏", 13, ThemeColors.text(context, 0xff65666d));
+        TextView label = text(context.getString(R.string.app_name) + (test ? "  ·  提示测试" : "  ·  检测到截屏"),
+                13, ThemeColors.text(context, 0xff65666d));
         label.setPadding(dp(8), 0, 0, 0);
         header.addView(label);
         addView(header);
@@ -66,12 +67,13 @@ final class AutoBookingPrompt extends LinearLayout {
         params.gravity = Gravity.RIGHT | Gravity.BOTTOM;
         params.x = dp(12);
         params.y = getResources().getDisplayMetrics().heightPixels / 7;
-        params.setTitle("拾账自动记账");
+        params.setTitle(getContext().getString(R.string.auto_booking_service));
         setTranslationX(params.width);
         try {
             windows.addView(this, params);
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException unavailable) {
-            Toast.makeText(getContext(), "提示显示失败，请重新开启拾账无障碍服务", Toast.LENGTH_LONG).show();
+            Toast.makeText(getContext(), "提示显示失败，请重新开启「" + getContext().getString(R.string.auto_booking_service)
+                    + "」", Toast.LENGTH_LONG).show();
             onChoice.accept(false);
             return;
         }

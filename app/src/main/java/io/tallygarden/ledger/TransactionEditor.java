@@ -39,7 +39,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
-import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -220,7 +219,7 @@ final class TransactionEditor {
         return show(host, accounts, draft, draft.date, onSave, null, onTransfer, 0, balances);
     }
 
-    static void showRecognized(Context host, Dialog window, List<Ledger.Account> accounts,
+    static void showRecognized(Context host, ScreenshotReviewDialog window, List<Ledger.Account> accounts,
                                Supplier<List<Ledger.Entry>> history,
                                AutoBillParser.Result result, long accountId, SaveAction save,
                                Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
@@ -340,7 +339,7 @@ final class TransactionEditor {
         return open(null);
     }
 
-    private Dialog open(Dialog reviewWindow) {
+    private Dialog open(ScreenshotReviewDialog reviewWindow) {
         // The screenshot flow already has a visible, focusable window showing OCR progress.
         boolean bottomSheet = reviewWindow != null;
         dialog = bottomSheet ? reviewWindow : new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar);
@@ -353,11 +352,6 @@ final class TransactionEditor {
         hero = new Hero();
         root.addView(hero, new LinearLayout.LayoutParams(-1, px(741)));
         addHeroContent();
-        if (bottomSheet) {
-            TextView review = text("截屏记账  ·  请核对", 36, 0xeeffffff, true);
-            review.setGravity(Gravity.CENTER);
-            place(hero, review, 180, 25, 720, 60);
-        }
         categoryScroll = new ScrollView(host);
         categoryScroll.setVerticalScrollBarEnabled(false);
         categoryScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -375,50 +369,52 @@ final class TransactionEditor {
         refreshDetails();
         refreshAmount();
 
+        int topClearance = px(72);
         if (bottomSheet) {
-            FrameLayout veil = new FrameLayout(host);
-            veil.setBackgroundColor(0x55000000);
-            veil.setOnClickListener(view -> dialog.dismiss());
+            FrameLayout handle = new FrameLayout(host);
+            View grip = new View(host);
+            grip.setBackground(shape(0xe6ffffff, 6));
+            place(handle, grip, 306, 15, 108, 12);
+            TextView review = text("截屏记账  ·  请核对", 36, 0xeeffffff, true);
+            review.setGravity(Gravity.CENTER);
+            place(handle, review, 0, 34, 720, 56);
+            place(hero, handle, 180, 0, 720, 102);
             root.setClickable(true);
             root.setBackground(shape(PAPER, 65));
             root.setClipToOutline(true);
             FrameLayout.LayoutParams sheet = new FrameLayout.LayoutParams(px(1080), -1,
                     Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             sheet.topMargin = Math.min(height / 9, Math.max(0, height - px(2020)));
-            veil.addView(root, sheet);
-            dialog.setContentView(veil);
-            root.setTranslationY(height);
-            root.animate().translationY(0).setDuration(320)
-                    .setInterpolator(new PathInterpolator(.2f, .8f, .2f, 1)).start();
+            topClearance = sheet.topMargin;
+            reviewWindow.showSheet(root, sheet, handle);
         } else {
             dialog.setContentView(root);
         }
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(bottomSheet ? Color.TRANSPARENT : PAPER));
-            if (bottomSheet) window.setWindowAnimations(0);
+            if (!bottomSheet) window.setBackgroundDrawable(new ColorDrawable(PAPER));
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             window.setStatusBarColor(Color.TRANSPARENT);
-            window.setNavigationBarColor(PAPER);
+            window.setNavigationBarColor(bottomSheet ? Color.TRANSPARENT : PAPER);
             window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         }
         if (!bottomSheet) dialog.show();
         if (window != null) window.setLayout(-1, -1);
-        attachInsets(root);
+        attachInsets(root, topClearance);
         return dialog;
     }
 
-    private void attachInsets(LinearLayout root) {
+    private void attachInsets(LinearLayout root, int topClearance) {
         if (Build.VERSION.SDK_INT < 30) return;
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
             numberKeys.setVisibility(keyboard > bars.bottom ? View.GONE : View.VISIBLE);
             root.setPadding(bars.left, 0, bars.right, Math.max(bars.bottom, keyboard));
-            int offset = Math.max(0, bars.top - px(72));
+            int offset = Math.max(0, bars.top - topClearance);
             if (statusOffset != offset) {
                 statusOffset = offset;
                 hero.getLayoutParams().height = px(741) + offset;

@@ -68,7 +68,7 @@ final class CategoryCatalog {
     CategoryCatalog(Context context) {
         Context app = context.getApplicationContext();
         storage = app.getSharedPreferences("ledger_categories", Context.MODE_PRIVATE);
-        legacy = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        legacy = ThemeColors.settings(app);
     }
 
     List<Item> items(boolean income) {

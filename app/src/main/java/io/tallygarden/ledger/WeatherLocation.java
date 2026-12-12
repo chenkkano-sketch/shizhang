@@ -42,7 +42,8 @@ final class WeatherLocation {
     void confirm() {
         if (closed || running || pending.get() == this) return;
         LedgerModal.confirm(host, LedgerModal.Mark.LOCATION, "使用系统定位",
-                "本次查询会将系统提供的近似位置发送给 Open-Meteo。拾账只会在你主动操作时获取位置。",
+                "本次查询会将系统提供的近似位置发送给 Open-Meteo。「" + host.getString(R.string.app_name)
+                        + "」只会在你主动操作时获取位置。",
                 "取消", "继续", this::request);
     }
 

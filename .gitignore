@@ -2,4 +2,13 @@
 /app/build/
 /.gradle/
 /local.properties
+/.idea/
+/release/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.dpapi
+*.key
+keystore.properties
 .DS_Store
