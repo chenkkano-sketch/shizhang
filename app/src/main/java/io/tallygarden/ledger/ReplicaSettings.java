@@ -1,0 +1,1624 @@
+package io.tallygarden.ledger;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.method.PasswordTransformationMethod;
+import android.text.util.Linkify;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.PathInterpolator;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/** Settings views delegate operations that act on the ledger or platform to the host. */
+final class ReplicaSettings {
+    enum Page {
+        ROOT("设置"), LEDGER("记账"), NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
+        DATA("数据"), APPEARANCE("外观"), EXPERIENCE("体验"), REMINDERS("账单提醒"), ABOUT("关于");
+
+        final String title;
+        Page(String title) { this.title = title; }
+    }
+
+    enum Action {
+        EDIT_BUDGET, OPEN_CATEGORIES, OPEN_BILLS, EDIT_START_DATE, REMINDER_TIME,
+        REMINDER_TEST, REMINDER_PERMISSION, REMINDER_EXACT_PERMISSION, UPDATE_RATES, MANUAL_RATE, EXPORT_BACKUP, IMPORT_BACKUP,
+        CLEAR_DEMO, LOAD_DEMO, TEST_AI, CHECK_UPDATES, OPEN_SOURCE, PREFERENCE_CHANGED
+    }
+
+    static final String WEATHER_ENABLED = "calendar_weather";
+    static final String FILM_ENABLED = "wallet_protection_film";
+    static final String VIBRATION = "vibration";
+    static final String THEME = "appearance_theme";
+    static final String BASE_CURRENCY = "base_currency";
+    static final String NETWORK_ENABLED = "network_enabled";
+    static final String AUTO_UPDATE_RATES = "auto_update_rates";
+    static final String CHECK_UPDATES = "check_updates";
+    static final String AI_ONLINE = "ai_online";
+    static final String AUTO_POST = "auto_post_bills";
+    static final String HIDE_AMOUNTS = "hide_amounts";
+    static final String REMINDER_ENABLED = "bill_reminder_enabled";
+
+    private static final int ORANGE = 0xffba3809;
+    private static final int RED = 0xffec3529;
+    private static final int WHITE = 0xfffdfdfd;
+    private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    private static final Typeface BLACK = Typeface.create("sans-serif-black", Typeface.NORMAL);
+    private static final String[] PROVIDERS = {"gemini", "deepseek", "openai"};
+    private static final String[] PROVIDER_NAMES = {"Gemini", "DeepSeek", "OpenAI 兼容"};
+    private static final String[][] GEMINI_MODELS = {
+            {"gemini-flash-latest", "Gemini Flash", "默认 · 自动用最新的 Flash"},
+            {"gemini-4-neon", "Gemini 4 Neon", "2026.11 · 回答更细，慢一些，比 Flash 贵"},
+            {"gemini-4-hydrogen", "Gemini 4 Hydrogen", "2026.11 · Gemini 4 里最快，适合日常查账"},
+            {"gemini-4-carbon", "Gemini 4 Carbon", "2026.11 · 最会推理，最慢、最贵"},
+            {"gemini-3.8-flash", "Gemini 3.8 Flash", "2026.9 · 最新的 Flash，快，省额度"},
+            {"gemini-3.6-flash", "Gemini 3.6 Flash", "2026.7 · 上一代 Flash"}
+    };
+    private static final String[][] DEEPSEEK_MODELS = {
+            {"deepseek-chat", "DeepSeek Chat", "默认 · 快速非思考模式，日常查账最快最省"},
+            {"deepseek-flash", "DeepSeek Flash", "官方快模型 · 支持思考与查账工具调用"},
+            {"deepseek-v4-pro", "DeepSeek V4 Pro", "旗舰思考模型 · 适合复杂账单分析，耗时略长"},
+            {"deepseek-reasoner", "DeepSeek Reasoner", "思考模式别名 · 自动跟随官方最新思考模型"}
+    };
+    private static final String[][] OPENAI_PRESETS = {
+            {"通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"},
+            {"Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-8k"},
+            {"智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"},
+            {"硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"},
+            {"豆包", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115"},
+            {"OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
+            {"OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"}
+    };
+    private static final String[] THEMES = {"system", "light", "dark"};
+    private static final String[] THEME_LABELS = {"跟随系统", "浅色", "深色"};
+    private static final String[] FIAT_CODES = {"CNY", "USD", "EUR", "GBP", "HKD", "TWD", "JPY", "KRW", "CAD", "TRY"};
+    private static final String[] FIAT_NAMES = {"人民币", "美元", "欧元", "英镑", "港币", "新台币", "日元", "韩元", "加拿大元", "土耳其里拉"};
+    private static final String[] ASSET_CODES = {"USDT", "USDC", "BTC", "ETH", "SOL", "BNB"};
+
+    private final Activity host;
+    private final SharedPreferences prefs;
+    private final Consumer<Page> open;
+    private final Runnable back;
+    private final BiConsumer<Action, String> actions;
+    private final Function<String, String> values;
+
+    private LinearLayout parent;
+    private Page current;
+    private int paper;
+    private int panel;
+    private int ink;
+    private int muted;
+    private int faded;
+    private boolean dark;
+
+    ReplicaSettings(Activity host, SharedPreferences prefs, Consumer<Page> open, Runnable back,
+            BiConsumer<Action, String> actions, Function<String, String> values) {
+        this.host = host;
+        this.prefs = prefs;
+        this.open = open;
+        this.back = back;
+        this.actions = actions;
+        this.values = values;
+    }
+
+    void build(LinearLayout parent, Page page) {
+        this.parent = parent;
+        this.current = page;
+        build();
+    }
+
+    private void build() {
+        applyPalette();
+        parent.removeAllViews();
+        parent.setBackgroundColor(paper);
+        parent.setClipChildren(false);
+        parent.setClipToPadding(false);
+        padding(parent, 16, 10, 16, 25);
+        addToolbar();
+        switch (current) {
+            case ROOT: showRoot(); break;
+            case LEDGER: showLedger(); break;
+            case NETWORK: showNetwork(); break;
+            case ASSISTANT: showAssistant(); break;
+            case EXCHANGE: showExchange(); break;
+            case DATA: showData(); break;
+            case APPEARANCE: showAppearance(); break;
+            case EXPERIENCE: showExperience(); break;
+            case REMINDERS: showReminders(); break;
+            case ABOUT: showAbout(); break;
+            default: throw new IllegalStateException("Unknown settings page: " + current);
+        }
+    }
+
+    private void applyPalette() {
+        dark = ThemeColors.dark(host);
+        paper = ThemeColors.surface(host, 0xfff1f1f3);
+        panel = ThemeColors.surface(host, WHITE);
+        ink = ThemeColors.text(host, 0xff1c1c1e);
+        muted = ThemeColors.text(host, 0xff64666d);
+        faded = dark ? 0xff727279 : 0xff94959b;
+    }
+
+    private void addToolbar() {
+        LinearLayout toolbar = horizontal();
+        padding(toolbar, 2, 0, 0, 0);
+        toolbar.setClipChildren(false);
+        toolbar.setClipToPadding(false);
+        GlassSurface button = new GlassSurface(host, 24);
+        button.setTint(dark ? 0x392c2c32 : 0xefffffff);
+        button.setSoftShadow(9, 0xff514656);
+        Icon arrow = new Icon("back", ink);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        button.addView(arrow, new FrameLayout.LayoutParams(-1, -1));
+        button.setContentDescription("返回");
+        button.setOnClickListener(view -> back.run());
+        toolbar.addView(button, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        TextView title = text(current.title, 23, ink, BLACK);
+        LinearLayout.LayoutParams next = new LinearLayout.LayoutParams(0, -2, 1);
+        next.setMarginStart(dp(14));
+        toolbar.addView(title, next);
+        parent.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(46)));
+    }
+
+    private void showRoot() {
+        LinearLayout ledger = card(20);
+        link(ledger, "book", "记账", "每月预算、分类、周期账单", "", () -> open.accept(Page.LEDGER));
+        boolean reminderAllowed = reminderAllowed();
+        link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
+                value("reminder_status", reminderAllowed ? "按账单设置发送通知" : "系统没允许发送通知"),
+                value("reminder_time", LedgerReminders.timeLabel(host)), () -> open.accept(Page.REMINDERS),
+                reminderAllowed ? ink : ORANGE);
+
+        LinearLayout network = card(18);
+        boolean online = networkAllowed();
+        boolean updates = prefs.getBoolean(CHECK_UPDATES, true);
+        String networkState = online ? "开着" : updates ? "仅查更新" : "关着";
+        link(network, "globe", "联网", "更新汇率、AI 助手、自动检查更新", networkState, () -> open.accept(Page.NETWORK));
+        AiGateway.Config config = AiGateway.config(host);
+        link(network, "spark", "AI 助手", "DeepSeek、Gemini、OpenAI 兼容",
+                config.keyPresent ? providerName(config.provider) : "未设置", () -> open.accept(Page.ASSISTANT));
+        link(network, "money", "汇率", "本位币、各币种折合多少", currencyName(base()), () -> open.accept(Page.EXCHANGE));
+
+        LinearLayout app = card(18);
+        link(app, "database", "数据", "导出、导入、示例数据", "", () -> open.accept(Page.DATA));
+        link(app, "theme", "外观", "深色模式、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
+        link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
+                () -> open.accept(Page.EXPERIENCE));
+        link(app, "info", "关于", "版本、更新日志", "", () -> open.accept(Page.ABOUT));
+    }
+
+    private void showLedger() {
+        LinearLayout group = card(20);
+        link(group, "target", "每月预算", "概览的票条和报告会显示还剩多少、每天能花多少",
+                value("budget", "未设置"), action(Action.EDIT_BUDGET));
+        link(group, "categories", "分类", "记一笔时选的分类：改名字、图标、颜色和顺序，加自己的分类",
+                value("category_count", ""), action(Action.OPEN_CATEGORIES));
+        toggle(group, "repeat", "周期账单到期自动记一笔", "订阅、房租、工资这类固定收支，到了日期自动记成一笔支出或收入",
+                prefs.getBoolean(AUTO_POST, true), true, enabled -> setBoolean(AUTO_POST, enabled, false));
+        link(group, "overview", "周期账单", value("rules_count", "0 个在扣"), "", action(Action.OPEN_BILLS));
+        String date = value("bill_start", "");
+        if (date.isEmpty()) {
+            link(group, "calendar", "开始记账", "周期账单从这天起自动记账", "", action(Action.EDIT_START_DATE));
+        } else {
+            line(group, "calendar", "开始记账", "周期账单从这天起自动记账：" + date,
+                    "", null, action(Action.EDIT_START_DATE), false, ink, false);
+        }
+    }
+
+    private void showNetwork() {
+        LinearLayout group = card(20);
+        boolean allowed = networkAllowed();
+        toggle(group, "globe", "允许联网", "更新汇率、AI 助手会用到。关掉后这两项不联网，账本只存在本机。",
+                allowed, true, enabled -> setBoolean(NETWORK_ENABLED, enabled, true));
+        toggle(group, "refresh", "打开时自动更新汇率", "每天最多一次",
+                allowed && prefs.getBoolean(AUTO_UPDATE_RATES, false), allowed,
+                enabled -> setBoolean(AUTO_UPDATE_RATES, enabled, false));
+        toggle(group, "download", "启动时自动检查新版本",
+                "仅查询 GitHub 公开仓库的最新版本号和更新内容，不上传任何账本数据；发现新版后会弹窗提醒并可跳转浏览器下载。",
+                prefs.getBoolean(CHECK_UPDATES, true), true, enabled -> setBoolean(CHECK_UPDATES, enabled, false));
+    }
+
+    private void showAssistant() {
+        AiGateway.Config config = AiGateway.config(host);
+        String name = providerName(config.provider);
+        boolean allowed = networkAllowed();
+        LinearLayout group = card(20);
+        link(group, "server", "AI 服务商", providerSubtitle(config.provider), name, () -> chooseProvider(config));
+        link(group, "key", name + " API Key", "填上之后，助手会用 " + name + " 回答更复杂的问题",
+                config.keyPresent ? "已填写" : "去填", () -> editAiKey(config));
+        boolean usable = allowed && config.keyPresent;
+        String why = !allowed ? "要先在 设置 › 联网 里打开「允许联网」"
+                : !config.keyPresent ? "要先填写 API Key"
+                : "启用后，在线回答会使用所选服务。";
+        toggle(group, "spark", "用 " + name + " 回答", why,
+                usable && prefs.getBoolean(AI_ONLINE, false), usable, enabled -> setBoolean(AI_ONLINE, enabled, false));
+        String[] preset = Arrays.stream(modelChoices(config.provider))
+                .filter(model -> model[0].equals(config.model)).findFirst().orElse(null);
+        String model = preset == null ? config.model : preset[1];
+        String detail = preset == null ? "模型 ID：" + config.model : preset[2];
+        link(group, "chip", "模型", detail, model, () -> chooseModel(config));
+        if (usable) {
+            LinearLayout checks = card(18);
+            link(checks, "send", "测试连接", "发送一条测试消息，确认当前配置可用", "", action(Action.TEST_AI));
+        }
+    }
+
+    private void showExchange() {
+        LinearLayout top = card(20);
+        String base = base();
+        boolean allowed = networkAllowed();
+        link(top, "money", "本位币", "合计、净资产、预算都按它算；账户和流水还是原来的币种",
+                currencyName(base), this::chooseBase);
+        link(top, "download", "联网更新汇率", allowed ? value("rate_status", "更新参考汇率") : "要先打开「允许联网」",
+                allowed ? "更新" : "去打开", allowed ? action(Action.UPDATE_RATES) : () -> open.accept(Page.NETWORK));
+        TextView label = text("1 单位折合" + currencyName(base), 14, muted, BOLD);
+        padding(label, 7, 0, 0, 0);
+        add(parent, label, 19);
+        LinearLayout rates = card(10);
+        for (int i = 0; i < FIAT_CODES.length; i++) addRate(rates, FIAT_CODES[i], FIAT_NAMES[i] + " " + FIAT_CODES[i], base);
+        TextView asset = text("虚拟币", 14, muted, BOLD);
+        padding(asset, 7, 0, 0, 0);
+        add(parent, asset, 18);
+        LinearLayout tokens = card(10);
+        for (String code : ASSET_CODES) addRate(tokens, code, ExchangeRates.currencyName(code) + " " + code, base);
+    }
+
+    private void addRate(LinearLayout group, String code, String name, String base) {
+        if (!code.equals(base)) {
+            String rate = value("rate:" + code, "未设置");
+            link(group, "", name, "", rate, () -> actions.accept(Action.MANUAL_RATE, code));
+        }
+    }
+
+    private void showData() {
+        LinearLayout group = card(20);
+        link(group, "export", "导出数据", "存成一个 JSON 文件，放手机里或网盘都行；换手机、误删时可以导回来",
+                "", action(Action.EXPORT_BACKUP));
+        link(group, "import", "导入数据", "选一个存根导出的 JSON 文件，会替换当前全部数据",
+                "", action(Action.IMPORT_BACKUP));
+        LinearLayout example = card(18);
+        if (Boolean.parseBoolean(value("demo", "false"))) {
+            link(example, "trash", "清空示例数据", "现在显示的是虚构的示例流水、账户、周期账单、欠款和随手记",
+                    "", action(Action.CLEAR_DEMO), RED);
+        } else {
+            link(example, "spark", "载入示例数据", "会覆盖当前的流水、账户、周期账单、欠款和随手记",
+                    "", action(Action.LOAD_DEMO));
+        }
+    }
+
+    private void showAppearance() {
+        LinearLayout group = card(20);
+        line(group, "theme", "深色模式", "选「跟随系统」时，手机切到深色，存根也跟着变",
+                "", null, null, false, ink, false);
+        LinearLayout previews = horizontal();
+        padding(previews, 16, 4, 16, 12);
+        String chosen = prefs.getString(THEME, THEMES[0]);
+        for (int i = 0; i < THEMES.length; i++) {
+            int option = i;
+            boolean selected = chosen.equals(THEMES[i]);
+            LinearLayout example = vertical();
+            example.setGravity(Gravity.CENTER_HORIZONTAL);
+            ThemePreview thumbnail = new ThemePreview(option, selected);
+            example.addView(thumbnail, new LinearLayout.LayoutParams(-1, dp(108)));
+            LinearLayout name = horizontal();
+            name.addView(new Radio(selected), new LinearLayout.LayoutParams(dp(18), dp(18)));
+            TextView label = text(THEME_LABELS[i], 14, selected ? ink : muted, selected ? BOLD : REGULAR);
+            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-2, -2);
+            labelParams.setMarginStart(dp(5));
+            name.addView(label, labelParams);
+            add(example, name, 9);
+            example.setContentDescription(THEME_LABELS[i]);
+            example.setSelected(selected);
+            example.setOnClickListener(view -> setString(THEME, THEMES[option]));
+            LinearLayout.LayoutParams item = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) item.setMarginStart(dp(12));
+            previews.addView(example, item);
+        }
+        add(group, previews, 0);
+        toggle(group, "hidden", "藏起全部金额", "所有页面的金额都换成 ••••，给别人看手机时用。概览「本月支出」旁边的眼睛也能一键开关",
+                prefs.getBoolean(HIDE_AMOUNTS, false), true, enabled -> setBoolean(HIDE_AMOUNTS, enabled, false));
+        toggle(group, "film", "卡片保护膜", "钱包与概览里的账户卡片默认贴膜遮挡余额，从右侧拉耳横撕或斜撕即可查看；中途松手会弹回",
+                prefs.getBoolean(FILM_ENABLED, true), true, enabled -> setBoolean(FILM_ENABLED, enabled, false));
+        toggle(group, "weather", "日历天气效果", "根据当前城市实时天气变化日历天光与水池动效；只用系统定位或手动选择的城市",
+                prefs.getBoolean(WEATHER_ENABLED, true), true, enabled -> setBoolean(WEATHER_ENABLED, enabled, false));
+    }
+
+    private void showExperience() {
+        LinearLayout group = card(20);
+        toggle(group, "device", "震动反馈", "拨动刻度尺、按记账键盘、盖章时的轻震",
+                prefs.getBoolean(VIBRATION, true), true, enabled -> setBoolean(VIBRATION, enabled, false));
+    }
+
+    private void showReminders() {
+        LinearLayout group = card(20);
+        boolean allowed = reminderAllowed();
+        boolean enabled = LedgerReminders.enabled(host);
+        String description = allowed ? "到期前按各账单的设置发送提醒"
+                : "系统没允许拾账发通知，到点也收不到";
+        toggle(group, "bell", "账单到期提醒", description, enabled, true,
+                checked -> setBoolean(REMINDER_ENABLED, checked, true));
+        if (!allowed) {
+            link(group, "warning", "去打开通知权限", "系统设置 › 拾账 › 通知：允许通知",
+                    "", action(Action.REMINDER_PERMISSION), ORANGE);
+        }
+        if (allowed && enabled && !LedgerReminders.exactAlarmsAllowed(host)) {
+            link(group, "clock", "允许准时提醒", "允许系统闹钟和提醒，未允许时仍会发送普通提醒",
+                    "去打开", action(Action.REMINDER_EXACT_PERMISSION));
+        }
+        link(group, "clock", "提醒时间", "", value("reminder_time", LedgerReminders.timeLabel(host)),
+                action(Action.REMINDER_TIME));
+        int days = LedgerReminders.defaultDays(host);
+        link(group, "calendar", "新加的账单默认", "每个账单可以在编辑页单独改",
+                value("reminder_default_days", LedgerReminders.daysLabel(days)),
+                this::showDefaultReminder);
+        link(group, "send", "发一条试试", "马上收到下一条提醒的样子；收不到的话检查手机的通知和后台设置",
+                "", action(Action.REMINDER_TEST));
+    }
+
+    private void showDefaultReminder() {
+        LinearLayout choices = vertical();
+        padding(choices, 12, 0, 12, 12);
+        TextView help = text("已经有的账单不变，每个账单也可以在编辑页单独改", 13, muted, REGULAR);
+        help.setLineSpacing(dp(2), 1);
+        padding(help, 16, 0, 16, 8);
+        add(choices, help, 0);
+        Dialog sheet = settingsSheet("新加的账单默认", choices, true, 9f / 16f);
+        int selected = LedgerReminders.defaultDays(host);
+        for (int days : new int[]{-1, 0, 1, 3, 7}) {
+            addSheetChoice(choices, LedgerReminders.daysLabel(days), "", days == selected, () -> {
+                if (days != selected) {
+                    LedgerReminders.setDefaultDays(host, days);
+                    build();
+                }
+                sheet.dismiss();
+            });
+        }
+        sheet.show();
+    }
+
+    private void showAbout() {
+        LinearLayout group = card(20);
+        String version = value("version", "");
+        link(group, "info", ("拾账 " + version).trim(), "记账 · 每天一张小票 · 数据只存在本机", "",
+                () -> showLicenses(version));
+        link(group, "download", "检查更新", "从 GitHub Releases 检查最新版本，有新版时可跳转浏览器下载",
+                "检查", action(Action.CHECK_UPDATES));
+        TextView credits = text("商户与服务图标来自各自官网和 App Store 公开素材，版权归各公司所有，仅供个人使用。"
+                + "字体：MiSans（小米）、Nunito（OFL）；界面图标：Tabler Icons（MIT）。", 13, muted, REGULAR);
+        credits.setLineSpacing(dp(2), 1);
+        padding(credits, 14, 4, 14, 14);
+        add(group, credits, 0);
+    }
+
+    private void showLicenses(String version) {
+        LinearLayout content = vertical();
+        TextView brand = text("拾账", 24, ink, REGULAR);
+        brand.setGravity(Gravity.CENTER);
+        add(content, brand, 29);
+        TextView release = text(version, 14, ink, REGULAR);
+        release.setGravity(Gravity.CENTER);
+        add(content, release, 3);
+        String[][] assets = {{"MiSans", "MiSans-NOTICE.txt", "字体声明"},
+                {"Nunito", "Nunito-OFL.txt", "1 份许可"}, {"Tabler Icons", "Tabler-MIT.txt", "1 份许可"}};
+        for (int index = 0; index < assets.length; index++) {
+            String[] asset = assets[index];
+            LinearLayout item = vertical();
+            padding(item, 16, 12, 16, 13);
+            item.setBackground(ripple());
+            item.addView(text(asset[0], 16, ink, MEDIUM));
+            add(item, text(asset[2], 14, muted, REGULAR), 2);
+            item.setOnClickListener(view -> showLicenseAsset(asset[0], asset[1]));
+            add(content, item, index == 0 ? 46 : 0);
+        }
+        licensePage("许可", content);
+    }
+
+    private void showLicenseAsset(String title, String filename) {
+        LinearLayout content = vertical();
+        padding(content, 16, 16, 16, 24);
+        try (InputStream stream = host.getAssets().open("licenses/" + filename)) {
+            TextView notice = text(ExchangeRates.readBody(stream, 128 * 1024), 14, ink, REGULAR);
+            notice.setLineSpacing(dp(2), 1);
+            notice.setTextIsSelectable(true);
+            Linkify.addLinks(notice, Linkify.WEB_URLS);
+            add(content, notice, 0);
+            licensePage(title, content);
+        } catch (IOException error) {
+            toast("暂时无法读取许可文件");
+        }
+    }
+
+    private void licensePage(String title, LinearLayout content) {
+        Dialog dialog = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout screen = vertical();
+        screen.setBackgroundColor(panel);
+        LinearLayout header = horizontal();
+        Icon back = new Icon("back", ink);
+        back.setContentDescription("返回");
+        back.setOnClickListener(view -> dialog.dismiss());
+        header.addView(back, new LinearLayout.LayoutParams(dp(56), -1));
+        TextView heading = text(title, 20, ink, REGULAR);
+        LinearLayout.LayoutParams headingSize = new LinearLayout.LayoutParams(0, -2, 1);
+        headingSize.setMarginStart(dp(16));
+        header.addView(heading, headingSize);
+        screen.addView(header, new LinearLayout.LayoutParams(-1, dp(56)));
+        ScrollView scroll = new ScrollView(host);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dialog.setContentView(screen);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setLayout(-1, -1);
+            window.setBackgroundDrawable(new ColorDrawable(panel));
+            window.setStatusBarColor(panel);
+            window.setNavigationBarColor(panel);
+            if (Build.VERSION.SDK_INT >= 30 && window.getInsetsController() != null) {
+                int appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                window.getInsetsController().setSystemBarsAppearance(dark ? 0 : appearance, appearance);
+            }
+        }
+    }
+
+    private void chooseBase() {
+        BaseCurrencySheet.show(host, base(), code -> setString(BASE_CURRENCY, code));
+    }
+
+    private void chooseProvider(AiGateway.Config config) {
+        LinearLayout choices = vertical();
+        padding(choices, 12, 2, 12, 20);
+        Dialog sheet = settingsSheet("选择 AI 服务商", choices, true);
+        for (String provider : new String[]{"deepseek", "gemini", "openai"}) {
+            boolean selected = provider.equals(config.provider);
+            addSheetChoice(choices, providerName(provider), providerSubtitle(provider), selected, () -> {
+                sheet.dismiss();
+                if (!selected) {
+                    AiGateway.select(host, provider);
+                    build();
+                }
+            });
+        }
+        sheet.show();
+    }
+
+    private Dialog settingsSheet(String title, LinearLayout content, boolean showTitle) {
+        return settingsSheet(title, content, showTitle, 1f);
+    }
+
+    private Dialog settingsSheet(String title, LinearLayout content, boolean showTitle, float maxFraction) {
+        LinearLayout sheet = vertical();
+        Dialog dialog = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar) {
+            private boolean closing;
+
+            @Override public void dismiss() {
+                if (!isShowing() || closing) return;
+                closing = true;
+                if (host.isFinishing() || !sheet.isAttachedToWindow()) {
+                    super.dismiss();
+                    return;
+                }
+                sheet.animate().translationY(sheet.getHeight()).setDuration(210)
+                        .setInterpolator(new PathInterpolator(.32f, 0f, .68f, .72f))
+                        .withEndAction(() -> super.dismiss()).start();
+            }
+        };
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout stage = new FrameLayout(host);
+        stage.setOnClickListener(view -> dialog.dismiss());
+        sheet.setClickable(true);
+        GradientDrawable surface = round(panel, 0);
+        float corner = dp(31);
+        surface.setCornerRadii(new float[]{corner, corner, corner, corner, 0, 0, 0, 0});
+        sheet.setBackground(surface);
+        if (Build.VERSION.SDK_INT >= 28) sheet.setAccessibilityPaneTitle(title);
+        stage.addView(sheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        FrameLayout gripArea = new FrameLayout(host);
+        View grip = new View(host);
+        grip.setBackground(round(muted, 3));
+        FrameLayout.LayoutParams gripSize = new FrameLayout.LayoutParams(dp(32), dp(4), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        gripSize.topMargin = dp(22);
+        gripArea.addView(grip, gripSize);
+        sheet.addView(gripArea, new LinearLayout.LayoutParams(-1, dp(48)));
+        gripArea.setContentDescription("关闭" + title);
+        gripArea.setOnClickListener(view -> dialog.dismiss());
+        gripArea.setOnTouchListener(new View.OnTouchListener() {
+            private float down;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    down = event.getRawY();
+                    return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    sheet.setTranslationY(Math.max(0, event.getRawY() - down));
+                    return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && sheet.getTranslationY() > dp(44)) {
+                    dialog.dismiss();
+                } else if (event.getActionMasked() == MotionEvent.ACTION_UP && sheet.getTranslationY() < dp(4)) {
+                    view.performClick();
+                } else if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    sheet.animate().translationY(0).setDuration(190).start();
+                }
+                return true;
+            }
+        });
+
+        if (showTitle) {
+            TextView caption = text(title, 18, ink, BLACK);
+            caption.setGravity(Gravity.CENTER);
+            sheet.addView(caption, new LinearLayout.LayoutParams(-1, dp(24)));
+        }
+        ScrollView scroll = new ScrollView(host);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setClipToPadding(false);
+        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        add(sheet, scroll, showTitle ? 8 : 0);
+        if (maxFraction < 1f) {
+            scroll.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                int maxHeight = Math.round(stage.getHeight() * maxFraction) - top - sheet.getPaddingBottom();
+                if (maxHeight > 0 && bottom - top > maxHeight) {
+                    view.getLayoutParams().height = maxHeight;
+                    view.requestLayout();
+                }
+            });
+        }
+        sheet.setFocusableInTouchMode(true);
+        sheet.requestFocus();
+        stage.setOnApplyWindowInsetsListener((view, insets) -> {
+            int bottom = Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                    : insets.getSystemWindowInsetBottom();
+            int keyboard = Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
+            stage.setPadding(0, 0, 0, keyboard);
+            sheet.setPadding(0, 0, 0, keyboard == 0 ? bottom : 0);
+            return insets;
+        });
+        dialog.setContentView(stage);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setWindowAnimations(0);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setDimAmount(.32f);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                    | (Build.VERSION.SDK_INT >= 30 ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                    : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE));
+            if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+            dialog.setOnShowListener(ignored -> {
+                window.setLayout(-1, -1);
+                if (Build.VERSION.SDK_INT >= 30 && window.getInsetsController() != null) {
+                    window.getInsetsController().setSystemBarsAppearance(dark ? 0 : WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                }
+                sheet.setTranslationY(host.getResources().getDisplayMetrics().heightPixels);
+                sheet.animate().translationY(0).setDuration(340)
+                        .setInterpolator(new PathInterpolator(.18f, .86f, .27f, 1f)).start();
+            });
+        }
+        return dialog;
+    }
+
+    private void addSheetChoice(LinearLayout choices, String title, String detail, boolean selected, Runnable choose) {
+        LinearLayout row = horizontal();
+        padding(row, 16, 10, 18, 10);
+        row.setMinimumHeight(dp(detail.isEmpty() ? 54 : 70));
+        int fill = selected ? ThemeColors.surface(host, 0xffefeff2) : Color.TRANSPARENT;
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x22ffffff : 0x15000000),
+                round(fill, 18), round(Color.WHITE, 18)));
+        row.setSelected(selected);
+        row.setOnClickListener(view -> choose.run());
+        LinearLayout copy = vertical();
+        copy.addView(text(title, detail.isEmpty() ? 16 : 19, ink, BOLD));
+        if (!detail.isEmpty()) {
+            TextView subtitle = text(detail, 14, muted, REGULAR);
+            subtitle.setLineSpacing(dp(2), 1);
+            add(copy, subtitle, 2);
+        }
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        if (selected) {
+            View tick = new View(host) {
+                private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                @Override protected void onDraw(Canvas canvas) {
+                    TransactionEditor.drawGlyph(canvas, "check", mark, ThemeColors.text(host, 0xff0966e9),
+                            0, 0, getWidth());
+                }
+            };
+            tick.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(23), dp(23));
+            size.setMarginStart(dp(13));
+            size.setMarginEnd(dp(5));
+            row.addView(tick, size);
+        }
+        add(choices, row, 2);
+    }
+
+    private void chooseModel(AiGateway.Config config) {
+        String[][] models = modelChoices(config.provider);
+        if (models.length == 0) {
+            chooseCustomModel(config);
+            return;
+        }
+        LinearLayout choices = vertical();
+        padding(choices, 12, 0, 12, 14);
+        boolean deepSeek = config.provider.equals("deepseek");
+        Dialog sheet = settingsSheet(deepSeek ? "选 DeepSeek 模型" : "选模型", choices, true);
+        boolean knownModel = false;
+        for (String[] model : models) {
+            boolean selected = model[0].equals(config.model);
+            knownModel |= selected;
+            addSheetChoice(choices, model[1], model[2], selected, () -> {
+                if (selected || saveAi(config.provider, model[0], config.endpoint, "")) sheet.dismiss();
+            });
+        }
+        if (!knownModel) {
+            addSheetChoice(choices, config.model, "当前自定义模型", true, () -> {
+                sheet.dismiss();
+                chooseCustomModel(config);
+            });
+        }
+        TextView footer = text(deepSeek ? "DeepSeek 官方模型" : "最新的 6 个，新的在前", 13, muted, REGULAR);
+        padding(footer, 16, 0, 16, 0);
+        add(choices, footer, 14);
+        sheet.show();
+    }
+
+    private static String[][] modelChoices(String provider) {
+        if (provider.equals("gemini")) return GEMINI_MODELS;
+        if (provider.equals("deepseek")) return DEEPSEEK_MODELS;
+        return new String[0][];
+    }
+
+    private void chooseCustomModel(AiGateway.Config config) {
+        LinearLayout body = vertical();
+        padding(body, 14, 4, 14, 14);
+        Dialog sheet = settingsSheet("选模型", body, true);
+        LinearLayout row = horizontal();
+        EditText model = aiField("模型 ID", config.model,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
+        padding(model, 18, 0, 18, 0);
+        model.setBackground(round(ThemeColors.surface(host, 0xffefeff2), 15));
+        row.addView(model, new LinearLayout.LayoutParams(0, dp(48), 1));
+        TextView use = text("使用", 16, dark ? 0xff18181b : Color.WHITE, BLACK);
+        use.setGravity(Gravity.CENTER);
+        use.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x22000000 : 0x33ffffff),
+                round(ink, 14), round(ink, 14)));
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(dp(62), dp(44));
+        action.setMarginStart(dp(8));
+        row.addView(use, action);
+        add(body, row, 0);
+        use.setOnClickListener(view -> {
+            if (saveAi(config.provider, model.getText().toString().trim(), config.endpoint, "")) sheet.dismiss();
+        });
+        TextView note = text("可直接输入任意模型 ID，或填好 Key 后自动拉取", 13, muted, REGULAR);
+        padding(note, 16, 0, 16, 0);
+        add(body, note, 10);
+        sheet.show();
+        if (networkAllowed()) AiGateway.compatibleModels(host, config, models -> {
+            if (!sheet.isShowing() || models.isEmpty()) return;
+            for (String id : models) {
+                addSheetChoice(body, id, "", id.equals(config.model), () -> {
+                    if (saveAi(config.provider, id, config.endpoint, "")) sheet.dismiss();
+                });
+            }
+        });
+    }
+
+    private void editAiKey(AiGateway.Config config) {
+        String provider = providerName(config.provider);
+        boolean compatible = config.provider.equals("openai");
+        String title = "接入 " + provider;
+        LinearLayout body = vertical();
+        padding(body, 20, 0, 20, 16);
+        Dialog sheet = settingsSheet(title, body, false);
+        Window window = sheet.getWindow();
+        if (window != null) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+
+        LinearLayout header = horizontal();
+        Icon spark = new Icon("spark", dark ? 0xffa3adff : 0xff5066e9);
+        spark.setBackground(round(dark ? 0xff292c4d : 0xffeceefd, 14));
+        spark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(spark, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams caption = new LinearLayout.LayoutParams(0, -2, 1);
+        caption.setMarginStart(dp(12));
+        header.addView(text(title, 23, ink, BLACK), caption);
+        add(body, header, 0);
+
+        String instructions;
+        if (compatible) {
+            instructions = "支持任何 OpenAI 兼容接口（通义千问、Kimi、智谱、硅基流动、豆包、中转站等）。"
+                    + "可先点一键预设，再填 API key；key 只存在本机私有目录。";
+        } else {
+            instructions = (config.provider.equals("gemini")
+                    ? "在 Google AI Studio（aistudio.google.com）创建 API key，复制后粘贴到这里。"
+                    : "在 DeepSeek 开放平台创建 API key，复制后粘贴到这里。");
+            instructions += "key 只存在这台手机的私有目录里，不会进导出的数据，也不会被系统备份到云端。";
+        }
+        TextView guide = text(instructions, 15, muted, REGULAR);
+        guide.setLineSpacing(dp(4), 1);
+        add(body, guide, 13);
+
+        String defaultEndpoint = AiGateway.defaultEndpoint(config.provider);
+        EditText endpoint = aiField(defaultEndpoint, !compatible && config.endpoint.equals(defaultEndpoint) ? "" : config.endpoint,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 512);
+        EditText model = aiField("模型 ID", config.model, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 160);
+        EditText alias = aiField("别名（选填）", config.alias, InputType.TYPE_CLASS_TEXT, 48);
+        if (compatible) addOpenAiPresets(body, endpoint, model, config.endpoint);
+
+        LinearLayout inputRow = horizontal();
+        padding(inputRow, 19, 0, 7, 0);
+        inputRow.setBackground(round(ThemeColors.surface(host, 0xffefeff2), 16));
+        EditText key = aiField(config.keyPresent ? "已保存，留空则保留" : compatible ? "sk-..." : "API key", "",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 1024);
+        key.setSaveEnabled(false);
+        inputRow.addView(key, new LinearLayout.LayoutParams(0, -1, 1));
+        Icon eye = new Icon("ai-eye", muted);
+        eye.setContentDescription("显示 API Key");
+        eye.setOnClickListener(view -> {
+            boolean masked = key.getTransformationMethod() != null;
+            key.setTransformationMethod(masked ? null : PasswordTransformationMethod.getInstance());
+            key.setSelection(key.length());
+            eye.setSelected(masked);
+            eye.setContentDescription(masked ? "隐藏 API Key" : "显示 API Key");
+        });
+        inputRow.addView(eye, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        Icon paste = new Icon("ai-clipboard", muted);
+        paste.setContentDescription("粘贴 API Key");
+        paste.setOnClickListener(view -> {
+            ClipboardManager clipboard = host.getSystemService(ClipboardManager.class);
+            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            CharSequence value = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+            if (value == null || value.length() == 0) toast("剪贴板没有文本");
+            else {
+                key.setText(value.toString().trim());
+                key.setSelection(key.length());
+            }
+        });
+        inputRow.addView(paste, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(53));
+        box.topMargin = dp(compatible ? 14 : 17);
+        body.addView(inputRow, box);
+
+        if (compatible) {
+            EditText[] fields = {endpoint, model, alias};
+            for (EditText field : fields) {
+                padding(field, 20, 0, 20, 0);
+                field.setBackground(round(ThemeColors.surface(host, 0xffefeff2), 16));
+            }
+            LinearLayout.LayoutParams address = new LinearLayout.LayoutParams(-1, dp(52));
+            address.topMargin = dp(10);
+            body.addView(endpoint, address);
+            LinearLayout modelRow = horizontal();
+            modelRow.addView(model, new LinearLayout.LayoutParams(0, -1, 3));
+            LinearLayout.LayoutParams aliasSize = new LinearLayout.LayoutParams(0, -1, 2);
+            aliasSize.setMarginStart(dp(8));
+            modelRow.addView(alias, aliasSize);
+            LinearLayout.LayoutParams modelSize = new LinearLayout.LayoutParams(-1, dp(52));
+            modelSize.topMargin = dp(10);
+            body.addView(modelRow, modelSize);
+        } else addAdvancedAiEndpoint(body, endpoint);
+
+        TextView save = text("保存并测试", 17, dark ? 0xff18181b : Color.WHITE, BLACK);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x22000000 : 0x33ffffff),
+                round(ink, 28), round(ink, 28)));
+        LinearLayout.LayoutParams saveSize = new LinearLayout.LayoutParams(-1, dp(52));
+        saveSize.topMargin = dp(18);
+        body.addView(save, saveSize);
+        save.setOnClickListener(view -> {
+            String value = key.getText().toString().trim();
+            String url = endpoint.getText().toString().trim();
+            String host = Uri.parse(url.isEmpty() ? defaultEndpoint : url).getAuthority();
+            String previousHost = Uri.parse(config.endpoint).getAuthority();
+            if (value.isEmpty() && (!config.keyPresent || host == null || !host.equalsIgnoreCase(previousHost))) {
+                key.setError(config.keyPresent ? "更换接口后请填写对应的 API Key" : "请先填写 API Key");
+                return;
+            }
+            if (!saveAi(config.provider, model.getText().toString(), url, value,
+                    compatible ? alias.getText().toString() : null)) return;
+            sheet.dismiss();
+            if (networkAllowed()) actions.accept(Action.TEST_AI, "");
+            else toast("已保存 API Key。开启联网后可测试连接。");
+        });
+        if (config.keyPresent) {
+            TextView clear = text("清除 API Key", 14, RED, MEDIUM);
+            clear.setGravity(Gravity.CENTER);
+            add(body, clear, 12);
+            clear.setOnClickListener(view -> {
+                try {
+                    AiGateway.clear(host);
+                    prefs.edit().putBoolean(AI_ONLINE, false).apply();
+                    sheet.dismiss();
+                    build();
+                } catch (IllegalArgumentException error) {
+                    toast(error.getMessage());
+                }
+            });
+        }
+        sheet.show();
+    }
+
+    private void addAdvancedAiEndpoint(LinearLayout body, EditText endpoint) {
+        LinearLayout advanced = horizontal();
+        TextView advancedTitle = text("接口地址（用中转时才改）", 14, muted, MEDIUM);
+        advanced.addView(advancedTitle);
+        Icon expand = new Icon("ai-expand", muted);
+        expand.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        advanced.addView(expand, new LinearLayout.LayoutParams(dp(28), dp(24)));
+        LinearLayout.LayoutParams advancedSize = new LinearLayout.LayoutParams(-1, dp(35));
+        advancedSize.topMargin = dp(6);
+        body.addView(advanced, advancedSize);
+        padding(endpoint, 14, 0, 14, 0);
+        endpoint.setBackground(round(ThemeColors.surface(host, 0xffefeff2), 15));
+        endpoint.setVisibility(View.GONE);
+        body.addView(endpoint, new LinearLayout.LayoutParams(-1, dp(50)));
+        advanced.setOnClickListener(view -> {
+            boolean expanded = endpoint.getVisibility() == View.VISIBLE;
+            endpoint.setVisibility(expanded ? View.GONE : View.VISIBLE);
+            expand.animate().rotation(expanded ? 0 : 180).setDuration(200).start();
+        });
+    }
+
+    private void addOpenAiPresets(LinearLayout body, EditText endpoint, EditText model, String savedEndpoint) {
+        add(body, text("常用平台一键预设", 13, muted, BOLD), 13);
+        TextView[] chips = new TextView[OPENAI_PRESETS.length];
+        for (int start = 0; start < OPENAI_PRESETS.length; start += 4) {
+            LinearLayout row = horizontal();
+            for (int index = start; index < Math.min(start + 4, OPENAI_PRESETS.length); index++) {
+                String[] preset = OPENAI_PRESETS[index];
+                TextView chip = text(preset[0], 14, ink, MEDIUM);
+                chip.setGravity(Gravity.CENTER);
+                padding(chip, 11, 0, 11, 0);
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, dp(33));
+                if (index > start) size.setMarginStart(dp(8));
+                row.addView(chip, size);
+                chips[index] = chip;
+                styleAiPreset(chip, preset[1].equals(savedEndpoint));
+                chip.setOnClickListener(view -> {
+                    endpoint.setText(preset[1]);
+                    model.setText(preset[2]);
+                    for (TextView item : chips) styleAiPreset(item, item == chip);
+                });
+            }
+            HorizontalScrollView strip = new HorizontalScrollView(host);
+            strip.setHorizontalScrollBarEnabled(false);
+            strip.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            strip.addView(row, new HorizontalScrollView.LayoutParams(-2, -2));
+            add(body, strip, 8);
+        }
+    }
+
+    private void styleAiPreset(TextView chip, boolean selected) {
+        int fill = selected ? ink : ThemeColors.surface(host, 0xffefeff2);
+        chip.setTextColor(selected ? (dark ? 0xff18181b : Color.WHITE) : ink);
+        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x22ffffff : 0x15000000),
+                round(fill, 18), round(fill, 18)));
+        chip.setSelected(selected);
+    }
+
+    private EditText aiField(String hint, String value, int type, int maxLength) {
+        EditText input = new EditText(host);
+        input.setSingleLine();
+        input.setInputType(type);
+        input.setTextSize(16);
+        input.setTextColor(ink);
+        input.setHintTextColor(faded);
+        input.setTypeface(ReferenceAssets.text(host, 400));
+        input.setIncludeFontPadding(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLength)});
+        input.setBackgroundColor(Color.TRANSPARENT);
+        padding(input, 0, 0, 0, 0);
+        input.setHint(hint);
+        input.setText(value);
+        return input;
+    }
+
+    private boolean saveAi(String provider, String model, String endpoint, String key) {
+        return saveAi(provider, model, endpoint, key, null);
+    }
+
+    private boolean saveAi(String provider, String model, String endpoint, String key, String alias) {
+        try {
+            AiGateway.save(host, provider, model, endpoint, key, alias);
+            build();
+            return true;
+        } catch (Exception error) {
+            String message = error instanceof IllegalArgumentException ? error.getMessage() : "暂时无法保存 AI 助手配置";
+            toast(message == null || message.isEmpty() ? "暂时无法保存 AI 助手配置" : message);
+            return false;
+        }
+    }
+
+    private static String providerName(String provider) {
+        int index = Arrays.asList(PROVIDERS).indexOf(provider);
+        return PROVIDER_NAMES[Math.max(0, index)];
+    }
+
+    private static String providerSubtitle(String provider) {
+        if (provider.equals("deepseek")) return "国内直连、无需代理，支持查账工具调用与深度思考";
+        if (provider.equals("openai")) return "支持通义千问、Kimi、智谱、硅基流动、豆包或自定义中转";
+        return "Google 官方模型，适合多轮查账（需能访问 Google 或用中转）";
+    }
+
+    private String themeLabel() {
+        return THEME_LABELS[Math.max(0, Arrays.asList(THEMES).indexOf(prefs.getString(THEME, THEMES[0])))];
+    }
+
+    private String base() { return prefs.getString(BASE_CURRENCY, "CNY"); }
+
+    private static String currencyName(String code) {
+        int found = Arrays.asList(FIAT_CODES).indexOf(code);
+        return found < 0 ? code : FIAT_NAMES[found];
+    }
+
+    private boolean networkAllowed() { return prefs.getBoolean(NETWORK_ENABLED, false); }
+
+    private boolean reminderAllowed() {
+        return Boolean.parseBoolean(value("reminder_allowed", Boolean.toString(LedgerReminders.notificationsAllowed(host))));
+    }
+
+    private void setBoolean(String key, boolean value, boolean refresh) {
+        prefs.edit().putBoolean(key, value).apply();
+        if (refresh) build();
+        actions.accept(Action.PREFERENCE_CHANGED, key);
+    }
+
+    private void setString(String key, String value) {
+        prefs.edit().putString(key, value).apply();
+        build();
+        actions.accept(Action.PREFERENCE_CHANGED, key);
+    }
+
+    private String value(String key, String fallback) {
+        String value = values.apply(key);
+        return value == null || value.isEmpty() ? fallback : value;
+    }
+
+    private Runnable action(Action action) { return () -> actions.accept(action, ""); }
+
+    private void toast(String message) { Toast.makeText(host, message, Toast.LENGTH_LONG).show(); }
+
+    private LinearLayout card(int margin) {
+        LinearLayout content = vertical();
+        content.setBackground(round(panel, 22));
+        content.setClipToOutline(true);
+        add(parent, content, margin);
+        return content;
+    }
+
+    private void link(LinearLayout group, String mark, String title, String detail, String value, Runnable click) {
+        link(group, mark, title, detail, value, click, ink);
+    }
+
+    private void link(LinearLayout group, String mark, String title, String detail, String value, Runnable click, int color) {
+        line(group, mark, title, detail, value, null, click, true, color, false);
+    }
+
+    private void toggle(LinearLayout group, String mark, String title, String detail, boolean checked,
+            boolean enabled, Consumer<Boolean> update) {
+        LedgerSwitch control = new LedgerSwitch(host, checked, enabled);
+        control.setContentDescription(title);
+        if (enabled) control.setOnClickListener(view -> {
+            boolean next = !control.isChecked();
+            control.setChecked(next);
+            update.accept(next);
+        });
+        line(group, mark, title, detail, "", control, enabled ? control::performClick : null,
+                false, enabled ? ink : faded, !enabled);
+    }
+
+    private void line(LinearLayout group, String icon, String title, String detail, String value, LedgerSwitch toggle,
+            Runnable click, boolean chevron, int foreground, boolean inactive) {
+        LinearLayout item = horizontal();
+        item.setMinimumHeight(dp(detail.isEmpty() ? 56 : 57));
+        boolean compact = current == Page.ROOT || current == Page.DATA || current == Page.NETWORK
+                || current == Page.EXCHANGE || current == Page.ABOUT || current == Page.REMINDERS
+                || current == Page.EXPERIENCE;
+        padding(item, 16, 10, toggle == null && !chevron ? 16 : 28, compact ? 8 : 10);
+        if (click != null) {
+            item.setBackground(ripple());
+            item.setOnClickListener(view -> click.run());
+        }
+        if (!icon.isEmpty()) {
+            Icon image = new Icon(icon, foreground);
+            image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            item.addView(image, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        }
+        LinearLayout copy = vertical();
+        TextView heading = text(title, 16, foreground, MEDIUM);
+        if (compact) heading.setTypeface(ReferenceAssets.text(host, 500));
+        heading.setLineSpacing(dp(2), 1f);
+        copy.addView(heading);
+        if (!detail.isEmpty()) {
+            TextView subline = text(detail, 13, muted, REGULAR);
+            subline.setLineSpacing(dp(compact ? .5f : 2), 1f);
+            add(copy, subline, compact ? 1 : 2);
+        }
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(0, -2, 1);
+        if (!icon.isEmpty()) middle.setMarginStart(dp(16));
+        if (toggle != null || chevron || !value.isEmpty()) middle.setMarginEnd(dp(toggle == null ? 7 : 20));
+        item.addView(copy, middle);
+        if (toggle != null) {
+            item.addView(toggle, new LinearLayout.LayoutParams(dp(52), dp(32)));
+        } else if (!value.isEmpty()) {
+            TextView amount = text(value, 15, inactive ? faded : ink, icon.isEmpty() && current == Page.EXCHANGE ? MEDIUM : BOLD);
+            amount.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            amount.setMaxWidth(dp(108));
+            amount.setMaxLines(2);
+            item.addView(amount, new LinearLayout.LayoutParams(-2, -2));
+        }
+        if (chevron) {
+            Icon arrow = new Icon("next", faded);
+            arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(dp(14), dp(20));
+            if (!value.isEmpty()) right.setMarginStart(dp(5));
+            item.addView(arrow, right);
+        }
+        add(group, item, 0);
+    }
+
+    private TextView text(String content, int size, int color, Typeface type) {
+        TextView view = new TextView(host);
+        view.setText(ThemeColors.mask(host, content));
+        view.setTextColor(color);
+        view.setTextSize(size);
+        view.setIncludeFontPadding(false);
+        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        int weight = type == BLACK || type == BOLD ? 700 : type == MEDIUM ? 600 : 400;
+        view.setTypeface(ReferenceAssets.text(host, weight));
+        return view;
+    }
+
+    private GradientDrawable round(int color, float radius) {
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(color);
+        fill.setCornerRadius(dp(radius));
+        return fill;
+    }
+
+    private RippleDrawable ripple() {
+        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x1cffffff : 0x19000000), null, round(Color.WHITE, 0));
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout layout = new LinearLayout(host);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout horizontal() {
+        LinearLayout layout = new LinearLayout(host);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        layout.setClipToPadding(false);
+        layout.setClipChildren(false);
+        return layout;
+    }
+
+    private void add(LinearLayout parent, View child, int margin) {
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(margin);
+        parent.addView(child, size);
+    }
+
+    private void padding(View view, int left, int top, int right, int bottom) {
+        view.setPadding(dp(left), dp(top), dp(right), dp(bottom));
+    }
+
+    private int dp(float value) {
+        return Math.round(host.getResources().getDisplayMetrics().density * value);
+    }
+
+    private final class Radio extends View {
+        private final boolean selected;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path tick = new Path();
+
+        Radio(boolean selected) {
+            super(host);
+            this.selected = selected;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float max = Math.min(getWidth(), getHeight());
+            float radius = max * .45f;
+            float x = getWidth() / 2f;
+            float y = getHeight() / 2f;
+            paint.setColor(selected ? ink : faded);
+            paint.setStyle(selected ? Paint.Style.FILL : Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.6f));
+            canvas.drawCircle(x, y, radius, paint);
+            if (selected) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                paint.setStrokeWidth(dp(1.2f));
+                paint.setColor(paper);
+                tick.reset();
+                tick.moveTo(x - radius * .44f, y);
+                tick.lineTo(x - radius * .12f, y + radius * .31f);
+                tick.lineTo(x + radius * .47f, y - radius * .31f);
+                canvas.drawPath(tick, paint);
+            }
+        }
+    }
+
+    private final class ThemePreview extends View {
+        private final int scheme;
+        private final boolean selected;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path clip = new Path();
+        private final Path split = new Path();
+
+        ThemePreview(int scheme, boolean selected) {
+            super(host);
+            this.scheme = scheme;
+            this.selected = selected;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int save = canvas.save();
+            canvas.scale(getWidth() / 91f, getHeight() / 108f);
+            paint.setStyle(Paint.Style.FILL);
+            fill(canvas, 0, 0, 91, 108, 17.2f, panel);
+            paint.setColor(selected ? ink : dark ? 0xff3a3a40 : 0xffe5e5e8);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(selected ? 1.8f : 1f);
+            canvas.drawRoundRect(.8f, .8f, 90.2f, 107.2f, 17.2f, 17.2f, paint);
+            paint.setStyle(Paint.Style.FILL);
+            clip.reset();
+            clip.addRoundRect(new RectF(4, 4, 87, 104), 13, 13, Path.Direction.CW);
+            canvas.clipPath(clip);
+            drawExample(canvas, scheme == 2);
+            if (scheme == 0) {
+                split.reset();
+                split.moveTo(59, 0);
+                split.lineTo(91, 0);
+                split.lineTo(91, 108);
+                split.lineTo(32, 108);
+                split.close();
+                canvas.clipPath(split);
+                drawExample(canvas, true);
+            }
+            canvas.restoreToCount(save);
+        }
+
+        private void drawExample(Canvas canvas, boolean night) {
+            paint.setColor(Color.WHITE);
+            paint.setShader(new LinearGradient(0, 3, 0, 64,
+                    night ? 0xff21140d : 0xff79442f, night ? 0xff3a251b : 0xffedaf96, Shader.TileMode.CLAMP));
+            canvas.drawRect(4, 4, 87, 68, paint);
+            paint.setShader(null);
+            int rear = canvas.save();
+            canvas.rotate(-10, 45, 30);
+            fill(canvas, 28, 16, 63, 50, 6, night ? 0xff4b3326 : 0xffedc5b2);
+            canvas.restoreToCount(rear);
+            fill(canvas, 28, 12, 63, 48, 6, night ? 0xff302a29 : 0xfffaf4f2);
+            fill(canvas, 39, 18, 50, 29, 2.5f, 0xffde7855);
+            fill(canvas, 37, 37, 54, 40, 1.5f, night ? 0xffd6d4d4 : 0xff393636);
+            fill(canvas, 4, 60, 87, 107, 8, night ? 0xff0e0e10 : 0xfff1f1f3);
+            fill(canvas, 12, 64, 36, 68, 2, night ? 0xff73747b : 0xffa8a9ad);
+            fill(canvas, 11, 74, 80, 96, 6, night ? 0xff1c1c1e : Color.WHITE);
+            fill(canvas, 18, 79, 50, 83.5f, 2, night ? 0xffcdced0 : 0xff373839);
+            fill(canvas, 18, 87, 39, 90.5f, 1.75f, night ? 0xff777981 : 0xffa8a9ad);
+        }
+
+        private void fill(Canvas canvas, float l, float t, float r, float b, float radius, int color) {
+            paint.setColor(color);
+            canvas.drawRoundRect(l, t, r, b, radius, radius, paint);
+        }
+    }
+
+    private final class Icon extends View {
+        private final String symbol;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        Icon(String symbol, int color) {
+            super(host);
+            this.symbol = symbol;
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float size = Math.min(dp(24), Math.min(getWidth(), getHeight()));
+            int save = canvas.save();
+            canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
+            canvas.scale(size / 24, size / 24);
+            switch (symbol) {
+                case "back":
+                    poly(canvas, 11, 6.2f, 5.2f, 12, 11, 17.8f);
+                    canvas.drawLine(5.6f, 12, 19.4f, 12, paint);
+                    break;
+                case "next":
+                    paint.setStrokeWidth(2.4f);
+                    poly(canvas, 8, 4.5f, 16, 12, 8, 19.5f);
+                    paint.setStrokeWidth(1.8f);
+                    break;
+                case "ai-expand":
+                    poly(canvas, 7.9f, 9.4f, 12, 13.8f, 16.1f, 9.4f);
+                    break;
+                case "ai-eye":
+                    path.reset();
+                    path.moveTo(4.5f, 12);
+                    path.cubicTo(8, 5, 16, 5, 19.5f, 12);
+                    path.cubicTo(16, 19, 8, 19, 4.5f, 12);
+                    canvas.drawPath(path, paint);
+                    canvas.drawCircle(12, 12, 1.65f, paint);
+                    if (isSelected()) canvas.drawLine(5, 4.5f, 19, 19.5f, paint);
+                    break;
+                case "ai-clipboard":
+                    path.reset();
+                    path.moveTo(9, 6);
+                    path.lineTo(7.7f, 6);
+                    path.quadTo(6.1f, 6, 6.1f, 7.6f);
+                    path.lineTo(6.1f, 18);
+                    path.quadTo(6.1f, 19.6f, 7.7f, 19.6f);
+                    path.lineTo(16.3f, 19.6f);
+                    path.quadTo(17.9f, 19.6f, 17.9f, 18);
+                    path.lineTo(17.9f, 7.6f);
+                    path.quadTo(17.9f, 6, 16.3f, 6);
+                    path.lineTo(15, 6);
+                    canvas.drawPath(path, paint);
+                    canvas.drawRoundRect(9.2f, 4.4f, 14.8f, 7.6f, 1.4f, 1.4f, paint);
+                    break;
+                case "book":
+                    canvas.drawRoundRect(5, 4, 19, 20, 1.5f, 1.5f, paint);
+                    canvas.drawLine(9, 4, 9, 22, paint);
+                    canvas.drawLine(13, 8, 15, 8, paint);
+                    canvas.drawLine(13, 12, 15, 12, paint);
+                    break;
+                case "bell":
+                    bell(canvas);
+                    break;
+                case "warning":
+                    warning(canvas);
+                    break;
+                case "globe":
+                    canvas.drawCircle(12, 12, 9, paint);
+                    canvas.drawOval(8, 3, 16, 21, paint);
+                    canvas.drawLine(3.8f, 9, 20.2f, 9, paint);
+                    canvas.drawLine(3.8f, 15, 20.2f, 15, paint);
+                    break;
+                case "spark":
+                    spark(canvas, 9, 12, 6);
+                    spark(canvas, 18, 6, 2.4f);
+                    spark(canvas, 18, 18, 2.1f);
+                    break;
+                case "money":
+                    canvas.drawCircle(12, 12, 9, paint);
+                    path.reset();
+                    path.moveTo(14.6f, 8.8f);
+                    path.cubicTo(11.1f, 5.7f, 8.5f, 9, 9.7f, 10.4f);
+                    path.cubicTo(11, 11.8f, 14.4f, 11.5f, 14.7f, 13.9f);
+                    path.cubicTo(15.2f, 16.4f, 11, 17.3f, 9.3f, 15.3f);
+                    canvas.drawPath(path, paint);
+                    canvas.drawLine(12, 6.8f, 12, 17.2f, paint);
+                    break;
+                case "database":
+                    canvas.drawOval(4, 3.1f, 20, 9.3f, paint);
+                    canvas.drawLine(4, 6.2f, 4, 18.3f, paint);
+                    canvas.drawLine(20, 6.2f, 20, 18.3f, paint);
+                    canvas.drawArc(4, 10.5f, 20, 16.3f, 0, 180, false, paint);
+                    canvas.drawArc(4, 15.3f, 20, 21.5f, 0, 180, false, paint);
+                    break;
+                case "device":
+                    canvas.drawRoundRect(3, 3, 15.5f, 21, 2.2f, 2.2f, paint);
+                    canvas.drawLine(8, 4, 10.1f, 4, paint);
+                    dot(canvas, 9.25f, 17.3f, .9f);
+                    poly(canvas, 21, 6, 19, 9.1f, 21, 12, 19, 15, 21, 18);
+                    break;
+                case "target":
+                    canvas.drawCircle(12, 12, 9.1f, paint);
+                    canvas.drawCircle(12, 12, 5.3f, paint);
+                    dot(canvas, 12, 12, 1.85f);
+                    break;
+                case "categories":
+                    canvas.drawRoundRect(4, 4, 10, 10, .6f, .6f, paint);
+                    canvas.drawRoundRect(14, 4, 20, 10, .6f, .6f, paint);
+                    canvas.drawRoundRect(4, 14, 10, 20, .6f, .6f, paint);
+                    canvas.drawCircle(17, 17, 3.1f, paint);
+                    break;
+                case "overview":
+                    canvas.drawRoundRect(3, 4, 9, 10, 1, 1, paint);
+                    canvas.drawRoundRect(3, 14, 9, 20, 1, 1, paint);
+                    canvas.drawLine(13, 5, 21, 5, paint);
+                    canvas.drawLine(13, 9, 18, 9, paint);
+                    canvas.drawLine(13, 15, 21, 15, paint);
+                    canvas.drawLine(13, 19, 18, 19, paint);
+                    break;
+                case "calendar":
+                    calendar(canvas, false);
+                    break;
+                case "repeat":
+                    calendar(canvas, true);
+                    break;
+                case "refresh":
+                    canvas.drawArc(4, 4, 20, 20, 205, 144, false, paint);
+                    canvas.drawArc(4, 4, 20, 20, 25, 143, false, paint);
+                    poly(canvas, 4, 5, 4, 9, 8, 9);
+                    poly(canvas, 20, 19, 20, 15, 16, 15);
+                    break;
+                case "download":
+                case "weather":
+                    cloud(canvas);
+                    if (symbol.equals("download")) {
+                        canvas.drawLine(12, 10, 12, 20.7f, paint);
+                        poly(canvas, 8.7f, 17.2f, 12, 20.7f, 15.3f, 17.2f);
+                    } else {
+                        canvas.drawLine(10, 13, 10, 16, paint);
+                        canvas.drawLine(10, 18, 10, 21, paint);
+                        canvas.drawLine(14, 13, 14, 15, paint);
+                        canvas.drawLine(14, 17.2f, 14, 20, paint);
+                    }
+                    break;
+                case "server":
+                    canvas.drawRoundRect(3, 4, 21, 12, 3, 3, paint);
+                    canvas.drawRoundRect(3, 12, 21, 20, 3, 3, paint);
+                    dot(canvas, 7, 8, .95f);
+                    dot(canvas, 7, 16, .95f);
+                    break;
+                case "key":
+                    path.reset();
+                    path.moveTo(8.3f, 14.4f);
+                    path.cubicTo(6.9f, 11, 9.2f, 9.2f, 12.3f, 6.3f);
+                    path.cubicTo(14.3f, 4.3f, 15.8f, 3.7f, 17.2f, 5.1f);
+                    path.lineTo(20, 7.8f);
+                    path.cubicTo(22, 9.8f, 19.7f, 12.3f, 17.2f, 14.6f);
+                    path.cubicTo(15.4f, 16.3f, 13.8f, 15.3f, 12.7f, 14.6f);
+                    path.lineTo(6.2f, 21);
+                    path.lineTo(3.2f, 21);
+                    path.lineTo(3.2f, 17.9f);
+                    path.lineTo(4.6f, 16.5f);
+                    path.lineTo(6.6f, 16.5f);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                    dot(canvas, 16.7f, 9, .9f);
+                    break;
+                case "chip":
+                    canvas.drawRoundRect(5, 5, 19, 19, 1.4f, 1.4f, paint);
+                    canvas.drawRect(9, 9, 15, 15, paint);
+                    for (int at = 9; at <= 15; at += 3) {
+                        canvas.drawLine(3, at, 5, at, paint);
+                        canvas.drawLine(19, at, 21, at, paint);
+                        canvas.drawLine(at, 3, at, 5, paint);
+                        canvas.drawLine(at, 19, at, 21, paint);
+                    }
+                    break;
+                case "export":
+                case "import":
+                    file(canvas, symbol.equals("import"));
+                    break;
+                case "trash":
+                    poly(canvas, 4, 7, 20, 7);
+                    poly(canvas, 9, 7, 9, 3.3f, 15, 3.3f, 15, 7);
+                    poly(canvas, 5.4f, 7.4f, 6.7f, 20.7f, 17.4f, 20.7f, 18.6f, 7.4f);
+                    canvas.drawLine(10, 10.5f, 10.6f, 17.4f, paint);
+                    canvas.drawLine(14, 10.5f, 13.5f, 17.4f, paint);
+                    break;
+                case "theme":
+                    path.reset();
+                    path.moveTo(13, 6);
+                    path.cubicTo(6, 8, 6, 17.4f, 11, 19.3f);
+                    path.cubicTo(15.4f, 21, 19.6f, 18.7f, 20, 15);
+                    path.cubicTo(15.5f, 16.3f, 11.4f, 13.2f, 13, 6);
+                    canvas.drawPath(path, paint);
+                    canvas.drawLine(3.5f, 20.5f, 21, 3, paint);
+                    canvas.drawLine(5.5f, 6.3f, 4.7f, 5.5f, paint);
+                    canvas.drawLine(11, 3.3f, 11, 2.5f, paint);
+                    dot(canvas, 3.5f, 11, .9f);
+                    break;
+                case "hidden":
+                    path.reset();
+                    path.moveTo(3, 11.8f);
+                    path.quadTo(8.5f, 3.4f, 15.4f, 6.3f);
+                    path.quadTo(19, 8, 21, 12);
+                    path.quadTo(15, 21.5f, 7.8f, 16.5f);
+                    path.quadTo(5.3f, 15, 3, 11.8f);
+                    canvas.drawPath(path, paint);
+                    canvas.drawCircle(12, 12, 2.4f, paint);
+                    canvas.drawLine(3, 3, 21, 21, paint);
+                    break;
+                case "film":
+                    path.reset();
+                    path.moveTo(4, 5);
+                    path.quadTo(4, 4, 6, 4);
+                    path.lineTo(18, 4);
+                    path.quadTo(20, 4, 20, 6);
+                    path.lineTo(20, 13.5f);
+                    path.lineTo(13.5f, 20);
+                    path.lineTo(6, 20);
+                    path.quadTo(4, 20, 4, 18);
+                    path.close();
+                    path.moveTo(13.5f, 20);
+                    path.lineTo(13.5f, 15.8f);
+                    path.quadTo(13.5f, 13.5f, 15.8f, 13.5f);
+                    path.lineTo(20, 13.5f);
+                    canvas.drawPath(path, paint);
+                    break;
+                case "clock":
+                    canvas.drawCircle(12, 12, 9, paint);
+                    poly(canvas, 12, 6.6f, 12, 12, 15.4f, 15.2f);
+                    break;
+                case "send":
+                    poly(canvas, 3, 10.5f, 21, 3.5f, 14.4f, 21, 10.4f, 13.9f, 3, 10.5f);
+                    canvas.drawLine(10.4f, 13.9f, 21, 3.5f, paint);
+                    break;
+                case "info":
+                    canvas.drawCircle(12, 12, 9, paint);
+                    dot(canvas, 12, 8, .95f);
+                    canvas.drawLine(12, 11, 12, 16, paint);
+                    break;
+                default:
+                    break;
+            }
+            canvas.restoreToCount(save);
+        }
+
+        private void bell(Canvas canvas) {
+            path.reset();
+            path.moveTo(4, 17.7f);
+            path.quadTo(6.2f, 16.2f, 6.2f, 11.4f);
+            path.quadTo(6.2f, 7.5f, 10.7f, 5.6f);
+            path.quadTo(10.7f, 3f, 12, 3f);
+            path.quadTo(13.3f, 3f, 13.3f, 5.6f);
+            path.quadTo(17.8f, 7.5f, 17.8f, 11.4f);
+            path.quadTo(17.8f, 16.2f, 20, 17.7f);
+            path.close();
+            canvas.drawPath(path, paint);
+            canvas.drawArc(9, 15.7f, 15, 21.9f, 0, 180, false, paint);
+            canvas.drawArc(2.6f, 2.9f, 12.4f, 13.5f, 180, 52, false, paint);
+            canvas.drawArc(11.6f, 2.9f, 21.4f, 13.5f, 308, 52, false, paint);
+        }
+
+        private void warning(Canvas canvas) {
+            path.reset();
+            path.moveTo(10.7f, 3.8f);
+            path.quadTo(12, 2.1f, 13.3f, 3.8f);
+            path.lineTo(21.6f, 18);
+            path.quadTo(22.7f, 20.2f, 20.5f, 20.2f);
+            path.lineTo(3.5f, 20.2f);
+            path.quadTo(1.3f, 20.2f, 2.4f, 18);
+            path.close();
+            canvas.drawPath(path, paint);
+            canvas.drawLine(12, 9, 12, 13.2f, paint);
+            dot(canvas, 12, 16.2f, .93f);
+        }
+
+        private void spark(Canvas canvas, float x, float y, float width) {
+            path.reset();
+            path.moveTo(x, y - width);
+            path.quadTo(x + .4f, y - .4f, x + width, y);
+            path.quadTo(x + .4f, y + .4f, x, y + width);
+            path.quadTo(x - .4f, y + .4f, x - width, y);
+            path.quadTo(x - .4f, y - .4f, x, y - width);
+            path.close();
+            canvas.drawPath(path, paint);
+        }
+
+        private void calendar(Canvas canvas, boolean repeat) {
+            if (repeat) {
+                poly(canvas, 20, 9.8f, 20, 5, 4, 5, 4, 20.2f, 13, 20.2f);
+                canvas.drawLine(4, 11, 15.5f, 11, paint);
+                canvas.drawArc(14, 13, 21.5f, 21, 35, 290, false, paint);
+                poly(canvas, 18, 12.2f, 21.4f, 14.5f, 18.7f, 17);
+            } else {
+                canvas.drawRoundRect(4, 5, 20, 21, 2, 2, paint);
+                canvas.drawLine(4, 10.5f, 20, 10.5f, paint);
+                canvas.drawRect(8, 14, 10.2f, 16.2f, paint);
+            }
+            canvas.drawLine(8, 3, 8, 7.2f, paint);
+            canvas.drawLine(16, 3, 16, 7.2f, paint);
+        }
+
+        private void cloud(Canvas canvas) {
+            path.reset();
+            path.moveTo(6, 17);
+            path.cubicTo(1.8f, 16, 1.6f, 10.5f, 7.1f, 9.5f);
+            path.cubicTo(8.2f, 3.3f, 17.2f, 3, 18.1f, 10.4f);
+            path.cubicTo(23.7f, 10.7f, 24, 16, 19, 17.5f);
+            canvas.drawPath(path, paint);
+        }
+
+        private void file(Canvas canvas, boolean inbound) {
+            path.reset();
+            path.moveTo(inbound ? 11 : 12, 21);
+            path.lineTo(inbound ? 17.5f : 6.7f, 21);
+            if (inbound) {
+                path.quadTo(19, 21, 19, 19.5f);
+                path.lineTo(19, 8.5f);
+            } else {
+                path.quadTo(5, 21, 5, 19.2f);
+                path.lineTo(5, 4.8f);
+            }
+            if (inbound) {
+                path.lineTo(13.5f, 3);
+                path.lineTo(6.7f, 3);
+                path.quadTo(5, 3, 5, 4.8f);
+                path.lineTo(5, 13);
+            } else {
+                path.quadTo(5, 3, 6.7f, 3);
+                path.lineTo(13.5f, 3);
+                path.lineTo(19, 8.5f);
+                path.lineTo(19, 13);
+            }
+            path.moveTo(13.5f, 3);
+            path.lineTo(13.5f, 7.4f);
+            path.quadTo(13.5f, 8.5f, 14.7f, 8.5f);
+            path.lineTo(19, 8.5f);
+            canvas.drawPath(path, paint);
+            float x = inbound ? 2.4f : 14;
+            canvas.drawLine(x, 18.8f, x + 6, 18.8f, paint);
+            poly(canvas, x + 3.6f, 16.3f, x + 6.1f, 18.8f, x + 3.6f, 21.3f);
+        }
+
+        private void dot(Canvas canvas, float x, float y, float radius) {
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(x, y, radius, paint);
+            paint.setStyle(Paint.Style.STROKE);
+        }
+
+        private void poly(Canvas canvas, float... values) {
+            path.reset();
+            path.moveTo(values[0], values[1]);
+            for (int i = 2; i < values.length; i += 2) path.lineTo(values[i], values[i + 1]);
+            canvas.drawPath(path, paint);
+        }
+    }
+}
