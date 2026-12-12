@@ -171,7 +171,7 @@ final class WeatherEffect {
         private final long started = SystemClock.uptimeMillis();
         private final Paint skyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path beams = new Path();
-        private Shader rainVeil, snowVeil, fogVeil, sunshine, sunBeams;
+        private Shader rainVeil, snowVeil, fogVeil, clearSky, sunshine, sunBeams;
 
         Atmosphere(Context context, boolean dark, Runnable refreshBackdrop) {
             super(context);
@@ -215,6 +215,11 @@ final class WeatherEffect {
                     dark ? new int[]{0x43586579, 0x1166798c, 0x0066798c}
                             : new int[]{0x63e8eff8, 0x25e8eff8, 0x00e8eff8},
                     new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
+            if (!dark) {
+                clearSky = new LinearGradient(0, 0, width * .18f, height * .92f,
+                        new int[]{0xff386ba0, 0xf94c7eb0, 0xf96391b8, 0xec7aa5c8, 0x008eb0ca},
+                        new float[]{0, .27f, .48f, .66f, 1}, Shader.TileMode.CLAMP);
+            }
             float sunX = width * .56f, sunY = height * .145f;
             sunshine = new RadialGradient(sunX, sunY, width * .23f,
                     dark ? new int[]{0x61ffedbc, 0x25f6dfac, 0x00fff4d5}
@@ -246,6 +251,7 @@ final class WeatherEffect {
                 case FOG: drawVeil(canvas, fogVeil, 160); break;
                 case CLEAR:
                     if (weather.daylight) {
+                        if (clearSky != null) drawVeil(canvas, clearSky, 255);
                         skyPaint.setShader(sunBeams);
                         skyPaint.setAlpha(255);
                         canvas.drawPath(beams, skyPaint);

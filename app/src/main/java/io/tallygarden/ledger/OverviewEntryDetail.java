@@ -28,6 +28,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.view.Window;
@@ -114,10 +115,16 @@ final class OverviewEntryDetail {
     private Consumer<Ledger.Entry> openRelated;
     private Consumer<Ledger.Entry> openBill;
     private PageBackdrop backdrop;
+    private boolean categoryBackdrop;
     private FrameLayout content;
     private View receiptScenery, paperLight;
     private ScrollView scroll;
     private LinearLayout column;
+    private final List<View> receiptForeground = new ArrayList<>();
+    private Ticket receiptTicket;
+    private TextView receiptChip;
+    private int receiptChipTextColor;
+    private float receiptForegroundAlpha = 1f;
     private int extraTop;
     private boolean exiting;
     private ValueAnimator opening;
@@ -233,6 +240,7 @@ final class OverviewEntryDetail {
         transferTarget = null;
         linkedRule = null;
         creditRepayment = false;
+        boolean anonymous = false;
         long accountId;
         if (occurrence == null) {
             if (repaymentDebt != null) {
@@ -256,8 +264,11 @@ final class OverviewEntryDetail {
                     }
                 }
             }
-            prepareAmount(entry.nativeCents, entry.currency, entry.cents, category);
             income = entry.nativeCents > 0;
+            anonymous = entry.rule == 0 && merchant.isEmpty() && title.equals(category);
+            String subtitle = category;
+            if (anonymous) subtitle = income ? "收入" : "支出";
+            prepareAmount(entry.nativeCents, entry.currency, entry.cents, subtitle);
             date = entry.date.atTime(entry.time).format(WHEN).replace("星期", "周");
             accountId = entry.account;
         } else {
@@ -275,7 +286,9 @@ final class OverviewEntryDetail {
         }
         account = accountName(accountId);
         if (occurrence == null) {
-            chipText = (entry.rule != 0 ? "周期账单" : category) + " · " + account;
+            String prefix = entry.rule != 0 ? "周期账单" : category;
+            if (anonymous && income) prefix = "收入 · " + prefix;
+            chipText = prefix + " · " + account;
         } else {
             Ledger.Rule rule = occurrence.rule;
             LocalDate upcoming = postedEntry == null ? occurrence.date : nextBillDate;
@@ -370,7 +383,8 @@ final class OverviewEntryDetail {
 
     private void show(OpeningSource source) {
         openingSource = source;
-        scroll = new ScrollView(host);
+        boolean regularReceipt = occurrence == null && repaymentDebt == null && entry.transfer == 0;
+        scroll = regularReceipt ? new ReceiptScrollView() : new ScrollView(host);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -389,6 +403,9 @@ final class OverviewEntryDetail {
         scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
         loadedEntries = entries.get();
         populate();
+        categoryBackdrop = occurrence == null && repaymentDebt == null && entry != null
+                && ReceiptPresentation.from(host, entry, originalTransactions).categoryBackdropColor(host, entry) != 0;
+        if (categoryBackdrop) backdrop.useCategoryReceiptCurve();
 
         dialog.setOwnerActivity(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -439,7 +456,6 @@ final class OverviewEntryDetail {
             return insets;
         });
         boolean animate = ValueAnimator.areAnimatorsEnabled();
-        boolean regularReceipt = occurrence == null && repaymentDebt == null && entry.transfer == 0;
         receiptScenery = scenery;
         paperLight = animate && regularReceipt ? new View(host) : null;
         if (paperLight != null) {
@@ -551,14 +567,32 @@ final class OverviewEntryDetail {
         receiptScenery.setAlpha(scenery * scenery);
         dayOverviewScenery.setAlpha(Math.min(1f, Math.max(0f, (milliseconds - 68f) / 48f)));
 
-        float lightIn = Math.min(1f, milliseconds / 115f);
+        float lightIn = Math.min(1f, milliseconds / 85f);
         float lightOut = Math.min(1f, Math.max(0f, (milliseconds - 165f) / 168f));
-        paperLight.setAlpha(.54f * (1f - (float) Math.pow(1f - lightIn, 1.24)) * (1f - lightOut));
+        paperLight.setAlpha(.60f * (1f - (float) Math.pow(1f - lightIn, 1.45)) * (1f - lightOut));
 
-        float face = Math.min(1f, Math.max(0f, (elapsed - .07f) / .90f));
+        // The new paper becomes opaque while the print is still fading in.
+        float surface = Math.min(1f, Math.max(0f, (milliseconds - 19f) / 158f));
+        float ink = Math.min(1f, Math.max(0f, (milliseconds - 17f) / 291f));
+        placeReceiptFace(surface, ink);
         float slide = 1f - Math.max(0f, (elapsed - .10f) / .90f);
-        scroll.setAlpha((float) Math.pow(face, 1.1));
         scroll.setTranslationX(px(34) * slide * slide);
+    }
+
+    private void placeReceiptFace(float surface, float ink) {
+        float opacity = Math.max(surface, ink);
+        scroll.setAlpha(opacity);
+        float foreground = opacity > 0f ? ink / opacity : 0f;
+        if (foreground == receiptForegroundAlpha) return;
+        receiptForegroundAlpha = foreground;
+        for (View view : receiptForeground) view.setAlpha(foreground);
+        receiptTicket.invalidate();
+        int textAlpha = Math.round(Color.alpha(receiptChipTextColor) * foreground);
+        receiptChip.setTextColor((receiptChipTextColor & 0x00ffffff) | (textAlpha << 24));
+    }
+
+    private void addReceiptForeground(ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) receiptForeground.add(group.getChildAt(i));
     }
 
     private void openFromRecent(float elapsed) {
@@ -577,11 +611,15 @@ final class OverviewEntryDetail {
         float backdropIn = Math.min(1f, Math.max(0f, (milliseconds - 34f) / 180f));
         float hidden = 1f - backdropIn;
         receiptScenery.setAlpha(1f - hidden * hidden * hidden);
-        paperLight.setAlpha(overviewWash(milliseconds));
+        float lightIn = Math.min(1f, milliseconds / 78f);
+        float lightOut = Math.min(1f, Math.max(0f, (milliseconds - 107f) / 227f));
+        paperLight.setAlpha(.76f * lightIn * (1f - lightOut));
 
-        float face = Math.min(1f, Math.max(0f, (milliseconds - 52f) / 296f));
+        float surface = Math.min(1f, Math.max(0f, (milliseconds - 16f) / 81f));
+        float inkIn = Math.min(1f, Math.max(0f, (milliseconds - 52f) / 296f));
+        float ink = 1f - (float) Math.pow(1f - inkIn, 1.38);
+        placeReceiptFace(surface, ink);
         float slide = 1f - Math.min(1f, milliseconds / 330f);
-        scroll.setAlpha(1f - (float) Math.pow(1f - face, 1.38));
         scroll.setTranslationX(px(30) * slide * slide);
     }
 
@@ -699,6 +737,7 @@ final class OverviewEntryDetail {
         dayOverviewScenery.setBackgroundColor(paper);
         dayOverviewScenery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         PageBackdrop surface = new PageBackdrop(host, defaultPalette);
+        if (categoryBackdrop) surface.useCategoryReceiptCurve();
         dayOverviewScenery.addView(surface, new FrameLayout.LayoutParams(-1, backdrop.getLayoutParams().height));
         activityContent.addView(dayOverviewScenery, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -775,6 +814,8 @@ final class OverviewEntryDetail {
         if (wasCreditRepayment != creditRepayment) {
             backdrop.apply(creditRepayment ? (dark ? DARK_CARD_REPAYMENT : CARD_REPAYMENT) : defaultPalette);
         }
+        receiptForeground.clear();
+        receiptForegroundAlpha = 1f;
         column.removeAllViews();
         FrameLayout header = new FrameLayout(host);
         header.setClipChildren(false);
@@ -788,6 +829,7 @@ final class OverviewEntryDetail {
         editSize.rightMargin = px(16);
         header.addView(editButton, editSize);
         column.addView(header, new LinearLayout.LayoutParams(-1, px(80) + extraTop));
+        receiptForeground.add(header);
         scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (y < header.getHeight()) {
                 back.refreshBackdrop();
@@ -796,13 +838,20 @@ final class OverviewEntryDetail {
         });
 
         FrameLayout ticketArea = new FrameLayout(host);
-        ticketArea.addView(new TicketShadow(), new FrameLayout.LayoutParams(px(270), -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        ticketArea.addView(new Ticket(), new FrameLayout.LayoutParams(px(200), px(306), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        TicketShadow shadow = new TicketShadow();
+        ticketArea.addView(shadow, new FrameLayout.LayoutParams(px(270), -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        receiptForeground.add(shadow);
+        receiptTicket = new Ticket();
+        ticketArea.addView(receiptTicket,
+                new FrameLayout.LayoutParams(px(200), px(306), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        addReceiptForeground(receiptTicket);
         LinearLayout.LayoutParams ticketSize = new LinearLayout.LayoutParams(-1, px(342));
         ticketSize.topMargin = px(20);
         column.addView(ticketArea, ticketSize);
 
         TextView chip = label(chipText, 15, INK, MEDIUM);
+        receiptChip = chip;
+        receiptChipTextColor = chip.getCurrentTextColor();
         chip.setPadding(px(15), 0, px(15), 0);
         chip.setMaxWidth(px(328));
         int chipColor = repaymentDebt != null ? (dark ? 0xff263d3f : 0xffe7f9f9)
@@ -838,6 +887,7 @@ final class OverviewEntryDetail {
             }
         }
         addInset(column, actions, 22, 64);
+        for (int i = 0; i < actions.getChildCount(); i++) addReceiptForeground((ViewGroup) actions.getChildAt(i));
 
         LinearLayout fields = new LinearLayout(host);
         fields.setOrientation(LinearLayout.VERTICAL);
@@ -861,9 +911,12 @@ final class OverviewEntryDetail {
             addRuleFields(fields);
         }
         addInset(column, fields, 16, -2);
+        addReceiptForeground(fields);
+        int historyStart = column.getChildCount();
         if (repaymentDebt != null) addRepaymentHistory();
         else if (occurrence != null) addBillHistory();
         else if (occurrence == null && (entry.transfer != 0 || !merchant.isEmpty())) addHistory();
+        for (int i = historyStart; i < column.getChildCount(); i++) receiptForeground.add(column.getChildAt(i));
     }
 
     private void changeBillStatus(Ledger.Rule.Status status) {
@@ -1363,6 +1416,134 @@ final class OverviewEntryDetail {
         return Math.round(unit * value);
     }
 
+    private final class ReceiptScrollView extends ScrollView {
+        private final int touchSlop = ViewConfiguration.get(host).getScaledTouchSlop();
+        private final float limit = px(29);
+        private final float tension = px(74);
+        private int pullPointer = -1;
+        private float downX, downY, previousPull;
+        private boolean pulling, resumedScroll;
+        private ValueAnimator rebound;
+
+        ReceiptScrollView() {
+            super(host);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (pulling) releasePull();
+                pulling = resumedScroll = false;
+                pullPointer = getScrollY() == 0 && !exiting ? event.getPointerId(0) : -1;
+                downX = event.getX();
+                downY = event.getY();
+            } else if (resumedScroll) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) resumedScroll = false;
+                return super.onTouchEvent(event);
+            } else if (pulling) {
+                return movePull(event);
+            } else if (action == MotionEvent.ACTION_MOVE && pullPointer >= 0) {
+                int index = event.findPointerIndex(pullPointer);
+                if (index < 0 || getScrollY() != 0 || exiting) {
+                    pullPointer = -1;
+                } else {
+                    float horizontal = Math.abs(event.getX(index) - downX);
+                    float vertical = event.getY(index) - downY;
+                    if (vertical > touchSlop && vertical > horizontal) {
+                        beginPull(event);
+                        return movePull(event);
+                    }
+                    if (vertical < -touchSlop || horizontal > touchSlop) pullPointer = -1;
+                }
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                pullPointer = -1;
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        private void beginPull(MotionEvent event) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            stopRebound();
+            float stretch = Math.min(.999f, column.getTranslationY() / limit);
+            previousPull = (float) (-tension * Math.log1p(-stretch));
+            pulling = true;
+        }
+
+        private boolean movePull(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                pulling = false;
+                pullPointer = -1;
+                releasePull();
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                pullPointer = -1;
+                releasePull();
+            } else if (action == MotionEvent.ACTION_MOVE && pullPointer >= 0) {
+                int index = event.findPointerIndex(pullPointer);
+                if (index < 0) {
+                    pullPointer = -1;
+                    releasePull();
+                    return true;
+                }
+                float distance = previousPull + event.getY(index) - downY;
+                if (distance <= 0f) {
+                    // Cross the resting boundary back into native scrolling without pressing a child.
+                    pulling = false;
+                    resumedScroll = true;
+                    pullPointer = -1;
+                    column.setTranslationY(0f);
+                    MotionEvent down = MotionEvent.obtain(event);
+                    down.setAction(MotionEvent.ACTION_DOWN);
+                    down.offsetLocation(0f, -distance);
+                    super.onTouchEvent(down);
+                    down.recycle();
+                    return super.onTouchEvent(event);
+                }
+                column.setTranslationY((float) (-limit * Math.expm1(-distance / tension)));
+            }
+            return true;
+        }
+
+        private void releasePull() {
+            stopRebound();
+            float stretch = column.getTranslationY();
+            if (stretch <= 0f || !ValueAnimator.areAnimatorsEnabled()) {
+                column.setTranslationY(0f);
+                return;
+            }
+            rebound = ValueAnimator.ofFloat(0f, 280f);
+            rebound.setDuration(receiptDuration(host, 280));
+            rebound.setInterpolator(new LinearInterpolator());
+            rebound.addUpdateListener(frame -> {
+                float time = (float) frame.getAnimatedValue() / 44f;
+                column.setTranslationY(stretch * (1f + time) * (float) Math.exp(-time));
+            });
+            rebound.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    column.setTranslationY(0f);
+                    rebound = null;
+                }
+            });
+            rebound.start();
+        }
+
+        private void stopRebound() {
+            if (rebound == null) return;
+            rebound.removeAllListeners();
+            rebound.cancel();
+            rebound = null;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            stopRebound();
+            column.setTranslationY(0f);
+            super.onDetachedFromWindow();
+        }
+    }
+
     private void ticketOutline(Path outline, float left, float width, float height) {
         float seam = px(193);
         float radius = px(11);
@@ -1479,9 +1660,11 @@ final class OverviewEntryDetail {
         @Override protected void onDraw(Canvas canvas) {
             paint.setStyle(Paint.Style.FILL);
             paint.setShader(background);
+            paint.setAlpha(255);
             canvas.drawPath(outline, paint);
             paint.setShader(null);
             paint.setColor(dark ? 0xff625e61 : repaymentDebt != null ? 0xffbac8c8 : 0xffc6c1bd);
+            paint.setAlpha(Math.round(255f * receiptForegroundAlpha));
             paint.setPathEffect(perforation);
             paint.setStrokeWidth(px(1.3f));
             paint.setStrokeCap(Paint.Cap.ROUND);

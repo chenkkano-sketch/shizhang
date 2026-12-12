@@ -822,8 +822,12 @@ final class WalletArtwork {
         private final float density, corner;
         private static final int[] WARM_CURL = {0x76fff8f3, 0x29fff8f5, 0x58fffafa, 0x9afffaf8, 0x71fffafa, 0xc2fffaf7, 0xf3fff6ef};
         private static final int[] MIST_CURL = {0x76c3d2f5, 0x29d3e2ff, 0x58d4e2ff, 0x9ae2eaff, 0x71dbe7ff, 0xc2e1ecff, 0xf3d3e3ff};
+        private static final int[] SILVER_CURL = {0x76e8edf5, 0x29edf1f7, 0x58f5f7fb, 0x9af6f8fc, 0x71f1f3f8, 0xc2f6f8ff, 0xf3f1f5fc};
+        private static final int[] CURL_STREAK = {0x00fffbff, 0x09fffbff, 0x35fffdfc, 0x08fffbff, 0x00fffbff};
+        private static final float[] CURL_STREAK_STOPS = {0f, .32f, .52f, .70f, 1f};
         private static final int[] WARM_LOOSE_SHEET = {0xb2f8efed, 0xadefe4e3, 0xa3e9dcdb};
         private static final int[] MIST_LOOSE_SHEET = {0xb2dbe7ff, 0xadd0defa, 0xa3c5d7f7};
+        private static final int[] SILVER_LOOSE_SHEET = {0xb2e7eaf0, 0xaddadfe7, 0xa3ced3de};
         private final boolean paleSurface, dark, softRedEdge, mistBlueFilm, silverFilm;
         private final int exposedGloss;
         private Shader gloss, reflection, overlapReflection, lip, silverGlaze;
@@ -883,6 +887,7 @@ final class WalletArtwork {
             float slant = Math.max(-.09f, Math.min(.09f, -.50f * dragSlope)) * height * Math.min(1f, progress * 9f);
             float early = Math.min(1f, progress / .76f);
             float lag = .14f * early * (1f - early) * (1f - .35f * early);
+            lag += .138f * progress * progress * Math.min(1f, (1f - progress) * 3.4f);
             return width * (1f - progress * .94f + lag) + slant * (1 - 2 * y / height);
         }
 
@@ -997,7 +1002,7 @@ final class WalletArtwork {
         }
 
         private void drawFold(Canvas canvas, float width, float height, float top, float foot) {
-            float lipWidth = width * Math.min(.43f, progress * .63f);
+            float lipWidth = width * Math.min(.38f, progress * .56f);
             float middle = (top + foot) * .5f;
             float lipCenter = middle - lipWidth * .91f;
             float rim = Math.min(height * .035f, lipWidth * .12f);
@@ -1006,7 +1011,7 @@ final class WalletArtwork {
             curl.moveTo(top, -rim);
             curl.lineTo(foot, height + rim);
             curl.quadTo(foot - lipWidth * .88f, height + rim, foot - lipWidth * .89f, height - rim);
-            curl.cubicTo(lipCenter - lipWidth * .14f, height * .74f, lipCenter - lipWidth * .11f, height * .27f,
+            curl.cubicTo(lipCenter - lipWidth * .08f, height * .74f, lipCenter - lipWidth * .06f, height * .27f,
                     top - lipWidth * .85f, rim);
             curl.quadTo(top - lipWidth * .76f, -rim, top, -rim);
             curl.close();
@@ -1015,16 +1020,23 @@ final class WalletArtwork {
             float gradientWidth = Math.max(1f, middle - lipCenter);
             float gradientRise = (top - foot) * gradientWidth / height;
             paint.setShader(new LinearGradient(lipCenter, height * .5f, lipCenter + gradientWidth, height * .5f + gradientRise,
-                    mistBlueFilm ? MIST_CURL : WARM_CURL,
+                    silverFilm ? SILVER_CURL : mistBlueFilm ? MIST_CURL : WARM_CURL,
                     new float[]{0f, .34f, .64f, .79f, .89f, .96f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawPath(curl, paint);
+            float reflectionY = height * .43f + lift * .3f;
+            float reflectionX = lipCenter + lipWidth * .45f;
+            paint.setAlpha(Math.round(255f * Math.min(1f, progress * 10f)));
+            paint.setShader(new LinearGradient(reflectionX - height * .16f, reflectionY - height * .14f,
+                    reflectionX + height * .16f, reflectionY + height * .14f, CURL_STREAK, CURL_STREAK_STOPS,
+                    Shader.TileMode.CLAMP));
             canvas.drawPath(curl, paint);
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(density * .8f);
-            paint.setColor(mistBlueFilm ? 0x91c2d5ff : 0x91fff6f0);
+            paint.setColor(silverFilm ? 0x91e3eaf7 : mistBlueFilm ? 0x91c2d5ff : 0x91fff6f0);
             canvas.drawPath(curl, paint);
             paint.setStrokeWidth(density * .65f);
-            paint.setColor(mistBlueFilm ? 0xd6e0eaff : 0xd6fff9f4);
+            paint.setColor(silverFilm ? 0xd6f3f6fd : mistBlueFilm ? 0xd6e0eaff : 0xd6fff9f4);
             canvas.drawLine(top, -.11f * lipWidth, foot, height + .11f * lipWidth, paint);
             if (handle) {
                 canvas.save();
@@ -1036,30 +1048,35 @@ final class WalletArtwork {
 
         private void drawLooseSheet(Canvas canvas, float width, float height) {
             float phase = departure;
-            float easeIn = phase * phase;
-            float fade = (1f - .73f * easeIn) * Math.min(1f, .90f + phase * .60f);
-            float sheetWidth = width * Math.min(.60f, Math.max(.55f, .69f - progress * .14f));
-            float slide = width * (.025f + .64f * easeIn * (.58f + .42f * phase));
-            float pivotY = height * .47f;
+            float fade = 1f - phase * phase;
+            float sheetWidth = width * (1f - progress * .40f);
+            float drift = Math.min(.81f, phase);
+            float exit = Math.max(0f, (phase - .81f) / .19f);
+            float horizontal = drift * (.455f + drift * (1.005f - 1.02f * drift)) + .12f * exit * exit;
+            float right = width * (.80f + (.63f - progress) * .78f - horizontal);
+            float fall = height * .74f * (float) Math.pow(phase, 2.9f);
             canvas.save();
-            canvas.translate(-slide, height * (-.045f + .40f * easeIn) + lift * .12f);
-            canvas.rotate(15f + 41f * (.90f * phase + .10f * easeIn), sheetWidth * .18f, pivotY);
+            canvas.translate(right, fall + lift * .12f);
+            canvas.rotate(-1.7f - 50f * phase);
             looseSheet.rewind();
-            looseSheet.addRoundRect(0, 0, sheetWidth, height, Math.min(corner, sheetWidth * .14f), corner * .78f,
+            looseSheet.addRoundRect(-sheetWidth, 0, 0, height, Math.min(corner, sheetWidth * .14f), corner * .78f,
                     Path.Direction.CW);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
-            paint.setShader(new LinearGradient(0, 0, sheetWidth, height,
-                    mistBlueFilm ? MIST_LOOSE_SHEET : WARM_LOOSE_SHEET, null, Shader.TileMode.CLAMP));
+            paint.setShader(new LinearGradient(-sheetWidth, 0, 0, height,
+                    silverFilm ? SILVER_LOOSE_SHEET : mistBlueFilm ? MIST_LOOSE_SHEET : WARM_LOOSE_SHEET,
+                    null, Shader.TileMode.CLAMP));
             paint.setAlpha(Math.round(fade * 255));
             canvas.drawPath(looseSheet, paint);
             paint.setShader(null);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(density * .8f);
-            paint.setColor(mistBlueFilm ? 0xb3dfeaff : 0xb3fff7f1);
+            paint.setColor(silverFilm ? 0xb3eceff7 : mistBlueFilm ? 0xb3dfeaff : 0xb3fff7f1);
             paint.setAlpha(Math.round(fade * 175));
             canvas.drawPath(looseSheet, paint);
-            drawGrip(canvas, sheetWidth - density, height * .54f, fade);
+            float gripY = height * .5f;
+            canvas.scale(-1f, 1f, -sheetWidth, gripY);
+            drawGrip(canvas, -sheetWidth, gripY, fade);
             canvas.restore();
         }
 

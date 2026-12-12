@@ -35,7 +35,6 @@ final class WeatherStore {
     private static final String PREFERENCES = "calendar-weather";
     private static final String ENABLED = "enabled";
     private static final String CITY = "selected-city";
-    private static final String PREVIEW = "visual-preview";
     private static final String CACHE_KEYS = "forecast-keys";
     private static final long FORECAST_TTL = 15 * 60_000L;
     private static final long RETRY_INTERVAL = 20_000L;
@@ -249,18 +248,13 @@ final class WeatherStore {
     private Forecast forecast;
     private boolean refreshing;
     private boolean failed;
-    private Preview preview;
+    private Preview preview = Preview.REAL_TIME;
     private long generation;
     private long lastAttempt;
 
     private WeatherStore(Context context) {
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
         enabled = preferences.getBoolean(ENABLED, true);
-        try {
-            preview = Preview.valueOf(preferences.getString(PREVIEW, Preview.REAL_TIME.name()));
-        } catch (IllegalArgumentException ignored) {
-            preview = Preview.REAL_TIME;
-        }
         String saved = preferences.getString(CITY, "");
         if (!saved.isEmpty()) {
             try {
@@ -371,7 +365,6 @@ final class WeatherStore {
     void preview(Preview mode) {
         if (preview == mode) return;
         preview = mode;
-        preferences.edit().putString(PREVIEW, mode.name()).apply();
         publish();
     }
 

@@ -17,8 +17,10 @@ import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.SystemClock;
@@ -47,6 +49,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -131,7 +134,12 @@ final class LedgerPages {
         for (List<Ledger.Entry> rows : byDate.values()) rows.sort(Comparator.comparing((Ledger.Entry entry) -> entry.time)
                 .thenComparingLong(entry -> entry.id).reversed());
 
-        List<Ledger.Occurrence> upcoming = Ledger.upcoming(rules, entries, month.atDay(1), month.atEndOfMonth());
+        LocalDate today = LocalDate.now();
+        LocalDate firstDay = month.atDay(1);
+        LocalDate lastDay = month.atEndOfMonth();
+        LocalDate forecastStart = firstDay.isBefore(today) ? today : firstDay;
+        List<Ledger.Occurrence> upcoming = forecastStart.isAfter(lastDay) ? Collections.emptyList()
+                : Ledger.upcoming(rules, entries, forecastStart, lastDay);
         Map<LocalDate, List<Ledger.Occurrence>> upcomingDates = new HashMap<>();
         for (Ledger.Occurrence item : upcoming) {
             upcomingDates.computeIfAbsent(item.date, key -> new ArrayList<>()).add(item);
@@ -400,6 +408,11 @@ final class LedgerPages {
                 } else {
                     weatherBadge.setText("天气");
                 }
+                if (state.preview != WeatherStore.Preview.REAL_TIME) {
+                    condition = state.preview.condition;
+                    daylight = state.preview.dayTime;
+                    weatherBadge.setText("预览 · " + state.preview.label);
+                }
                 weatherContent.removeAllViews();
                 View icon = new WeatherGlyph(context, WeatherSheet.icon(condition, daylight), Color.WHITE);
                 weatherContent.addView(icon, new LinearLayout.LayoutParams(dp(18), dp(18)));
@@ -407,10 +420,6 @@ final class LedgerPages {
                 labelSize.leftMargin = dp(4);
                 weatherContent.addView(weatherBadge, labelSize);
                 weatherButton.setContentDescription("查看天气 · " + weatherBadge.getText());
-                if (state.preview != WeatherStore.Preview.REAL_TIME) {
-                    condition = state.preview.condition;
-                    daylight = state.preview.dayTime;
-                }
             }
             liquid.weather(condition, daylight);
             if (atmosphere != null) atmosphere.update(condition, daylight);
@@ -447,9 +456,8 @@ final class LedgerPages {
         }
     }
 
-    void calendarYear(LinearLayout parent, YearMonth referenceMonth, Runnable back, IntConsumer changeYear,
+    void calendarYear(LinearLayout parent, int year, YearMonth activeMonth, Runnable back, IntConsumer changeYear,
                       Consumer<YearMonth> selectMonth, View backdrop) {
-        int year = referenceMonth.getYear();
         Map<Integer, CashflowTotals> months = new HashMap<>();
         Map<LocalDate, Long> expenses = new HashMap<>();
         CashflowTotals sum = new CashflowTotals(displayRates);
@@ -495,6 +503,9 @@ final class LedgerPages {
         add(summary, moneyRow, 0, -2);
         add(front, summary, 18, -2);
         add(parent, front, 0, -2);
+        BigDecimal peakExpense = BigDecimal.ZERO;
+        for (CashflowTotals subtotal : months.values()) peakExpense = peakExpense.max(subtotal.expense);
+        int activeMonthInk = ThemeColors.dark(context) ? 0xffff695c : 0xffef392d;
         int monthNumber = 1;
         for (int band = 0; band < 4; band++) {
             LinearLayout three = row();
@@ -503,12 +514,23 @@ final class LedgerPages {
                 CashflowTotals subtotal = months.get(item.getMonthValue());
                 LinearLayout tile = surface(0xf9ffffff, 22, 11);
                 pad(tile, 11, 11, 11, 5);
-                tile.setBackground(touch(shape(0xf8ffffff, 22), 22));
-                add(tile, text(item.getMonthValue() + "月", 19, INK, true), 0, -2);
+                boolean selectedMonth = item.equals(activeMonth);
+                GradientDrawable tileBackground = shape(0xf8ffffff, 22);
+                if (selectedMonth) tileBackground.setStroke(dp(1.6f), activeMonthInk);
+                tile.setBackground(touch(tileBackground, 22));
+                tile.setSelected(selectedMonth);
+                add(tile, text(item.getMonthValue() + "月", 19, selectedMonth ? activeMonthInk : INK, true), 0, -2);
                 add(tile, new Heatmap(item, expenses), 9, 68);
                 add(tile, text(subtotal == null ? "—" : money(subtotal.expense), 14, INK, true), 5, -2);
                 View track = new View(context);
-                track.setBackground(shape(subtotal == null ? 0xffe5e5e5 : 0xffafaee5, 3));
+                GradientDrawable rail = shape(0xffe5e5e5, 3);
+                if (subtotal != null && peakExpense.signum() > 0 && subtotal.expense.signum() > 0) {
+                    ClipDrawable share = new ClipDrawable(shape(0xff5956d9, 3), Gravity.START, ClipDrawable.HORIZONTAL);
+                    track.setBackground(new LayerDrawable(new Drawable[]{rail, share}));
+                    share.setLevel(subtotal.expense.divide(peakExpense, MathContext.DECIMAL64).movePointRight(4).intValue());
+                } else {
+                    track.setBackground(rail);
+                }
                 add(tile, track, 6, 3);
                 tile.setOnClickListener(view -> selectMonth.accept(item));
                 LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, dp(151), 1);
@@ -517,6 +539,7 @@ final class LedgerPages {
             }
             addPadded(parent, three, band == 0 ? 25 : 11, -2, 17);
         }
+        add(parent, new View(context), 0, 44);
     }
 
     private final class Heatmap extends View {
@@ -1800,7 +1823,8 @@ final class LedgerPages {
     }
 
     private final class WalletCard extends FrameLayout {
-        private static final int FILM_DEPARTURE_MS = 500;
+        private static final int FILM_DEPARTURE_MS = 600;
+        private static final int FILM_HIGHLIGHT_MS = 500;
         private static final int FILM_RETURN_MS = 270;
         private static final int FILM_RESTORE_MS = 350;
         private static final float FILM_COMMIT_FRACTION = .615f;
@@ -2144,7 +2168,7 @@ final class LedgerPages {
 
         private void syncFilm() {
             float departure = fullCard && filmEnabled ? filmDeparture : -1f;
-            material.setReleasePhase(departure);
+            material.setReleasePhase(departure < 0f ? -1f : departure * FILM_DEPARTURE_MS / FILM_HIGHLIGHT_MS);
             film.update(peelProgress, pullHeight, fullCard && filmEnabled, departure);
             material.refreshFilm();
             boolean sealed = filmEnabled && !peeled;

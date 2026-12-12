@@ -106,6 +106,7 @@ public final class MainActivity extends Activity {
     private LocalDate selectedDay;
     private LocalDate overviewDay;
     private YearMonth month, reportMonth, previousReportMonth;
+    private int calendarYear;
     private boolean previousAnnualReport;
     private int tab;
     private Screen screen = Screen.PRIMARY;
@@ -532,9 +533,8 @@ public final class MainActivity extends Activity {
                 add(content, new View(this), 0, tab == 2 ? 112 : 88);
                 break;
             case YEAR:
-                pages.calendarYear(content, month, this::closeScreen, change -> {
-                    month = month.plusYears(change);
-                    selectedDay = calendarLandingDay(month);
+                pages.calendarYear(content, calendarYear, month, this::closeScreen, change -> {
+                    calendarYear += change;
                     render();
                 }, period -> {
                     month = period;
@@ -1459,6 +1459,7 @@ public final class MainActivity extends Activity {
             screenHistory.push(screen);
             pageMotion = 1;
             if (page == Screen.SEARCH) searchState = new SearchPage.State();
+            if (page == Screen.YEAR) calendarYear = month.getYear();
         }
         screen = page;
         render();
@@ -2810,6 +2811,8 @@ public final class MainActivity extends Activity {
     private int[] receiptPalette(Ledger.Entry entry, JSONObject original) {
         boolean dark = ThemeColors.dark(this);
         ReceiptPresentation presentation = ReceiptPresentation.from(this, entry, original);
+        int categoryColor = presentation.categoryBackdropColor(this, entry);
+        if (categoryColor != 0) return PageBackdrop.categoryReceiptColors(categoryColor, dark);
         String merchant = presentation.merchant.toLowerCase(Locale.ROOT);
         return entry.transfer != 0 ? dark ? PageBackdrop.DARK_TRANSFER_RECEIPT : PageBackdrop.TRANSFER_RECEIPT
                 : merchant.contains("didi") || merchant.contains("滴滴")

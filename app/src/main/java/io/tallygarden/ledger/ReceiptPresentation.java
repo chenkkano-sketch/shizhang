@@ -17,6 +17,12 @@ final class ReceiptPresentation {
         return new ReceiptPresentation(title, merchant, "");
     }
 
+    int categoryBackdropColor(Context context, Ledger.Entry entry) {
+        if (entry.transfer != 0 || entry.rule != 0 || !merchant.isEmpty()) return 0;
+        CategoryCatalog.Item item = new CategoryCatalog(context).find(entry.nativeCents > 0, entry.displayCategory());
+        return item == null ? 0 : item.color;
+    }
+
     static JSONObject retained(Ledger.Entry entry, JSONObject transactions) {
         JSONObject saved = transactions == null ? null : transactions.optJSONObject(Long.toString(entry.id));
         return saved != null && entry.note.equals(value(saved, "text")) ? saved.optJSONObject("raw") : null;

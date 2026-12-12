@@ -4,6 +4,7 @@ import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
@@ -40,6 +41,7 @@ final class PageBackdrop extends View {
     static final int[] DARK_REPORT = {0xff1f1c34, 0xff14131e, 0xff0d0d0f, 0xff0d0d0f};
     static final int[] DARK_WALLET = {0xff161e38, 0xff10131f, 0xff0d0d0f, 0xff0d0d0f};
     static final int[] DARK_NEUTRAL = {0xff0d0d0f};
+    private static final float[] CATEGORY_RECEIPT_STOPS = {0f, .43f, .79f, 1f};
 
     private final Paint gradient = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -50,6 +52,7 @@ final class PageBackdrop extends View {
     private ValueAnimator animator;
     private boolean cloud, darkCloud, earlyFade;
     private boolean overview;
+    private boolean categoryReceipt;
     private String calendarMonth;
     private float monthEdge, monthBaseline;
     private WeatherEffect.Atmosphere calendarAtmosphere;
@@ -68,6 +71,22 @@ final class PageBackdrop extends View {
         if (calendarAtmosphere == atmosphere) return;
         calendarAtmosphere = atmosphere;
         invalidate();
+    }
+
+    static int[] categoryReceiptColors(int categoryColor, boolean dark) {
+        float[] hsv = new float[3];
+        Color.colorToHSV(categoryColor, hsv);
+        float hue = hsv[0];
+        float chroma = Math.min(1f, hsv[1] * 3.5f);
+        int start = Color.HSVToColor(new float[]{hue, chroma * (dark ? .48f : .59f), dark ? .102f : .438f});
+        int middle = Color.HSVToColor(new float[]{hue, chroma * (dark ? .57f : .58f), dark ? .272f : .746f});
+        int end = Color.HSVToColor(new float[]{hue, chroma * (dark ? .515f : .376f), dark ? .145f : .886f});
+        return new int[]{start, middle, end, end};
+    }
+
+    void useCategoryReceiptCurve() {
+        categoryReceipt = true;
+        updateShaders();
     }
 
     void setCalendarMonth(int month) {
@@ -134,7 +153,7 @@ final class PageBackdrop extends View {
 
     private void updateShaders() {
         if (getHeight() == 0) return;
-        float[] stops = overview ? new float[]{0, .44f, .68f, 1}
+        float[] stops = categoryReceipt ? CATEGORY_RECEIPT_STOPS : overview ? new float[]{0, .44f, .68f, 1}
                 : new float[]{0, .27f, earlyFade ? .55f : .66f, 1};
         gradient.setShader(new LinearGradient(0, 0, 0, getHeight(), current, stops, Shader.TileMode.CLAMP));
         if (darkCloud) {

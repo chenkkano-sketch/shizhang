@@ -176,11 +176,10 @@ final class TransactionEditor {
     private String repaymentMemo = "";
     private final String merchant, originalRemark;
     private String amount = "";
-    private long subtotal;
-    private int operation;
+    private final List<AmountTerm> amountTerms = new ArrayList<>();
     private Hero hero;
     private ModeGlass segment;
-    private TextView categoryName, amountValue, repaymentEquivalent, dateValue, accountValue;
+    private TextView categoryName, amountValue, expressionValue, repaymentEquivalent, dateValue, accountValue;
     private EditText noteValue;
     private LinearLayout numberKeys;
     private LinearLayout detailGroup;
@@ -440,6 +439,11 @@ final class TransactionEditor {
         amountValue.setSingleLine();
         amountValue.setAutoSizeTextTypeUniformWithConfiguration(px(58), px(135), 1, TypedValue.COMPLEX_UNIT_PX);
         place(hero, amountValue, 65, 484, 950, 165);
+        expressionValue = text("", 24, 0xe7ffffff, false);
+        expressionValue.setGravity(Gravity.CENTER);
+        expressionValue.setSingleLine();
+        expressionValue.setEllipsize(TextUtils.TruncateAt.START);
+        place(hero, expressionValue, 50, repaymentDebt == null ? 640 : 619, 980, 52);
         if (repaymentDebt != null) {
             repaymentEquivalent = text("", 41, Color.WHITE, false);
             repaymentEquivalent.setGravity(Gravity.CENTER);
@@ -697,8 +701,7 @@ final class TransactionEditor {
                 long full = paymentRates.convert(repaymentRemaining, repaymentDebt.currency, currency);
                 if (full > 0 && paymentRates.convert(full, currency, repaymentDebt.currency) > repaymentRemaining) full--;
                 amount = decimal(full);
-                operation = 0;
-                subtotal = 0;
+                amountTerms.clear();
                 refreshAmount();
             } catch (IllegalArgumentException error) {
                 Toast.makeText(host, error.getMessage(), Toast.LENGTH_SHORT).show();
@@ -1442,26 +1445,26 @@ final class TransactionEditor {
             case "完成": save(false); return;
             case "再记": save(true); return;
             case "退格":
-                if (amount.isEmpty() && operation != 0) {
-                    amount = decimal(subtotal);
-                    operation = 0;
-                    subtotal = 0;
-                } else if (!amount.isEmpty()) {
+                if (!amount.isEmpty()) {
                     amount = amount.substring(0, amount.length() - 1);
+                } else if (!amountTerms.isEmpty()) {
+                    amount = amountTerms.remove(amountTerms.size() - 1).operand;
                 }
                 break;
             case "+":
             case "−":
-                if (!amount.isEmpty()) {
+                int sign = key.equals("+") ? 1 : -1;
+                if (amount.isEmpty()) {
+                    if (!amountTerms.isEmpty()) amountTerms.get(amountTerms.size() - 1).sign = sign;
+                } else {
                     long next = result();
                     if (Math.abs(next) > 99_999_999_999L) {
                         Toast.makeText(host, "金额超出范围", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    subtotal = next;
+                    amountTerms.add(new AmountTerm(amount, next, sign));
                     amount = "";
                 }
-                operation = key.equals("+") ? 1 : -1;
                 break;
             case ".":
                 if (!amount.contains(".")) amount = (amount.isEmpty() ? "0" : amount) + ".";
@@ -1479,28 +1482,53 @@ final class TransactionEditor {
     private long result() {
         String number = amount.endsWith(".") ? amount.substring(0, amount.length() - 1) : amount;
         long typed = number.isEmpty() || number.equals("-") ? 0 : Ledger.parseCents(number);
-        return operation == 0 ? typed : subtotal + operation * typed;
+        if (amountTerms.isEmpty()) return typed;
+        AmountTerm previous = amountTerms.get(amountTerms.size() - 1);
+        return previous.total + previous.sign * typed;
     }
 
     private void refreshAmount() {
-        String shown = amount.isEmpty() ? "0.00" : amount;
-        if (repaymentDebt != null && operation == 0) shown = repaymentLabel(shown);
-        if (operation != 0) shown = decimal(subtotal) + (operation > 0 ? " + " : " − ") + amount;
+        boolean calculating = !amountTerms.isEmpty();
+        long total = calculating ? result() : 0;
+        String shown = calculating ? BigDecimal.valueOf(Math.abs(total), 2).toPlainString()
+                : amount.isEmpty() ? "0.00" : amount;
+        if (repaymentDebt != null) shown = repaymentLabel(shown);
         String currency = amountCurrency();
-        String symbol = ExchangeRates.symbol(currency);
-        SpannableString text = new SpannableString(symbol + shown);
-        text.setSpan(new RelativeSizeSpan(.51f), 0, symbol.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        String prefix = (calculating && total < 0 ? "-" : "") + ExchangeRates.symbol(currency);
+        SpannableString text = new SpannableString(prefix + shown);
+        text.setSpan(new RelativeSizeSpan(.51f), 0, prefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         int dot = shown.indexOf('.');
-        if (operation == 0 && dot >= 0) {
-            text.setSpan(new RelativeSizeSpan(.51f), dot + symbol.length(), text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (dot >= 0) {
+            text.setSpan(new RelativeSizeSpan(.51f), dot + prefix.length(), text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         amountValue.setText(text);
-        amountValue.setContentDescription("金额 " + shown);
+        amountValue.setContentDescription("金额 " + (calculating && total < 0 ? "-" : "") + shown);
+        StringBuilder expression = new StringBuilder();
+        for (AmountTerm term : amountTerms) expression.append(term.operand).append(term.sign > 0 ? " + " : " − ");
+        expressionValue.setText(calculating ? expression.append(amount).toString().trim() : "");
         if (repaymentEquivalent != null) {
             String debtCurrency = repaymentDebt.currency;
             repaymentEquivalent.setText(currency.equals(debtCurrency) || !paymentRates.hasRate(currency)
                     || !paymentRates.hasRate(debtCurrency)
-                    ? "" : "≈ " + ExchangeRates.format(paymentRates.convert(result(), currency, debtCurrency), debtCurrency));
+                    ? "" : "≈ " + ExchangeRates.format(paymentRates.convert(calculating ? total : result(), currency, debtCurrency), debtCurrency));
+            FrameLayout.LayoutParams position = (FrameLayout.LayoutParams) repaymentEquivalent.getLayoutParams();
+            int top = px(calculating ? 667 : 636);
+            if (position.topMargin != top) {
+                position.topMargin = top;
+                repaymentEquivalent.setLayoutParams(position);
+            }
+        }
+    }
+
+    private static final class AmountTerm {
+        final String operand;
+        final long total;
+        int sign;
+
+        AmountTerm(String operand, long total, int sign) {
+            this.operand = operand;
+            this.total = total;
+            this.sign = sign;
         }
     }
 
@@ -1552,8 +1580,7 @@ final class TransactionEditor {
                     && (repaymentDebt == null || repaymentRemaining > 0);
             if (keepOpen) {
                 amount = "";
-                subtotal = 0;
-                operation = 0;
+                amountTerms.clear();
                 noteValue.setText("");
                 refreshAccountsAfterSave();
                 refreshAmount();
