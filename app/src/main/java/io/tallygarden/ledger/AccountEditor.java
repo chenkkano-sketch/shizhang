@@ -1,7 +1,6 @@
 package io.tallygarden.ledger;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -132,6 +131,7 @@ final class AccountEditor {
     private Integer creditDueDay;
     private long balance;
     private EditText nameField, suffixField;
+    private FieldError nameError, suffixError;
     private PreviewCard preview;
     private LinearLayout balanceRow, limitRow, dueRow;
     private TextView balanceHeading, trackingTitle, trackingHelp, balanceLabel, balanceValue, limitValue, dueValue, paletteHint;
@@ -289,7 +289,9 @@ final class AccountEditor {
         nameField = edit(existing == null ? "" : existing.name, "名称，比如「招商银行」「美国区」", false, 30);
         suffixField = edit(existing == null ? "" : fallback(existing.suffix, ""), "卡号后四位（可不填）", true, 4);
         add(body, nameField, 0, 0, 168);
+        nameError = new FieldError(body, nameField);
         add(body, suffixField, 30, 0, 168);
+        suffixError = new FieldError(body, suffixField);
         nameField.addTextChangedListener(observe(() -> preview.update()));
         suffixField.addTextChangedListener(observe(() -> preview.update()));
         section(body, "类型", 45);
@@ -560,6 +562,7 @@ final class AccountEditor {
         }
         boolean credit = Ledger.Account.isCreditType(type);
         suffixField.setVisibility(type.equals("Apple Store") ? View.GONE : View.VISIBLE);
+        if (suffixField.getVisibility() == View.GONE) suffixError.clear();
         balanceHeading.setText(credit ? "欠款与额度" : "余额");
         trackingTitle.setText(credit ? "跟踪欠款" : "跟踪余额");
         trackingHelp.setText(credit ? "刷这张卡记支出时欠款自动增加，还款时减少；欠款会算进「欠款」和净资产"
@@ -597,20 +600,9 @@ final class AccountEditor {
             });
             return;
         }
-        EditText input = edit(decimal(balance), "0.00", false, 14);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
-        input.setSelectAllOnFocus(true);
-        AlertDialog popup = new AlertDialog.Builder(host).setTitle("当前余额").setView(input)
-                .setNegativeButton("取消", null).setPositiveButton("完成", null).show();
-        popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            try {
-                String value = input.getText().toString().trim();
-                balance = value.isEmpty() ? 0 : Ledger.parseCents(value);
-                refreshAppearance();
-                popup.dismiss();
-            } catch (IllegalArgumentException error) {
-                input.setError(error.getMessage());
-            }
+        WalletInputSheet.balance(host, "当前余额", currency, balance, value -> {
+            balance = value;
+            refreshAppearance();
         });
     }
 
@@ -651,13 +643,11 @@ final class AccountEditor {
             String name = nameField.getText().toString().trim();
             String suffix = type.equals("Apple Store") ? "" : suffixField.getText().toString().trim();
             if (name.isEmpty()) {
-                nameField.setError("请输入账户名称");
-                nameField.requestFocus();
+                nameError.show("请输入账户名称");
                 return;
             }
             if (!suffix.isEmpty() && !suffix.matches("[0-9]{4}")) {
-                suffixField.setError("请输入四位数字");
-                suffixField.requestFocus();
+                suffixError.show("请输入四位数字");
                 return;
             }
             long opening = existing == null ? balance : Math.addExact(existing.opening, Math.subtractExact(balance, startingBalance));
@@ -668,7 +658,7 @@ final class AccountEditor {
             dialog.dismiss();
             Toast.makeText(host, "已保存", Toast.LENGTH_SHORT).show();
         } catch (SQLiteConstraintException error) {
-            nameField.setError("账户名称已存在");
+            nameError.show("账户名称已存在");
         } catch (IllegalArgumentException error) {
             Toast.makeText(host, fallback(error.getMessage(), "请检查账户资料"), Toast.LENGTH_LONG).show();
         } catch (ArithmeticException error) {
@@ -677,22 +667,9 @@ final class AccountEditor {
     }
 
     private void delete() {
-        Dialog prompt = new Dialog(host);
-        prompt.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout body = column();
-        body.setBackground(shape(ThemeColors.surface(host, WHITE), 82));
-        pad(body, 72, 66, 64, 74);
-        add(body, text("删除这个账户？", 54, ThemeColors.text(host, INK), true), 0, 0, -2);
-        if (!deletionMessage.isEmpty()) {
-            TextView message = text(deletionMessage, 43, ThemeColors.text(host, GREY), false);
-            message.setLineSpacing(px(8), 1f);
-            add(body, message, 54, 0, -2);
-        }
-        LinearLayout actions = row();
-        actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        actions.addView(button("保留", 44, 0xff0966e9, Color.TRANSPARENT, 38, prompt::dismiss),
-                new LinearLayout.LayoutParams(px(210), -1));
-        actions.addView(button("删除", 44, 0xffe4372c, Color.TRANSPARENT, 38, () -> {
+        LedgerModal prompt = new LedgerModal(host, "删除这个账户？");
+        prompt.describe(LedgerModal.Mark.DELETE, deletionMessage.isEmpty() ? existing.name : deletionMessage);
+        prompt.actions("保留", "删除", true, () -> {
             try {
                 onDelete.run();
                 prompt.dismiss();
@@ -700,17 +677,8 @@ final class AccountEditor {
             } catch (IllegalArgumentException | SQLiteConstraintException error) {
                 Toast.makeText(host, "无法删除这个账户，请重试", Toast.LENGTH_LONG).show();
             }
-        }), new LinearLayout.LayoutParams(px(210), -1));
-        add(body, actions, 84, 0, 96);
-        prompt.setContentView(body);
-        Window window = prompt.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(.34f);
-        }
+        });
         prompt.show();
-        if (window != null) window.setLayout(px(840), -2);
     }
 
     private EditText edit(String value, String hint, boolean digits, int maxLength) {
@@ -805,10 +773,6 @@ final class AccountEditor {
         if (symbol.equals(currency)) symbol += " ";
         String number = String.format(Locale.US, "%,.2f", BigDecimal.valueOf(cents, 2).abs());
         return (cents < 0 ? (compact ? "−" : "-") : "") + symbol + number;
-    }
-
-    private static String decimal(long cents) {
-        return BigDecimal.valueOf(cents, 2).toPlainString();
     }
 
     private static String fallback(String value, String defaultValue) {

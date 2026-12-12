@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application' version '9.1.0'
+}
+
+def localKey = rootProject.file('build/local-debug.jks')
+
+android {
+    namespace = 'io.tallygarden.ledger'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = providers.gradleProperty('ledgerAppId').getOrElse('io.tallygarden.ledger')
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 24
+        versionName = '0.5.10'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    signingConfigs {
+        debug {
+            storeFile = localKey
+            storePassword = 'android'
+            keyAlias = 'androiddebugkey'
+            keyPassword = 'android'
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable = providers.gradleProperty('ledgerDebuggable').getOrElse('false').toBoolean()
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// Keep the existing signing identity so the new APK can update an installed copy.
+def createDebugKey = tasks.register('createDebugKey', Exec) {
+    onlyIf { !localKey.exists() }
+    outputs.file(localKey)
+    def keytool = System.getProperty('os.name').startsWith('Windows') ? 'keytool.exe' : 'keytool'
+    commandLine new File(System.getProperty('java.home'), "bin/$keytool"), '-genkeypair',
+            '-storetype', 'JKS', '-keystore', localKey, '-storepass', 'android', '-keypass', 'android',
+            '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
+            '-dname', 'CN=Shizhang Local Debug'
+    doLast {
+        def key = localKey.toPath()
+        if (java.nio.file.Files.getFileStore(key).supportsFileAttributeView('posix')) {
+            java.nio.file.Files.setPosixFilePermissions(key, java.nio.file.attribute.PosixFilePermissions.fromString('rw-------'))
+        }
+    }
+}
+tasks.matching { it.name == 'validateSigningDebug' }.configureEach {
+    dependsOn createDebugKey
+}
+
+tasks.register('shizhangDebug') {
+    group = 'build'
+    dependsOn 'assembleDebug'
+    def name = providers.gradleProperty('ledgerOutputName').getOrElse('shizhang-debug.apk')
+    if (!(name ==~ /[A-Za-z0-9_-][A-Za-z0-9_.-]*\.apk/)) throw new GradleException('Invalid APK file name')
+    def apk = layout.buildDirectory.file('outputs/apk/debug/app-debug.apk')
+    def output = rootProject.file("build/$name")
+    inputs.file(apk)
+    outputs.file(output)
+    doLast {
+        java.nio.file.Files.copy(apk.get().asFile.toPath(), output.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        logger.lifecycle("APK: $output")
+    }
+}

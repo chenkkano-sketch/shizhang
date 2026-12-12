@@ -17,11 +17,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.text.LineBreaker;
 import android.net.Uri;
 import android.os.Build;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.Layout;
 import android.text.method.PasswordTransformationMethod;
 import android.text.util.Linkify;
 import android.view.Gravity;
@@ -51,7 +51,7 @@ import java.util.function.Function;
 /** Settings views delegate operations that act on the ledger or platform to the host. */
 final class ReplicaSettings {
     enum Page {
-        ROOT("设置"), LEDGER("记账"), NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
+        ROOT("设置"), LEDGER("记账"), AUTO_BOOKING("自动记账"), NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
         DATA("数据"), APPEARANCE("外观"), EXPERIENCE("体验"), REMINDERS("账单提醒"), ABOUT("关于");
 
         final String title;
@@ -61,7 +61,7 @@ final class ReplicaSettings {
     enum Action {
         EDIT_BUDGET, OPEN_CATEGORIES, OPEN_BILLS, EDIT_START_DATE, REMINDER_TIME,
         REMINDER_TEST, REMINDER_PERMISSION, REMINDER_EXACT_PERMISSION, UPDATE_RATES, MANUAL_RATE, EXPORT_BACKUP, IMPORT_BACKUP,
-        CLEAR_DEMO, LOAD_DEMO, TEST_AI, CHECK_UPDATES, OPEN_SOURCE, PREFERENCE_CHANGED
+        IMPORT_WECHAT, IMPORT_ALIPAY, CLEAR_DEMO, LOAD_DEMO, TEST_AI, CHECK_UPDATES, OPEN_SOURCE, PREFERENCE_CHANGED
     }
 
     static final String WEATHER_ENABLED = "calendar_weather";
@@ -80,6 +80,7 @@ final class ReplicaSettings {
     private static final int ORANGE = 0xffba3809;
     private static final int RED = 0xffec3529;
     private static final int WHITE = 0xfffdfdfd;
+    private static final RectF BILL_ICON = new RectF(0, 0, 24, 24);
     private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);
@@ -124,6 +125,9 @@ final class ReplicaSettings {
 
     private LinearLayout parent;
     private Page current;
+    private final Runnable refreshAutoBooking = () -> {
+        if (current == Page.AUTO_BOOKING && parent.isShown()) build();
+    };
     private int paper;
     private int panel;
     private int ink;
@@ -158,6 +162,7 @@ final class ReplicaSettings {
         switch (current) {
             case ROOT: showRoot(); break;
             case LEDGER: showLedger(); break;
+            case AUTO_BOOKING: showAutoBooking(); break;
             case NETWORK: showNetwork(); break;
             case ASSISTANT: showAssistant(); break;
             case EXCHANGE: showExchange(); break;
@@ -203,6 +208,8 @@ final class ReplicaSettings {
     private void showRoot() {
         LinearLayout ledger = card(20);
         link(ledger, "book", "记账", "每月预算、分类、周期账单", "", () -> open.accept(Page.LEDGER));
+        link(ledger, "scan", "自动记账", "在任意应用截屏后记账", AutoBooking.status(host),
+                () -> open.accept(Page.AUTO_BOOKING));
         boolean reminderAllowed = reminderAllowed();
         link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
                 value("reminder_status", reminderAllowed ? "按账单设置发送通知" : "系统没允许发送通知"),
@@ -220,7 +227,7 @@ final class ReplicaSettings {
         link(network, "money", "汇率", "本位币、各币种折合多少", currencyName(base()), () -> open.accept(Page.EXCHANGE));
 
         LinearLayout app = card(18);
-        link(app, "database", "数据", "导出、导入、示例数据", "", () -> open.accept(Page.DATA));
+        link(app, "database", "数据", "备份、微信和支付宝账单导入、示例数据", "", () -> open.accept(Page.DATA));
         link(app, "theme", "外观", "深色模式、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
         link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
                 () -> open.accept(Page.EXPERIENCE));
@@ -243,6 +250,49 @@ final class ReplicaSettings {
             line(group, "calendar", "开始记账", "周期账单从这天起自动记账：" + date,
                     "", null, action(Action.EDIT_START_DATE), false, ink, false);
         }
+    }
+
+    private void showAutoBooking() {
+        AutoBookingService.onStatusChanged(refreshAutoBooking);
+        boolean enabled = AutoBooking.enabled(host);
+        boolean images = AutoBooking.hasImages(host);
+        boolean service = AutoBooking.serviceEnabled(host);
+        LinearLayout group = card(20);
+        toggle(group, "scan", "截屏自动记账", "在任意应用截屏并保存到相册后，从右侧询问是否记账。", enabled, true, checked -> {
+            AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
+            build();
+            if (checked && !images) AutoBooking.requestImages(host);
+            else if (checked && !service) AutoBooking.openAccessibility(host);
+        });
+
+        LinearLayout permissions = card(18);
+        link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏"
+                        : "请选择「允许所有照片」，仅选部分照片无法检测新截屏。",
+                images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
+                () -> AutoBooking.requestImages(host), enabled && !images ? ORANGE : ink);
+        link(permissions, "device", "无障碍服务", service ? "保持截屏监听并显示右侧提示"
+                        : "在系统无障碍设置中开启「拾账自动记账」。",
+                service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
+                enabled && !service ? ORANGE : ink);
+
+        if (enabled && images && service) {
+            boolean watching = AutoBookingService.isWatching();
+            String time = AutoBookingService.lastCaptureTime();
+            String help = time.isEmpty() ? "可以直接在本页截屏，检查是否弹出询问。"
+                    : "最近检测到截屏的时间为 " + time;
+            link(permissions, "send", watching ? "测试右侧提示" : "重新连接服务",
+                    watching ? help : "服务未连接，请在系统无障碍设置中关闭后再开启。",
+                    watching ? "监听中" : "未连接", () -> {
+                        if (watching) AutoBookingService.testPrompt(host);
+                        else AutoBooking.openAccessibility(host);
+                    }, watching ? ink : ORANGE);
+        }
+
+        LinearLayout details = card(18);
+        line(details, "info", "只在本机识别", "拾账不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+                "", null, null, false, ink, false);
+        line(details, "book", "核对后再保存", "在底部弹出的记账界面核对金额、备注和账户，点「完成」保存。选择「否」或忽略提示都不会记账。",
+                "", null, null, false, ink, false);
     }
 
     private void showNetwork() {
@@ -311,14 +361,19 @@ final class ReplicaSettings {
     }
 
     private void showData() {
-        LinearLayout group = card(20);
-        link(group, "export", "导出数据", "存成一个 JSON 文件，放手机里或网盘都行；换手机、误删时可以导回来",
+        LinearLayout bills = card(20);
+        link(bills, "wechat", "导入微信账单", "微信支付 XLSX 文件，预览后追加收支",
+                "", action(Action.IMPORT_WECHAT));
+        link(bills, "alipay", "导入支付宝账单", "记账本或交易流水 CSV，预览后追加收支",
+                "", action(Action.IMPORT_ALIPAY));
+        LinearLayout group = card(18);
+        link(group, "export", "导出数据", "将账本和设置备份为 JSON 文件",
                 "", action(Action.EXPORT_BACKUP));
-        link(group, "import", "导入数据", "选一个存根导出的 JSON 文件，会替换当前全部数据",
+        link(group, "import", "导入数据", "从 JSON 备份恢复，会替换当前全部数据",
                 "", action(Action.IMPORT_BACKUP));
         LinearLayout example = card(18);
         if (Boolean.parseBoolean(value("demo", "false"))) {
-            link(example, "trash", "清空示例数据", "现在显示的是虚构的示例流水、账户、周期账单、欠款和随手记",
+            link(example, "trash", "清空示例数据", "会清空当前账本，包括自己添加和导入的流水",
                     "", action(Action.CLEAR_DEMO), RED);
         } else {
             link(example, "spark", "载入示例数据", "会覆盖当前的流水、账户、周期账单、欠款和随手记",
@@ -825,6 +880,7 @@ final class ReplicaSettings {
         LinearLayout.LayoutParams box = new LinearLayout.LayoutParams(-1, dp(53));
         box.topMargin = dp(compatible ? 14 : 17);
         body.addView(inputRow, box);
+        FieldError keyError = new FieldError(body, key);
 
         if (compatible) {
             EditText[] fields = {endpoint, model, alias};
@@ -858,7 +914,7 @@ final class ReplicaSettings {
             String host = Uri.parse(url.isEmpty() ? defaultEndpoint : url).getAuthority();
             String previousHost = Uri.parse(config.endpoint).getAuthority();
             if (value.isEmpty() && (!config.keyPresent || host == null || !host.equalsIgnoreCase(previousHost))) {
-                key.setError(config.keyPresent ? "更换接口后请填写对应的 API Key" : "请先填写 API Key");
+                keyError.show(config.keyPresent ? "更换接口后请填写对应的 API Key" : "请先填写 API Key");
                 return;
             }
             if (!saveAi(config.provider, model.getText().toString(), url, value,
@@ -1061,7 +1117,7 @@ final class ReplicaSettings {
         item.setMinimumHeight(dp(detail.isEmpty() ? 56 : 57));
         boolean compact = current == Page.ROOT || current == Page.DATA || current == Page.NETWORK
                 || current == Page.EXCHANGE || current == Page.ABOUT || current == Page.REMINDERS
-                || current == Page.EXPERIENCE;
+                || current == Page.EXPERIENCE || current == Page.AUTO_BOOKING;
         padding(item, 16, 10, toggle == null && !chevron ? 16 : 28, compact ? 8 : 10);
         if (click != null) {
             item.setBackground(ripple());
@@ -1111,7 +1167,8 @@ final class ReplicaSettings {
         view.setTextColor(color);
         view.setTextSize(size);
         view.setIncludeFontPadding(false);
-        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        // This compile-time constant is also the simple break strategy on Android 8 and 9.
+        view.setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE);
         int weight = type == BLACK || type == BOLD ? 700 : type == MEDIUM ? 600 : 400;
         view.setTypeface(ReferenceAssets.text(host, weight));
         return view;
@@ -1318,6 +1375,13 @@ final class ReplicaSettings {
                     canvas.drawPath(path, paint);
                     canvas.drawRoundRect(9.2f, 4.4f, 14.8f, 7.6f, 1.4f, 1.4f, paint);
                     break;
+                case "scan":
+                    poly(canvas, 4, 9, 4, 5, 8, 5);
+                    poly(canvas, 16, 5, 20, 5, 20, 9);
+                    poly(canvas, 4, 15, 4, 19, 8, 19);
+                    poly(canvas, 16, 19, 20, 19, 20, 15);
+                    canvas.drawLine(7, 12, 17, 12, paint);
+                    break;
                 case "book":
                     canvas.drawRoundRect(5, 4, 19, 20, 1.5f, 1.5f, paint);
                     canvas.drawLine(9, 4, 9, 22, paint);
@@ -1440,6 +1504,13 @@ final class ReplicaSettings {
                         canvas.drawLine(at, 3, at, 5, paint);
                         canvas.drawLine(at, 19, at, 21, paint);
                     }
+                    break;
+                case "wechat":
+                case "alipay":
+                    path.reset();
+                    path.addRoundRect(BILL_ICON, 5, 5, Path.Direction.CW);
+                    canvas.clipPath(path);
+                    if (!ReferenceAssets.drawBrand(canvas, host, BILL_ICON, symbol)) file(canvas, true);
                     break;
                 case "export":
                 case "import":

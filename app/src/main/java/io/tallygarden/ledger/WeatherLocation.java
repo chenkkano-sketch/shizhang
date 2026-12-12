@@ -2,7 +2,6 @@ package io.tallygarden.ledger;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.location.Location;
@@ -42,9 +41,9 @@ final class WeatherLocation {
 
     void confirm() {
         if (closed || running || pending.get() == this) return;
-        new AlertDialog.Builder(host).setTitle("使用系统定位")
-                .setMessage("本次查询将把系统提供的近似位置发送给 Open-Meteo。应用只会在你主动操作时获取位置。")
-                .setNegativeButton("取消", null).setPositiveButton("继续", (dialog, which) -> request()).show();
+        LedgerModal.confirm(host, LedgerModal.Mark.LOCATION, "使用系统定位",
+                "本次查询会将系统提供的近似位置发送给 Open-Meteo。拾账只会在你主动操作时获取位置。",
+                "取消", "继续", this::request);
     }
 
     private void request() {

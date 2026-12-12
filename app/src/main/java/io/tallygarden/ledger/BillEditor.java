@@ -1,8 +1,6 @@
 package io.tallygarden.ledger;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -250,7 +248,7 @@ final class BillEditor {
     private TextView billValue, amountHint;
     private Wrap planOptions;
     private TextView paymentLabel;
-    private TextView dueLabel;
+    private TextView dueLabel, dueDate;
     private LinearLayout categoryHolder;
     private FrameLayout amountMask;
     private boolean openedFromService;
@@ -340,7 +338,7 @@ final class BillEditor {
             service = findService(rule);
         }
         dialog = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar) {
-            @Override public void onBackPressed() { goBack(); }
+            @Override public void cancel() { goBack(); }
         };
         root = new FrameLayout(host);
         backdrop = new Backdrop();
@@ -693,9 +691,16 @@ final class BillEditor {
         }
 
         dueLabel = heading(income ? "下次入账" : "下次扣款");
-        dueLabel.setOnClickListener(view -> openDatePicker());
-        add(panel, dueLabel, 14);
-        add(panel, dateStrip(), 10);
+        LinearLayout dateHeader = row();
+        dateHeader.setMinimumHeight(dp(44));
+        dateHeader.addView(dueLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        dueDate = text("", 14, BLUE, MEDIUM);
+        dateHeader.addView(dueDate);
+        dateHeader.addView(new Symbol("next", BLUE), new LinearLayout.LayoutParams(dp(18), dp(18)));
+        dateHeader.setBackground(ripple(Color.TRANSPARENT, 14));
+        dateHeader.setOnClickListener(view -> openDatePicker());
+        add(panel, dateHeader, 4);
+        add(panel, dateStrip(), 0);
 
         paymentLabel = heading(income ? "入账账户" : "支付方式");
         add(panel, paymentLabel, 14);
@@ -733,11 +738,11 @@ final class BillEditor {
             TextView delete = text("删除账单", 15, 0xffc3352d, MEDIUM);
             delete.setGravity(Gravity.CENTER);
             add(body, delete, 0, 56);
-            delete.setOnClickListener(view -> new AlertDialog.Builder(host).setTitle("删除这张周期账单？")
-                    .setNegativeButton("取消", null).setPositiveButton("删除", (d, which) -> {
+            delete.setOnClickListener(view -> LedgerModal.confirm(host, LedgerModal.Mark.DELETE,
+                    "删除这张周期账单？", original == null ? name : original.name, "保留", "删除", () -> {
                         dialog.dismiss();
                         onDelete.run();
-                    }).show());
+                    }));
         }
     }
 
@@ -881,6 +886,7 @@ final class BillEditor {
     }
 
     private void refreshDates() {
+        dueDate.setText(date.format(DateTimeFormatter.ofPattern("uuuu年M月d日", Locale.CHINA)));
         dates.removeAllViews();
         LocalDate today = LocalDate.now();
         LocalDate start = date.isBefore(today) ? date : today;
@@ -926,10 +932,10 @@ final class BillEditor {
 
     private void openDatePicker() {
         hideKeyboard();
-        new DatePickerDialog(host, (picker, year, month, day) -> {
-            date = LocalDate.of(year, month + 1, day);
+        LedgerDatePicker.show(host, income ? "下次入账日期" : "下次扣款日期", date, selected -> {
+            date = selected;
             refreshDates();
-        }, date.getYear(), date.getMonthValue() - 1, date.getDayOfMonth()).show();
+        });
     }
 
     private Wrap choices(LinearLayout parent, String[] labels, int selected, Consumer<Integer> action) {

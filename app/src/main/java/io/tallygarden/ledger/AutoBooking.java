@@ -1,0 +1,93 @@
+package io.tallygarden.ledger;
+
+import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.view.accessibility.AccessibilityManager;
+import android.widget.Toast;
+
+/** Device permissions and opt-in stay separate from imported ledger preferences. */
+final class AutoBooking {
+    static final int IMAGES_REQUEST = 415;
+    static final String ENABLED = "enabled";
+
+    static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences("auto_booking", Context.MODE_PRIVATE);
+    }
+
+    static boolean enabled(Context context) {
+        return preferences(context).getBoolean(ENABLED, false);
+    }
+
+    static boolean serviceEnabled(Context context) {
+        if (AutoBookingService.isWatching()) return true;
+        AccessibilityManager manager = context.getSystemService(AccessibilityManager.class);
+        ComponentName expected = new ComponentName(context, AutoBookingService.class);
+        for (AccessibilityServiceInfo service : manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            ServiceInfo info = service.getResolveInfo().serviceInfo;
+            if (expected.equals(new ComponentName(info.packageName, info.name))) return true;
+        }
+        return false;
+    }
+
+    static String status(Context context) {
+        if (!enabled(context)) return "已关闭";
+        if (!hasImages(context) || !serviceEnabled(context)) return "待授权";
+        return AutoBookingService.isWatching() ? "监听中" : "未连接";
+    }
+
+    static void openAccessibility(Activity host) {
+        open(host, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "请在系统无障碍设置中开启「拾账自动记账」");
+    }
+
+    static void openAppSettings(Activity host) {
+        open(host, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", host.getPackageName(), null)), "请在系统设置中允许拾账访问所有照片");
+    }
+
+    private static void open(Activity host, Intent intent, String fallback) {
+        try {
+            host.startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(host, fallback, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String imagesPermission() {
+        return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+    }
+
+    static boolean hasImages(Context context) {
+        return context.checkSelfPermission(imagesPermission()) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean partialImages(Context context) {
+        return Build.VERSION.SDK_INT >= 34 && !hasImages(context) && context.checkSelfPermission(
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static void requestImages(Activity host) {
+        if (hasImages(host) || (preferences(host).getBoolean("asked", false)
+                && !host.shouldShowRequestPermissionRationale(imagesPermission()))) {
+            openAppSettings(host);
+            return;
+        }
+        preferences(host).edit().putBoolean("asked", true).apply();
+        String[] permissions = Build.VERSION.SDK_INT >= 34
+                ? new String[]{imagesPermission(), Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}
+                : new String[]{imagesPermission()};
+        host.requestPermissions(permissions, IMAGES_REQUEST);
+    }
+}

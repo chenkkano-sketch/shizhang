@@ -2,7 +2,6 @@ package io.tallygarden.ledger;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.database.sqlite.SQLiteException;
@@ -310,15 +309,10 @@ final class CategoryPages {
     }
 
     private void reorderMenu(CategoryCatalog.Item item, int index, List<CategoryCatalog.Item> visible) {
-        int length = visible.size();
-        String[] options = index == 0 ? new String[]{"下移"} : index == length - 1 ? new String[]{"上移"} : new String[]{"上移", "下移"};
-        if (length == 1) return;
-        new AlertDialog.Builder(host).setTitle(item.name).setItems(options, (dialog, position) -> {
-            boolean down = options[position].equals("下移");
-            CategoryCatalog.Item target = visible.get(index + (down ? 1 : -1));
-            catalog.move(income, item.id, target.id, down);
+        LedgerModal.reorder(host, item.name, index, visible.size(), target -> {
+            catalog.move(income, item.id, visible.get(target).id, target > index);
             rerender();
-        }).setNegativeButton("取消", null).show();
+        });
     }
 
     private void rerender() {
@@ -407,6 +401,7 @@ final class CategoryPages {
         private final LinearLayout iconGrid = column(), colorGrid = column();
         private HorizontalScrollView iconScroller;
         private EditText name;
+        private FieldError nameError;
         private FrameLayout sample;
         private TextView sampleName;
         private String icon;
@@ -471,6 +466,7 @@ final class CategoryPages {
             });
             form.setOnScrollChangeListener((view, x, y, previousX, previousY) -> updateHeading(form, title));
             add(fields, name, 23, 0, 144);
+            nameError = new FieldError(fields, name);
             add(fields, text("颜色", 40, GREY, true), 48, 13, 61);
             add(fields, colorGrid, 30, 0, -2);
             add(fields, text("图标（左右滑看更多）", 40, GREY, true), 62, 13, 62);
@@ -615,17 +611,15 @@ final class CategoryPages {
                 popup.dismiss();
                 rerender();
             } catch (IllegalArgumentException failure) {
-                name.setError(failure.getMessage());
+                nameError.show(failure.getMessage());
             } catch (SQLiteException failure) {
                 Toast.makeText(host, "暂时无法更新已有流水，请重试", Toast.LENGTH_SHORT).show();
             }
         }
 
         private void confirmRemoval() {
-            new AlertDialog.Builder(host).setTitle("删除这个分类？")
-                    .setMessage("已有流水仍保留原来的分类名称。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("删除", (dialog, which) -> {
+            LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这个分类？",
+                    "已有流水仍保留原来的分类名称。", "保留", "删除", () -> {
                         try {
                             catalog.remove(income, old.id);
                             popup.dismiss();
@@ -633,7 +627,7 @@ final class CategoryPages {
                         } catch (IllegalArgumentException failure) {
                             Toast.makeText(host, failure.getMessage(), Toast.LENGTH_SHORT).show();
                         }
-                    }).show();
+                    });
         }
     }
 

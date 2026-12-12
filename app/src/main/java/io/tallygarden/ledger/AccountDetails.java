@@ -265,8 +265,8 @@ final class AccountDetails {
         SharedPreferences display = context.getSharedPreferences("ledger-display", Context.MODE_PRIVATE);
         boolean sealed = WalletArtwork.Film.enabled(context)
                 && !display.getBoolean("wallet-peeled-" + account.id, false);
-        boolean hidden = ThemeColors.hidden(context) || display.getBoolean("wallet-hidden", false)
-                || sealed || display.getBoolean("wallet-balance-hidden-" + account.id, false);
+        boolean hidden = ThemeColors.hidden(context) || sealed
+                || display.getBoolean("wallet-balance-hidden-" + account.id, false);
         if (projectionSummary != null) projectionSummary.setText(hidden ? projectionMasked : projectionRevealed);
         if (outstandingDebt == null) return;
         long owed = Math.max(0, -balance);

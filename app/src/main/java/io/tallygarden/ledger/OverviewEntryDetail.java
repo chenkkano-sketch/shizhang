@@ -215,7 +215,7 @@ final class OverviewEntryDetail {
         this.receiptSource = receiptSource;
         defaultPalette = palette;
         dialog = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar) {
-            @Override public void onBackPressed() {
+            @Override public void cancel() {
                 close();
             }
 
@@ -941,15 +941,6 @@ final class OverviewEntryDetail {
     }
 
     private void confirmBillCancellation() {
-        Dialog prompt = new Dialog(host);
-        prompt.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout body = new LinearLayout(host);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(px(24), px(23), px(24), px(24));
-        body.setBackground(round(tile, 26));
-        TextView heading = label("取消这个周期账单？", 18, INK, BOLD);
-        heading.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        body.addView(heading, new LinearLayout.LayoutParams(-1, px(28)));
         String message = "从今天起不再自动记账，已经记下的流水会保留。";
         Ledger.Rule rule = occurrence.rule;
         String service = ReferenceAssets.brandKey(host, rule.service);
@@ -957,37 +948,8 @@ final class OverviewEntryDetail {
         if ("netflix".equals(service) && method != null && "appstore".equals(ReferenceAssets.brandKey(host, method.icon))) {
             message += "\n\n这里是在拾账里标记，记得去 Netflix 或 App Store 里真正退订。";
         }
-        TextView copy = label(message, 15, MUTED, Typeface.DEFAULT);
-        copy.setGravity(Gravity.START);
-        copy.setMaxLines(Integer.MAX_VALUE);
-        copy.setEllipsize(null);
-        copy.setLineSpacing(px(3), 1f);
-        LinearLayout.LayoutParams copySize = new LinearLayout.LayoutParams(-1, -2);
-        copySize.topMargin = px(15);
-        body.addView(copy, copySize);
-        LinearLayout buttons = new LinearLayout(host);
-        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView keep = label("再想想", 14, 0xff0966e9, MEDIUM);
-        keep.setOnClickListener(view -> prompt.dismiss());
-        buttons.addView(keep, new LinearLayout.LayoutParams(px(72), -1));
-        TextView cancel = label("取消账单", 14, RED, BOLD);
-        cancel.setOnClickListener(view -> {
-            prompt.dismiss();
-            changeBillStatus(Ledger.Rule.Status.CANCELLED);
-        });
-        buttons.addView(cancel, new LinearLayout.LayoutParams(px(86), -1));
-        LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(-1, px(48));
-        buttonSize.topMargin = px(21);
-        body.addView(buttons, buttonSize);
-        prompt.setContentView(body);
-        Window window = prompt.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(.34f);
-        }
-        prompt.show();
-        if (window != null) window.setLayout(px(280), -2);
+        LedgerModal.confirm(host, LedgerModal.Mark.STOP, "取消这个周期账单？", message,
+                "再想想", "取消账单", () -> changeBillStatus(Ledger.Rule.Status.CANCELLED));
     }
 
     private void showBillStatusNotice(String message, String glyph) {
@@ -1349,46 +1311,8 @@ final class OverviewEntryDetail {
     }
 
     private void confirmDelete() {
-        Dialog prompt = new Dialog(host);
-        prompt.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        LinearLayout body = new LinearLayout(host);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(px(24), px(22), px(24), px(22));
-        body.setBackground(round(tile, 26));
-        TextView title = label("删除这笔记录？", 18, INK, BOLD);
-        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        body.addView(title, new LinearLayout.LayoutParams(-1, px(25)));
-        TextView message = label("删除后账户余额会跟着变回去。", 14, MUTED, Typeface.DEFAULT);
-        message.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        message.setMaxLines(2);
-        LinearLayout.LayoutParams messageSize = new LinearLayout.LayoutParams(-1, px(37));
-        messageSize.topMargin = px(10);
-        body.addView(message, messageSize);
-
-        LinearLayout buttons = new LinearLayout(host);
-        buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        TextView keep = label("保留", 14, 0xff0966e9, MEDIUM);
-        keep.setOnClickListener(view -> prompt.dismiss());
-        buttons.addView(keep, new LinearLayout.LayoutParams(px(72), -1));
-        TextView remove = label("删除", 14, RED, BOLD);
-        remove.setOnClickListener(view -> {
-            prompt.dismiss();
-            finish(removeAction);
-        });
-        buttons.addView(remove, new LinearLayout.LayoutParams(px(72), -1));
-        LinearLayout.LayoutParams buttonSize = new LinearLayout.LayoutParams(-1, px(44));
-        buttonSize.topMargin = px(18);
-        body.addView(buttons, buttonSize);
-
-        prompt.setContentView(body);
-        Window window = prompt.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(.34f);
-        }
-        prompt.show();
-        if (window != null) window.setLayout(px(280), px(182));
+        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔记录？", "删除后账户余额会跟着变回去。",
+                "保留", "删除", () -> finish(removeAction));
     }
 
     private GradientDrawable round(int color, int radius) {

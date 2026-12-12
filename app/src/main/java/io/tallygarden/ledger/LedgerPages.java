@@ -1308,41 +1308,14 @@ final class LedgerPages {
         LinearLayout restore = walletChip("贴回膜", "film", 14, MUTED, 0xcfffffff, 26, true);
         label.addView(restore, new LinearLayout.LayoutParams(-2, dp(26)));
         add(header, label, 11, 25);
-        AccountStack stack = new AccountStack(accounts, balances, nearest, shortages, rates, base, preferences, editAccount,
-                selectedAccount, id -> {
-                    selectAccount.accept(id);
-                    showDetail.accept(id);
-                }, () -> {
-                    restore.setVisibility(hasPeeledCard(preferences) ? View.VISIBLE : View.INVISIBLE);
-                    if (activeDetails[0] != null) activeDetails[0].refreshMaskedAmounts();
-                },
-                refractionRefresh);
-        bindWalletPress(restore, stack::restoreFilm);
-        restore.setVisibility(hasPeeledCard(preferences) ? View.VISIBLE : View.INVISIBLE);
         LinearLayout amount = row();
         amount.setClipChildren(false);
         amount.setClipToPadding(false);
-        boolean hidden = preferences.getBoolean("wallet-hidden", false) || ThemeColors.hidden(context);
         TextView netValue = largeAmount(0, 41, INK, base);
         netValue.setTypeface(ReferenceAssets.numbers(context, 900));
         netValue.setGravity(Gravity.CENTER_VERTICAL);
         netValue.addOnAttachStateChangeListener(new WalletTotalOnReturn(netValue, net, base, preferences));
-        FrameLayout netAmount = new FrameLayout(context);
-        netAmount.setClipChildren(false);
-        netAmount.setClipToPadding(false);
-        netAmount.addView(netValue, new FrameLayout.LayoutParams(-1, -1));
-        FrameLayout netCover = new FrameLayout(context);
-        netCover.addView(new WalletArtwork.NetAssetCover(context), new FrameLayout.LayoutParams(-1, -1));
-        int coverInk = ThemeColors.dark(context) ? 0xff858b96 : 0xff9a9fa9;
-        LinearLayout coverPrompt = walletChip("滑动撕膜查看", "film", 14, coverInk, Color.TRANSPARENT, 0, false);
-        FrameLayout.LayoutParams promptBounds = new FrameLayout.LayoutParams(-2, -1, Gravity.START);
-        promptBounds.setMarginStart(dp(16));
-        netCover.addView(coverPrompt, promptBounds);
-        LinearLayout.LayoutParams promptIcon = (LinearLayout.LayoutParams) coverPrompt.getChildAt(0).getLayoutParams();
-        promptIcon.rightMargin = dp(9);
-        FrameLayout.LayoutParams coverBounds = new FrameLayout.LayoutParams(-1, dp(47), Gravity.CENTER_VERTICAL);
-        coverBounds.setMarginEnd(dp(6));
-        netAmount.addView(netCover, coverBounds);
+        WalletTotalFilm netAmount = new WalletTotalFilm(netValue, amountLabel(net, base));
         amount.addView(netAmount, new LinearLayout.LayoutParams(0, dp(57), 1));
         String unit = "按" + ExchangeRates.currencyName(base) + "算";
         LinearLayout mode = walletChip(unit, null, 14, MUTED,
@@ -1361,34 +1334,54 @@ final class LedgerPages {
         SpannableString maskedNet = new SpannableString(netSymbol + "••••");
         maskedNet.setSpan(new RelativeSizeSpan(.53f), 0, netSymbol.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         maskedNet.setSpan(new RelativeSizeSpan(.76f), netSymbol.length(), maskedNet.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        Runnable updateAmount = () -> {
-            boolean hide = preferences.getBoolean("wallet-hidden", false) || ThemeColors.hidden(context);
-            boolean cover = hide && WalletArtwork.Film.enabled(context);
-            netValue.setText(hide ? maskedNet : amountLabel(net, base));
-            netValue.setVisibility(cover ? View.INVISIBLE : View.VISIBLE);
-            netCover.setVisibility(cover ? View.VISIBLE : View.GONE);
-            visible.setContentDescription(hide ? "显示净资产" : "隐藏净资产");
+        Runnable updateRestore = () -> restore.setVisibility(netAmount.peeled || hasPeeledCard(preferences)
+                ? View.VISIBLE : View.INVISIBLE);
+        AccountStack stack = new AccountStack(accounts, balances, nearest, shortages, rates, base, preferences, editAccount,
+                selectedAccount, id -> {
+                    selectAccount.accept(id);
+                    showDetail.accept(id);
+                }, () -> {
+                    updateRestore.run();
+                    if (activeDetails[0] != null) activeDetails[0].refreshMaskedAmounts();
+                },
+                refractionRefresh);
+        bindWalletPress(restore, () -> {
+            netAmount.restore();
+            stack.restoreFilm();
+        });
+        netAmount.onChange = () -> {
+            boolean global = ThemeColors.hidden(context);
+            boolean hide = global || preferences.getBoolean("wallet-hidden", false) && !netAmount.peeled;
+            boolean cover = hide && !global && WalletArtwork.Film.enabled(context);
+            netAmount.display(cover, hide ? maskedNet : netAmount.revealed);
+            visible.setContentDescription(global ? "已藏起全部金额" : hide ? "显示净资产" : "隐藏净资产");
             eye.setAlternate(hide);
             count.setText(walletTotalsLine(deficits, deficitAmount, missingRates, base, hide));
+            updateRestore.run();
         };
         bindWalletPress(mode, () -> BaseCurrencySheet.show((Activity) context, base, code -> {
             if (code.equals(base)) return;
             ThemeColors.settings(context).edit().putString(ReplicaSettings.BASE_CURRENCY, code).apply();
             refreshPage.run();
         }));
-        visible.setContentDescription(hidden ? "显示净资产" : "隐藏净资产");
         bindWalletPress(visible, () -> {
-            boolean hide = preferences.getBoolean("wallet-hidden", false) || ThemeColors.hidden(context);
-            ThemeColors.settings(context).edit().putBoolean(ReplicaSettings.HIDE_AMOUNTS, !hide).apply();
-            preferences.edit().remove("wallet-hidden").apply();
-            updateAmount.run();
-            stack.setBalanceVisibility(true);
-            if (activeDetails[0] != null) activeDetails[0].refreshMaskedAmounts();
+            if (ThemeColors.hidden(context)) {
+                LedgerModal.confirm((Activity) context, LedgerModal.Mark.HIDDEN, "已开启「藏起全部金额」",
+                        "关闭后，各页面会恢复各自的金额显示设置。也可以在「设置 › 外观」中更改。",
+                        "保持隐藏", "关闭全局隐藏", () -> {
+                            ThemeColors.settings(context).edit().putBoolean(ReplicaSettings.HIDE_AMOUNTS, false).apply();
+                            refreshPage.run();
+                        });
+                return;
+            }
+            boolean hide = netAmount.peeled || !preferences.getBoolean("wallet-hidden", false);
+            preferences.edit().putBoolean("wallet-hidden", hide).apply();
+            netAmount.reset();
             refractionRefresh.run();
         });
         add(header, amount, 1, 43);
 
-        updateAmount.run();
+        netAmount.reset();
         add(header, count, 4, -2);
         parent.setClipChildren(false);
         parent.setClipToPadding(false);
@@ -1419,6 +1412,259 @@ final class LedgerPages {
         add(card, caption, 5, -2);
         bindWalletPress(card, addAccount);
         return card;
+    }
+
+    /** Cards and the net total share the same drag, curl, release and return motion. */
+    private abstract class PeelSurface extends FrameLayout {
+        private static final int FILM_RETURN_MS = 270;
+        private static final int FILM_RESTORE_MS = 350;
+        private static final float FILM_COMMIT_FRACTION = .615f;
+        private final PathInterpolator filmReturn = new PathInterpolator(.20f, .60f, .30f, 1f);
+        private final PathInterpolator filmRestore = new PathInterpolator(.19f, .46f, .35f, 1f);
+        private final Runnable filmFrame = this::advanceFilm;
+        private long filmStartedAt;
+        private float initialPeel, initialPull;
+        final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        WalletArtwork.Film film;
+        int peelPointer = -1;
+        float startX, startY, peelProgress, pullHeight, filmDeparture = -1f;
+        boolean peeled;
+        private boolean mayPeel, peeling, manualRestore;
+
+        PeelSurface() {
+            super(context);
+        }
+
+        abstract void drawFilmFrame();
+        abstract void commitPeel(boolean remove);
+
+        final boolean beginPeel(MotionEvent event, boolean grip) {
+            startX = event.getX();
+            startY = event.getY();
+            peelPointer = event.getPointerId(0);
+            mayPeel = true;
+            if (grip) holdForPeel(true);
+            return true;
+        }
+
+        final void settleFilm(float target, boolean restore) {
+            removeCallbacks(filmFrame);
+            if (peelProgress == target || !ValueAnimator.areAnimatorsEnabled()) {
+                finishFilmAnimation(target);
+                return;
+            }
+            initialPeel = peelProgress;
+            initialPull = pullHeight;
+            manualRestore = restore;
+            filmDeparture = target == 1f ? 0f : -1f;
+            filmStartedAt = SystemClock.uptimeMillis();
+            advanceFilm();
+        }
+
+        private void advanceFilm() {
+            boolean departing = filmDeparture >= 0f;
+            int duration = departing ? WalletArtwork.Film.DEPARTURE_MS : manualRestore ? FILM_RESTORE_MS : FILM_RETURN_MS;
+            float elapsed = (SystemClock.uptimeMillis() - filmStartedAt) / (float) duration;
+            if (elapsed >= 1f || !ValueAnimator.areAnimatorsEnabled()) {
+                finishFilmAnimation(departing ? 1f : 0f);
+                return;
+            }
+            if (departing) {
+                filmDeparture = elapsed;
+            } else {
+                float remaining = 1f - (manualRestore ? filmRestore : filmReturn).getInterpolation(elapsed);
+                peelProgress = initialPeel * remaining;
+                pullHeight = initialPull * remaining;
+            }
+            drawFilmFrame();
+            postOnAnimation(filmFrame);
+        }
+
+        private void finishFilmAnimation(float target) {
+            peelProgress = target;
+            pullHeight = 0f;
+            filmDeparture = -1f;
+            drawFilmFrame();
+        }
+
+        final boolean handlePeel(MotionEvent event, int action) {
+            int index = event.findPointerIndex(peelPointer);
+            if (action == MotionEvent.ACTION_CANCEL || index < 0 || event.getPointerCount() != 1) {
+                finishPeel(false);
+                return true;
+            }
+            if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) return true;
+            float left = startX - event.getX(index);
+            float rise = event.getY(index) - startY;
+            if (action == MotionEvent.ACTION_MOVE && mayPeel && !peeling) {
+                float vertical = Math.abs(rise);
+                if (left > touchSlop && left > vertical * 1.18f) {
+                    removeCallbacks(filmFrame);
+                    filmDeparture = -1f;
+                    peeling = true;
+                    holdForPeel(true);
+                } else if (vertical > touchSlop && vertical >= left * .85f || left < -touchSlop) {
+                    mayPeel = false;
+                    holdForPeel(false);
+                }
+            }
+            if (peeling) {
+                float travel = Math.min(film.faceWidth(), Math.max(dp(104), startX));
+                peelProgress = Math.min(.97f, Math.max(0f, left / Math.max(1f, travel)));
+                float liftLimit = Math.min(dp(55), film.getHeight() * .25f);
+                pullHeight = Math.max(-liftLimit, Math.min(liftLimit, rise));
+                drawFilmFrame();
+            }
+            if (action == MotionEvent.ACTION_UP) finishPeel(peeling && peelProgress >= FILM_COMMIT_FRACTION);
+            return true;
+        }
+
+        private void finishPeel(boolean remove) {
+            if (peeling) commitPeel(remove);
+            peelPointer = -1;
+            peeling = false;
+            mayPeel = false;
+            holdForPeel(false);
+        }
+
+        private void holdForPeel(boolean hold) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(hold);
+        }
+
+        final void cancelPeel() {
+            removeCallbacks(filmFrame);
+            if (peelPointer != -1) holdForPeel(false);
+            peelPointer = -1;
+            peeling = mayPeel = false;
+            filmDeparture = -1f;
+            pullHeight = 0f;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelPeel();
+            super.onDetachedFromWindow();
+        }
+    }
+
+    /** A peel reveals the total for this visit only. The eye controls the saved preference. */
+    private final class WalletTotalFilm extends PeelSurface {
+        private final FrameLayout cover = new FrameLayout(context);
+        private final Path coveredArea = new Path();
+        private final CharSequence revealed;
+        private final TextView amount;
+        private CharSequence restingText;
+        private boolean sealed;
+        private Runnable onChange;
+
+        WalletTotalFilm(TextView amount, CharSequence revealed) {
+            this.amount = amount;
+            this.revealed = revealed;
+            setClipChildren(false);
+            addView(amount, new LayoutParams(-1, -1));
+
+            int height = dp(47), edge = dp(18);
+            film = WalletArtwork.Film.forNetAssets(context, height, edge);
+            cover.addView(new WalletArtwork.NetAssetCover(context), new LayoutParams(-1, -1));
+            int ink = ThemeColors.dark(context) ? 0xff858b96 : 0xff9a9fa9;
+            LinearLayout prompt = walletChip("滑动撕膜查看", "film", 14, ink, Color.TRANSPARENT, 0, false);
+            ((LinearLayout.LayoutParams) prompt.getChildAt(0).getLayoutParams()).rightMargin = dp(9);
+            LayoutParams promptBounds = new LayoutParams(-2, -1, Gravity.START);
+            promptBounds.setMarginStart(dp(16));
+            cover.addView(prompt, promptBounds);
+            LayoutParams face = new LayoutParams(-1, height, Gravity.CENTER_VERTICAL);
+            face.rightMargin = dp(6) + edge;
+            addView(cover, face);
+            LayoutParams layer = new LayoutParams(-1, height, Gravity.CENTER_VERTICAL);
+            layer.rightMargin = dp(6);
+            addView(film, layer);
+            setOnClickListener(view -> {
+                if (sealed && !ThemeColors.hidden(context)) commitPeel(true);
+            });
+        }
+
+        void display(boolean covered, CharSequence text) {
+            sealed = covered;
+            restingText = text;
+            amount.setText(text);
+            amount.setVisibility(covered ? INVISIBLE : VISIBLE);
+            amount.setImportantForAccessibility(covered ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            cover.setVisibility(covered ? VISIBLE : INVISIBLE);
+            setClickable(covered);
+            setContentDescription(covered ? "撕膜查看净资产" : null);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!sealed) return false;
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                return beginPeel(event, event.getX() >= film.faceWidth() - dp(24));
+            }
+            return peelPointer != -1 && handlePeel(event, event.getActionMasked());
+        }
+
+        @Override void commitPeel(boolean remove) {
+            if (remove && !ThemeColors.hidden(context)) {
+                peeled = true;
+                onChange.run();
+            }
+            settleFilm(peeled ? 1f : 0f, false);
+        }
+
+        @Override void drawFilmFrame() {
+            boolean showingFilm = sealed || filmDeparture >= 0f;
+            film.setVisibility(showingFilm ? VISIBLE : INVISIBLE);
+            film.update(peelProgress, pullHeight, true, filmDeparture);
+            if (!sealed) return;
+            boolean lifting = peelProgress > .004f;
+            if (lifting != (amount.getVisibility() == VISIBLE)) {
+                amount.setText(lifting ? revealed : restingText);
+                amount.setVisibility(lifting ? VISIBLE : INVISIBLE);
+            }
+            // Cut both layers along the same diagonal as the raised edge of the film.
+            if (lifting) {
+                coveredArea.rewind();
+                coveredArea.moveTo(0, 0);
+                coveredArea.lineTo(film.exposedFrom(-film.getTop()), 0);
+                coveredArea.lineTo(film.exposedFrom(getHeight() - film.getTop()), getHeight());
+                coveredArea.lineTo(0, getHeight());
+                coveredArea.close();
+            }
+            invalidate();
+        }
+
+        @Override protected boolean drawChild(Canvas canvas, View child, long time) {
+            if (!sealed || peelProgress <= .004f || child == film) return super.drawChild(canvas, child, time);
+            int save = canvas.save();
+            if (child == cover) canvas.clipPath(coveredArea);
+            else canvas.clipOutPath(coveredArea);
+            boolean drawn = super.drawChild(canvas, child, time);
+            canvas.restoreToCount(save);
+            return drawn;
+        }
+
+        void restore() {
+            if (!peeled) return;
+            peeled = false;
+            onChange.run();
+            settleFilm(0f, true);
+        }
+
+        void reset() {
+            cancelPeel();
+            peeled = false;
+            peelProgress = 0f;
+            onChange.run();
+            drawFilmFrame();
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility != VISIBLE && onChange != null) reset();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            reset();
+            super.onDetachedFromWindow();
+        }
     }
 
     private final class WalletTotalOnReturn implements View.OnAttachStateChangeListener, ViewTreeObserver.OnScrollChangedListener {
@@ -1501,7 +1747,7 @@ final class LedgerPages {
     }
 
     private boolean hasPeeledCard(SharedPreferences preferences) {
-        if (!WalletArtwork.Film.enabled(context)) return false;
+        if (!WalletArtwork.Film.enabled(context) || ThemeColors.hidden(context)) return false;
         for (Ledger.Account account : accounts) {
             if (account.trackBalance && preferences.getBoolean("wallet-peeled-" + account.id, false)) return true;
         }
@@ -1676,7 +1922,6 @@ final class LedgerPages {
             this.refractionRefresh = refractionRefresh;
             setClipChildren(false);
             setClipToPadding(false);
-            boolean show = !preferences.getBoolean("wallet-hidden", false);
             for (int index = 0; index < accounts.size(); index++) {
                 Ledger.Account account = accounts.get(index);
                 if (account.id == selectedAccount) open = index;
@@ -1684,7 +1929,7 @@ final class LedgerPages {
                 long balance = balances.getOrDefault(account.id, 0L);
                 Long equivalent = account.currency.equals(base) ? null : convertible(rates, balance, account.currency, base);
                 WalletCard card = new WalletCard(account, balances.getOrDefault(account.id, 0L), index,
-                        show, preferences, equivalent == null ? "" : "≈ " + money(equivalent, base),
+                        preferences, equivalent == null ? "" : "≈ " + money(equivalent, base),
                         nearest.get(account.id), shortages.get(account.id), () -> toggle(position), () -> edit.accept(account),
                         filmChanged, refractionRefresh);
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(HEIGHT));
@@ -1797,10 +2042,6 @@ final class LedgerPages {
             filmChanged.run();
         }
 
-        void setBalanceVisibility(boolean visible) {
-            for (WalletCard card : cards) card.showBalance(visible);
-        }
-
         @Override protected void onDetachedFromWindow() {
             if (expansion != null) expansion.cancel();
             super.onDetachedFromWindow();
@@ -1822,16 +2063,10 @@ final class LedgerPages {
         }
     }
 
-    private final class WalletCard extends FrameLayout {
-        private static final int FILM_DEPARTURE_MS = 600;
-        private static final int FILM_HIGHLIGHT_MS = 500;
-        private static final int FILM_RETURN_MS = 270;
-        private static final int FILM_RESTORE_MS = 350;
-        private static final float FILM_COMMIT_FRACTION = .615f;
+    private final class WalletCard extends PeelSurface {
         private final long accountId;
         private final String filmKey, balanceKey;
         private final WalletArtwork.Card material;
-        private final WalletArtwork.Film film;
         private final WalletArtwork.Icon balanceEye;
         private final LinearLayout nameRow, balanceLabel, peelHint, readout;
         private final View badge;
@@ -1845,28 +2080,20 @@ final class LedgerPages {
         private final SharedPreferences prefs;
         private final Runnable filmChanged, refractionRefresh;
         private final int edgeSpace;
-        private final int touchSlop;
         private final Rect readoutClip = new Rect(), hintClip = new Rect();
-        private final PathInterpolator filmReturn = new PathInterpolator(.20f, .60f, .30f, 1f);
-        private final PathInterpolator filmRestore = new PathInterpolator(.19f, .46f, .35f, 1f);
-        private final Runnable filmFrame = this::advanceFilm;
-        private long filmStartedAt;
-        private float initialPeel, initialPull;
-        private int peelPointer = -1;
-        private float startX, startY, peelProgress, pullHeight, compact, overlap, filmDeparture = -1f;
-        private boolean mayPeel, peeling, show, peeled, focusedCard, fullCard, outgoingReadout, manualRestore;
+        private float compact, overlap;
+        private boolean focusedCard, fullCard, outgoingReadout;
         private float outgoingReadoutAlpha = 1f;
 
-        WalletCard(Ledger.Account account, long balance, int index, boolean visible, SharedPreferences prefs,
+        WalletCard(Ledger.Account account, long balance, int index, SharedPreferences prefs,
                    String equivalent, Ledger.Occurrence nearest, PendingBalance shortfall, Runnable toggle,
                    Runnable edit, Runnable filmChanged, Runnable refractionRefresh) {
-            super(context);
             this.prefs = prefs;
             this.filmChanged = filmChanged;
             this.refractionRefresh = refractionRefresh;
             accountId = account.id;
             tracksBalance = account.trackBalance;
-            filmEnabled = tracksBalance && WalletArtwork.Film.enabled(context);
+            filmEnabled = tracksBalance && WalletArtwork.Film.enabled(context) && !ThemeColors.hidden(context);
             credit = account.isCredit();
             this.equivalent = equivalent;
             filmKey = "wallet-peeled-" + account.id;
@@ -1881,7 +2108,6 @@ final class LedgerPages {
             int soft = pale ? 0xff657185 : 0xdfffffff;
             int radius = dp(30);
             edgeSpace = dp(16);
-            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
             setClipChildren(false);
             setClipToPadding(false);
             WalletArtwork.shadow(this, radius, edgeSpace, dp(14), dark ? Color.BLACK : palette.surface[1]);
@@ -2030,7 +2256,7 @@ final class LedgerPages {
             film = new WalletArtwork.Film(context, radius, edgeSpace, palette);
             material.setFilm(film);
             addView(film, new LayoutParams(-1, -1));
-            showBalance(visible);
+            updateBalance();
             setContentDescription(account.name + "，" + walletAnnotation(account));
             setOnClickListener(view -> toggle.run());
             setOnLongClickListener(view -> { edit.run(); return true; });
@@ -2039,7 +2265,7 @@ final class LedgerPages {
         void restore() {
             if (!peeled) return;
             peeled = false;
-            showBalance(show);
+            updateBalance();
             updateGestureExclusion();
             settleFilm(0f, true);
         }
@@ -2051,7 +2277,7 @@ final class LedgerPages {
                 setSelected(selected);
                 setTranslationZ(dp(selected ? 4 : 0));
                 material.setFocusedShadow(selected);
-                showBalance(show);
+                updateBalance();
             }
             outgoingReadoutAlpha = !full && outgoingReadout ? information.getAlpha() : 1f;
             outgoingReadout = !full && holdReadout;
@@ -2088,9 +2314,8 @@ final class LedgerPages {
             setTextSize(name, 20 - value);
         }
 
-        void showBalance(boolean visible) {
-            show = visible;
-            boolean hide = !visible || ThemeColors.hidden(context) || prefs.getBoolean(balanceKey, false);
+        private void updateBalance() {
+            boolean hide = ThemeColors.hidden(context) || prefs.getBoolean(balanceKey, false);
             boolean sealed = filmEnabled && !peeled;
             amount.setText(hide ? "••••" : actualAmount);
             equivalentAmount.setText(hide || credit ? "" : equivalent);
@@ -2106,69 +2331,39 @@ final class LedgerPages {
         }
 
         private void changeBalanceVisibility() {
-            if (!fullCard || (filmEnabled && !peeled) || !show || ThemeColors.hidden(context)) return;
+            if (!fullCard || (filmEnabled && !peeled)) return;
+            if (ThemeColors.hidden(context)) {
+                android.widget.Toast.makeText(context, "请先在「设置 › 外观」中关闭「藏起全部金额」",
+                        android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             boolean hide = prefs.getBoolean(balanceKey, false);
             prefs.edit().putBoolean(balanceKey, !hide).apply();
-            showBalance(show);
+            updateBalance();
             filmChanged.run();
         }
 
-        private void commitPeel(boolean remove) {
+        @Override void drawFilmFrame() {
+            syncFilm();
+            refractionRefresh.run();
+        }
+
+        @Override void commitPeel(boolean remove) {
             if (peeled != remove) {
                 peeled = remove;
-                prefs.edit().putBoolean(filmKey, remove).apply();
-                showBalance(show);
+                SharedPreferences.Editor edit = prefs.edit().putBoolean(filmKey, remove);
+                if (remove) edit.remove(balanceKey);
+                edit.apply();
+                updateBalance();
                 updateGestureExclusion();
                 filmChanged.run();
             }
             settleFilm(remove ? 1f : 0f, false);
         }
 
-        private void settleFilm(float target, boolean restore) {
-            removeCallbacks(filmFrame);
-            if (peelProgress == target || !ValueAnimator.areAnimatorsEnabled()) {
-                finishFilmAnimation(target);
-                return;
-            }
-            initialPeel = peelProgress;
-            initialPull = pullHeight;
-            manualRestore = restore;
-            filmDeparture = target == 1f ? 0f : -1f;
-            filmStartedAt = SystemClock.uptimeMillis();
-            advanceFilm();
-        }
-
-        private void advanceFilm() {
-            boolean departing = filmDeparture >= 0f;
-            int duration = departing ? FILM_DEPARTURE_MS : manualRestore ? FILM_RESTORE_MS : FILM_RETURN_MS;
-            float elapsed = (SystemClock.uptimeMillis() - filmStartedAt) / (float) duration;
-            if (elapsed >= 1f || !ValueAnimator.areAnimatorsEnabled()) {
-                finishFilmAnimation(departing ? 1f : 0f);
-                return;
-            }
-            if (departing) {
-                filmDeparture = elapsed;
-            } else {
-                float remaining = 1f - (manualRestore ? filmRestore : filmReturn).getInterpolation(elapsed);
-                peelProgress = initialPeel * remaining;
-                pullHeight = initialPull * remaining;
-            }
-            syncFilm();
-            refractionRefresh.run();
-            postOnAnimation(filmFrame);
-        }
-
-        private void finishFilmAnimation(float target) {
-            peelProgress = target;
-            pullHeight = 0f;
-            filmDeparture = -1f;
-            syncFilm();
-            refractionRefresh.run();
-        }
-
         private void syncFilm() {
             float departure = fullCard && filmEnabled ? filmDeparture : -1f;
-            material.setReleasePhase(departure < 0f ? -1f : departure * FILM_DEPARTURE_MS / FILM_HIGHLIGHT_MS);
+            material.setReleasePhase(WalletArtwork.Film.highlightPhase(departure));
             film.update(peelProgress, pullHeight, fullCard && filmEnabled, departure);
             material.refreshFilm();
             boolean sealed = filmEnabled && !peeled;
@@ -2216,12 +2411,11 @@ final class LedgerPages {
                 startX = event.getX();
                 startY = event.getY();
                 int cardWidth = getWidth() - edgeSpace;
-                if (fullCard && filmEnabled && !peeled && startX >= cardWidth - dp(21)
-                        && Math.abs(startY - getHeight() * .5f) <= dp(23)) {
-                    peelPointer = event.getPointerId(0);
-                    mayPeel = true;
-                    holdForPeel(true);
-                    return true;
+                boolean grip = startX >= cardWidth - dp(24) && Math.abs(startY - getHeight() * .5f) <= dp(26);
+                int promptY = information.getTop() + balanceValue.getTop() + balanceValue.getHeight() / 2;
+                boolean prompt = Math.abs(startY - promptY) <= dp(23);
+                if (fullCard && filmEnabled && !peeled && (grip || prompt)) {
+                    return beginPeel(event, grip);
                 }
                 if (startX >= cardWidth) return false;
                 WalletArtwork.pressCard(this, true);
@@ -2234,56 +2428,6 @@ final class LedgerPages {
                 WalletArtwork.pressCard(this, false);
             }
             return super.dispatchTouchEvent(event);
-        }
-
-        private boolean handlePeel(MotionEvent event, int action) {
-            int index = event.findPointerIndex(peelPointer);
-            if (action == MotionEvent.ACTION_CANCEL || index < 0
-                    || action == MotionEvent.ACTION_POINTER_UP && event.getActionIndex() == index) {
-                finishPeel(false);
-                return true;
-            }
-            if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) return true;
-            float left = startX - event.getX(index);
-            float rise = event.getY(index) - startY;
-            if (action == MotionEvent.ACTION_MOVE && mayPeel && !peeling) {
-                float vertical = Math.abs(rise);
-                if (left > touchSlop && left > vertical * 1.18f) {
-                    removeCallbacks(filmFrame);
-                    filmDeparture = -1f;
-                    peeling = true;
-                } else if (vertical > touchSlop && vertical >= left * .85f || left < -touchSlop) {
-                    mayPeel = false;
-                    holdForPeel(false);
-                }
-            }
-            if (peeling) {
-                peelProgress = Math.min(.97f, Math.max(0f, left / (getWidth() - edgeSpace)));
-                pullHeight = Math.max(-dp(55), Math.min(dp(55), rise));
-                syncFilm();
-                refractionRefresh.run();
-            }
-            if (action == MotionEvent.ACTION_UP) finishPeel(peeling && peelProgress >= FILM_COMMIT_FRACTION);
-            return true;
-        }
-
-        private void finishPeel(boolean remove) {
-            if (peeling) commitPeel(remove);
-            peelPointer = -1;
-            peeling = false;
-            mayPeel = false;
-            holdForPeel(false);
-        }
-
-        private void holdForPeel(boolean hold) {
-            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(hold);
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            removeCallbacks(filmFrame);
-            if (peelPointer != -1) holdForPeel(false);
-            peelPointer = -1;
-            super.onDetachedFromWindow();
         }
     }
 

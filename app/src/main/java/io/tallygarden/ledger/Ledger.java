@@ -573,6 +573,64 @@ final class Ledger extends SQLiteOpenHelper {
         }
     }
 
+    Set<String> importedBillKeys() {
+        return importedBillKeys(LedgerBackup.retainedTransactions(extras()));
+    }
+
+    private static Set<String> importedBillKeys(JSONObject transactions) {
+        Set<String> keys = new HashSet<>();
+        if (transactions == null) return keys;
+        java.util.Iterator<String> ids = transactions.keys();
+        while (ids.hasNext()) {
+            JSONObject saved = transactions.optJSONObject(ids.next());
+            JSONObject raw = saved == null ? null : saved.optJSONObject("raw");
+            if (raw != null && !raw.isNull("billImportHash")) keys.add(raw.optString("billImportHash"));
+        }
+        return keys;
+    }
+
+    int importBills(BillImport bill, Map<String, Long> mapping) {
+        CategoryCatalog catalog = new CategoryCatalog(context);
+        Map<String, String> income = new HashMap<>(), expense = new HashMap<>();
+        for (CategoryCatalog.Item item : catalog.items(true)) income.put(item.id, item.name);
+        for (CategoryCatalog.Item item : catalog.items(false)) expense.put(item.id, item.name);
+
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            JSONObject archive = readExtras(db);
+            JSONObject transactions = objectChild(objectChild(archive, "_shizhangSourceRows"), "txns");
+            // Another import may have finished while this preview was open.
+            Set<String> seen = importedBillKeys(transactions);
+            Set<Long> available = new HashSet<>();
+            for (Account account : accounts()) if ("CNY".equals(account.currency)) available.add(account.id);
+            int added = 0;
+            for (BillImport.Row row : bill.rows) {
+                if (!seen.add(row.key)) continue;
+                long account = mapping.getOrDefault(row.method, UNASSIGNED_ACCOUNT);
+                if (account == UNASSIGNED_ACCOUNT && available.add(account)) ensureUnassignedAccount(db);
+                if (!available.contains(account)) throw new IllegalArgumentException("所选人民币账户已变更，请重新导入");
+                String category = (row.cents > 0 ? income : expense).get(row.categoryId);
+                String note = ReferenceAssets.merchantNote(row.merchant, row.remark);
+                Entry entry = new Entry(0, row.cents, account, 0, row.time.toLocalDate(),
+                        category, note, row.time.toLocalTime());
+                long id = db.insertOrThrow("entries", null, entryValues(entry));
+                // Keep the key with its receipt so it follows backup/restore and deletion.
+                JSONObject raw = new JSONObject().put("billImportHash", row.key)
+                        .put("merchant", row.merchant).put("note", row.remark);
+                transactions.put(Long.toString(id), new JSONObject().put("raw", raw).put("text", note).put("edited", true));
+                added++;
+            }
+            if (added > 0) storeExtras(db, archive);
+            db.setTransactionSuccessful();
+            return added;
+        } catch (JSONException error) {
+            throw new IllegalStateException("无法保存导入的账单", error);
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     void bookInCurrency(String currency, long signedAmount, long accountId, LocalDate day, String category, String note) {
         Account account = account(accountId);
         long base = rates.convert(signedAmount, currency, "CNY");

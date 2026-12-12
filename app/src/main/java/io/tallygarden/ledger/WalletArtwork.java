@@ -652,7 +652,7 @@ final class WalletArtwork {
                 canvas.drawPath(surface, paint);
             }
             drawMistBlueFilm(canvas);
-            if (releasePhase > .20f && releasePhase < .75f) drawReleaseLight(canvas);
+            drawReleaseLight(canvas, paint, card, surface, releasePhase);
             if (compact < 1f) {
                 paint.setAlpha(Math.round(255 * (1f - compact)));
                 paint.setShader(grain);
@@ -715,18 +715,19 @@ final class WalletArtwork {
             canvas.drawPath(surface, paint);
             paint.clearShadowLayer();
         }
+    }
 
-        private void drawReleaseLight(Canvas canvas) {
-            float center = card.width() * (.065f + 1.74f * releasePhase);
-            float radius = card.width() * .29f;
-            float rise = radius * .24f;
-            paint.setAlpha(Math.round(255 * Math.min(1f, (releasePhase - .20f) / .14f)));
-            paint.setShader(new LinearGradient(center - radius, card.centerY() - rise,
-                    center + radius, card.centerY() + rise,
-                    new int[]{0x00fff9f7, 0x22fff9f7, 0x5dfff9f7, 0x34fff9f7, 0x00fff9f7},
-                    new float[]{0f, .24f, .51f, .70f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawPath(surface, paint);
-        }
+    private static void drawReleaseLight(Canvas canvas, Paint paint, RectF card, Path surface, float releasePhase) {
+        if (releasePhase <= .20f || releasePhase >= .75f) return;
+        float center = card.width() * (.065f + 1.74f * releasePhase);
+        float radius = card.width() * .29f;
+        float rise = radius * .24f;
+        paint.setAlpha(Math.round(255 * Math.min(1f, (releasePhase - .20f) / .14f)));
+        paint.setShader(new LinearGradient(center - radius, card.centerY() - rise,
+                center + radius, card.centerY() + rise,
+                new int[]{0x00fff9f7, 0x22fff9f7, 0x5dfff9f7, 0x34fff9f7, 0x00fff9f7},
+                new float[]{0f, .24f, .51f, .70f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawPath(surface, paint);
     }
 
     private static boolean warmFilm(int color) {
@@ -736,11 +737,9 @@ final class WalletArtwork {
     static final class NetAssetCover extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF capsule = new RectF();
-        private final Path tab = new Path();
         private final float density;
         private final boolean dark;
         private Shader sheen;
-        private float tabStart;
 
         NetAssetCover(Context context) {
             super(context);
@@ -750,23 +749,12 @@ final class WalletArtwork {
         }
 
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            float right = width - density * 17;
+            float right = width - .5f;
             if (right <= 1f || height <= 1) {
                 sheen = null;
                 return;
             }
             capsule.set(.5f, .5f, right, height - .5f);
-            float middle = height * .5f;
-            tabStart = right - density * 1.5f;
-            tab.rewind();
-            tab.moveTo(tabStart, middle - 9f * density);
-            tab.cubicTo(tabStart + 2f * density, middle - 6f * density,
-                    tabStart + 9f * density, middle - 9f * density, tabStart + 12f * density, middle - 5f * density);
-            tab.cubicTo(tabStart + 16f * density, middle - density,
-                    tabStart + 16f * density, middle + 2f * density, tabStart + 12f * density, middle + 5f * density);
-            tab.cubicTo(tabStart + 9f * density, middle + 9f * density,
-                    tabStart + 2f * density, middle + 6f * density, tabStart, middle + 9f * density);
-            tab.close();
             int[] colors = dark
                     ? new int[]{0xff2e3442, 0xff494e5b, 0xff303644, 0xff2e3442, 0xff383d4a,
                         0xff484d59, 0xff3c4150, 0xff2e3442}
@@ -779,13 +767,6 @@ final class WalletArtwork {
         @Override protected void onDraw(Canvas canvas) {
             if (sheen == null) return;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(dark ? 0xff303747 : 0xffedf3fb);
-            canvas.drawPath(tab, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dark ? .44f * density : .65f);
-            paint.setColor(dark ? 0xff666d79 : 0xffd5dfea);
-            canvas.drawPath(tab, paint);
-            paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
             paint.setShader(sheen);
             float radius = capsule.height() * .5f;
@@ -795,18 +776,17 @@ final class WalletArtwork {
             paint.setStrokeWidth(dark ? .44f * density : .65f);
             paint.setColor(dark ? 0xff666d79 : 0xffdbe2ed);
             canvas.drawRoundRect(capsule, radius, radius, paint);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(.73f * density);
-            paint.setColor(dark ? 0xff626a76 : 0xffaab6c5);
-            float y = getHeight() * .5f;
-            for (int line = 0; line < 3; line++) {
-                float x = tabStart + (5f + line * 2.4f) * density;
-                canvas.drawLine(x, y - 3.3f * density, x, y + 3.3f * density, paint);
-            }
         }
     }
 
     static final class Film extends View {
+        static final int DEPARTURE_MS = 600;
+        private static final int HIGHLIGHT_MS = 500;
+
+        static float highlightPhase(float departure) {
+            return departure < 0f ? -1f : departure * DEPARTURE_MS / HIGHLIGHT_MS;
+        }
+
         static boolean enabled(Context context) {
             return ThemeColors.settings(context).getBoolean(ReplicaSettings.FILM_ENABLED, true);
         }
@@ -823,6 +803,8 @@ final class WalletArtwork {
         private static final int[] WARM_CURL = {0x76fff8f3, 0x29fff8f5, 0x58fffafa, 0x9afffaf8, 0x71fffafa, 0xc2fffaf7, 0xf3fff6ef};
         private static final int[] MIST_CURL = {0x76c3d2f5, 0x29d3e2ff, 0x58d4e2ff, 0x9ae2eaff, 0x71dbe7ff, 0xc2e1ecff, 0xf3d3e3ff};
         private static final int[] SILVER_CURL = {0x76e8edf5, 0x29edf1f7, 0x58f5f7fb, 0x9af6f8fc, 0x71f1f3f8, 0xc2f6f8ff, 0xf3f1f5fc};
+        // A white film on the pale wallet header needs a darker underside to show the fold.
+        private static final int[] CAPSULE_CURL = {0xaadae4f3, 0x8893a9ca, 0xbabecfe5, 0xdae2ecfd, 0xc0e9f1ff, 0xf8ffffff, 0xfff7fbff};
         private static final int[] CURL_STREAK = {0x00fffbff, 0x09fffbff, 0x35fffdfc, 0x08fffbff, 0x00fffbff};
         private static final float[] CURL_STREAK_STOPS = {0f, .32f, .52f, .70f, 1f};
         private static final int[] WARM_LOOSE_SHEET = {0xb2f8efed, 0xadefe4e3, 0xa3e9dcdb};
@@ -832,7 +814,17 @@ final class WalletArtwork {
         private final int exposedGloss;
         private Shader gloss, reflection, overlapReflection, lip, silverGlaze;
         private float progress, lift, compact, overlap, departure = -1f;
-        private boolean handle, miniGrip;
+        private boolean handle, miniGrip, capsule;
+
+        static Film forNetAssets(Context context, int height, int edgeSpace) {
+            Film film = new Film(context, height * .5f, edgeSpace, 0xfff5f8fd, false, true);
+            film.capsule = true;
+            return film;
+        }
+
+        float faceWidth() {
+            return getWidth() - edgeSpace;
+        }
 
         Film(Context context, float corner, int edgeSpace, int color) {
             this(context, corner, edgeSpace, color, false, false);
@@ -933,6 +925,10 @@ final class WalletArtwork {
             if (gloss == null) return;
             float w = getWidth() - edgeSpace, h = getHeight(), d = density;
             if (departure >= 0f) {
+                if (capsule) {
+                    paint.setStyle(Paint.Style.FILL);
+                    drawReleaseLight(canvas, paint, bounds, cardPath, highlightPhase(departure));
+                }
                 drawLooseSheet(canvas, w, h);
                 return;
             }
@@ -997,12 +993,12 @@ final class WalletArtwork {
             if (progress > .004f) {
                 drawFold(canvas, w, h, top, foot);
             } else if (handle) {
-                drawGrip(canvas, w - .8f, h * .5f, 1f);
+                drawGrip(canvas, w - (capsule ? 1.5f * d : .8f), h * .5f, 1f);
             }
         }
 
         private void drawFold(Canvas canvas, float width, float height, float top, float foot) {
-            float lipWidth = width * Math.min(.38f, progress * .56f);
+            float lipWidth = Math.min(width, height * 2.6f) * Math.min(.38f, progress * .56f);
             float middle = (top + foot) * .5f;
             float lipCenter = middle - lipWidth * .91f;
             float rim = Math.min(height * .035f, lipWidth * .12f);
@@ -1020,7 +1016,7 @@ final class WalletArtwork {
             float gradientWidth = Math.max(1f, middle - lipCenter);
             float gradientRise = (top - foot) * gradientWidth / height;
             paint.setShader(new LinearGradient(lipCenter, height * .5f, lipCenter + gradientWidth, height * .5f + gradientRise,
-                    silverFilm ? SILVER_CURL : mistBlueFilm ? MIST_CURL : WARM_CURL,
+                    capsule && !dark ? CAPSULE_CURL : silverFilm ? SILVER_CURL : mistBlueFilm ? MIST_CURL : WARM_CURL,
                     new float[]{0f, .34f, .64f, .79f, .89f, .96f, 1f}, Shader.TileMode.CLAMP));
             canvas.drawPath(curl, paint);
             float reflectionY = height * .43f + lift * .3f;
@@ -1084,6 +1080,7 @@ final class WalletArtwork {
             float d = density;
             int state = canvas.save();
             if (miniGrip) canvas.scale(.53f, .47f, x, y);
+            if (capsule) canvas.scale(.90f, .56f, x, y);
             boolean blue = miniGrip || mistBlueFilm;
             boolean silver = silverFilm && !miniGrip;
             grip.rewind();

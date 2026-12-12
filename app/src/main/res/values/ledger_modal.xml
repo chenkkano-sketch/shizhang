@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LedgerModalMotion">
+        <item name="android:windowEnterAnimation">@anim/ledger_modal_enter</item>
+        <item name="android:windowExitAnimation">@anim/ledger_modal_exit</item>
+    </style>
+</resources>

@@ -42,9 +42,11 @@ final class BaseCurrencySheet extends Dialog {
         unit = host.getResources().getDisplayMetrics().density * (11f / 12f);
         dark = ThemeColors.dark(host);
         stage = new FrameLayout(host);
+        stage.setOnClickListener(view -> dismiss());
         panel = new LinearLayout(host);
         panel.setOrientation(LinearLayout.VERTICAL);
-        stage.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+        panel.setClickable(true);
+        stage.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         panel.setBackground(surface(ThemeColors.surface(host, PAPER), 34, 0, true));
         if (Build.VERSION.SDK_INT >= 28) panel.setAccessibilityPaneTitle("本位币");
 
@@ -86,12 +88,11 @@ final class BaseCurrencySheet extends Dialog {
         ScrollView scroll = new ScrollView(host);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scroll.setClipToPadding(false);
         LinearLayout choices = new LinearLayout(host);
         choices.setOrientation(LinearLayout.VERTICAL);
         choices.setPadding(dp(13), 0, dp(13), dp(16));
         scroll.addView(choices, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         addHeading(choices, "本位币", 19, INK, true, 6, 0);
         addHeading(choices, "概览、日历、报告、净资产和预算都折算成本位币来算。账户、每一笔流水和周期账单还是原来的币种，不会改",
                 14, MUTED, false, 7, 23);
@@ -102,17 +103,32 @@ final class BaseCurrencySheet extends Dialog {
             boolean selected = code.equals(base);
             String summary = selected ? "现在用的" : rateLabel(rates, code, base);
             LinearLayout line = currencyRow(code, summary, selected);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(79));
+            line.setMinimumHeight(dp(79));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
             size.topMargin = dp(i == 0 ? 12 : 2);
             choices.addView(line, size);
             line.setOnClickListener(view -> {
                 close(() -> chosen.accept(code));
             });
         }
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            int bottom = Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-                    : insets.getSystemWindowInsetBottom();
-            scroll.setPadding(0, 0, 0, bottom);
+        stage.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left, top, right, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                left = safe.left;
+                top = safe.top;
+                right = safe.right;
+                bottom = safe.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            // Keep the grip below the status bar and constrain only the scrollable list.
+            stage.setPadding(left, Math.max(dp(67), top + dp(27)), right, 0);
+            panel.setPadding(0, 0, 0, bottom);
             return insets;
         });
         setContentView(stage);
@@ -131,7 +147,7 @@ final class BaseCurrencySheet extends Dialog {
     private LinearLayout currencyRow(String code, String subheading, boolean selected) {
         LinearLayout row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18), 0, dp(26), 0);
+        row.setPadding(dp(18), dp(8), dp(26), dp(8));
         if (selected) row.setBackground(surface(ThemeColors.surface(host, 0xffefeff2), 20, 0, false));
         row.setSelected(selected);
         String symbol = symbol(code);
@@ -207,6 +223,8 @@ final class BaseCurrencySheet extends Dialog {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         window.setWindowAnimations(0);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
                 | WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setDimAmount(.30f);

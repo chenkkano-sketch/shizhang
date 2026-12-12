@@ -2,9 +2,6 @@ package io.tallygarden.ledger;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
-import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -16,7 +13,6 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -39,13 +35,15 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
-import android.widget.EditText;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONObject;
 
@@ -89,6 +87,7 @@ public final class MainActivity extends Activity {
     private static final int NAV_HEIGHT = 64;
 
     private static final int EXPORT_BACKUP = 410, IMPORT_BACKUP = 411;
+    private static final int IMPORT_WECHAT = 412, IMPORT_ALIPAY = 413;
     private static final String ORIGINAL_RELEASES = "https://github.com/MoyerZhang-Claude/cungen-releases";
     private static final String ORIGINAL_BASELINE = "v0.8.6.1";
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
@@ -111,6 +110,7 @@ public final class MainActivity extends Activity {
     private int tab;
     private Screen screen = Screen.PRIMARY;
     private final ArrayDeque<Screen> screenHistory = new ArrayDeque<>();
+    private OnBackInvokedCallback backCallback;
     private SearchPage.State searchState = new SearchPage.State();
     private long currentDebtId;
     private boolean annualReport;
@@ -132,7 +132,8 @@ public final class MainActivity extends Activity {
     private View overviewHeader;
     private ValueAnimator drawerAnimator;
     private int drawerSettleTarget;
-    private AlertDialog importProgress;
+    private LedgerModal importProgress;
+    private BillImportDialog billPreview;
     private boolean openedReminderPermission;
     private boolean checkingRelease, showReleaseResult;
     private List<Ledger.Entry> entries;
@@ -140,6 +141,7 @@ public final class MainActivity extends Activity {
     private List<Ledger.Rule> rules;
     private JSONObject primaryArchive;
     private boolean primaryDemo, resumed;
+    private int autoBookingRevision;
 
     @Override
     public void onCreate(Bundle saved) {
@@ -171,6 +173,7 @@ public final class MainActivity extends Activity {
             searchState.selected = saved.getInt("searchSelected");
             searchState.first = saved.getInt("searchFirst");
             searchState.offset = saved.getInt("searchOffset");
+            searchState.originScroll = saved.getInt("searchOriginScroll");
             searchState.focus = false;
         }
         if (saved == null && LedgerReminders.isReminderIntent(getIntent())) screen = Screen.BILLS;
@@ -205,13 +208,18 @@ public final class MainActivity extends Activity {
         out.putInt("searchSelected", searchState.selected);
         out.putInt("searchFirst", searchState.first);
         out.putInt("searchOffset", searchState.offset);
+        out.putInt("searchOriginScroll", searchState.originScroll);
         super.onSaveInstanceState(out);
     }
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
         if (drawerAnimator != null) drawerAnimator.cancel();
         if (importProgress != null) importProgress.dismiss();
+        if (billPreview != null) billPreview.dismiss();
         ledger.close();
         super.onDestroy();
     }
@@ -219,9 +227,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        AutoBookingService.refreshPermissions();
+        boolean refreshBooking = resumed && (autoBookingRevision != AutoBookingActivity.revision
+                || screen == Screen.SETTINGS && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
+                || settingsPage == ReplicaSettings.Page.ROOT));
+        autoBookingRevision = AutoBookingActivity.revision;
         if (resumed) primaryArchive = null;
         resumed = true;
-        if (prefs().getBoolean(ReplicaSettings.AUTO_POST, true) && ledger.postDue(LocalDate.now()) > 0) render();
+        boolean posted = prefs().getBoolean(ReplicaSettings.AUTO_POST, true) && ledger.postDue(LocalDate.now()) > 0;
+        if (posted || refreshBooking) render();
         LedgerReminders.reschedule(this);
         if (openedReminderPermission) {
             openedReminderPermission = false;
@@ -247,6 +261,8 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Legacy devices call this directly. updateBackNavigation also registers it with Android 13+.
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
         if (screen == Screen.SETTINGS && settingsPage != ReplicaSettings.Page.ROOT) {
@@ -262,6 +278,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void updateBackNavigation() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        if (backCallback != null) {
+            dispatcher.unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
+        }
+        // Leave the root gesture to Android, including its predictive home animation.
+        if (screen == Screen.PRIMARY && tab == 0) return;
+        // Search closes together with its keyboard in one gesture.
+        int priority = screen == Screen.SEARCH ? OnBackInvokedDispatcher.PRIORITY_OVERLAY
+                : OnBackInvokedDispatcher.PRIORITY_DEFAULT;
+        backCallback = this::onBackPressed;
+        dispatcher.registerOnBackInvokedCallback(priority, backCallback);
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -272,6 +304,14 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == AutoBooking.IMAGES_REQUEST) {
+            AutoBookingService.refreshPermissions();
+            if (screen == Screen.SETTINGS) render();
+            if (AutoBooking.enabled(this) && AutoBooking.hasImages(this) && !AutoBooking.serviceEnabled(this)) {
+                AutoBooking.openAccessibility(this);
+            }
+            return;
+        }
         if (request == LedgerReminders.PERMISSION_REQUEST) {
             LedgerReminders.reschedule(this);
             if (screen == Screen.SETTINGS) render();
@@ -398,6 +438,7 @@ public final class MainActivity extends Activity {
         backdrop.setRefreshListener(this::refreshSceneGlass);
         applyInsets(root, insetTarget, mainOverview, edgeContent ? content : null, wallet ? 14 : report || calendar ? 0 : 10);
         if (!reuseNav) setContentView(root);
+        updateBackNavigation();
         root.requestApplyInsets();
         updateSystemBars();
         if (outgoing != null) animateTabScene(outgoing);
@@ -1458,7 +1499,10 @@ public final class MainActivity extends Activity {
         if (screen != page) {
             screenHistory.push(screen);
             pageMotion = 1;
-            if (page == Screen.SEARCH) searchState = new SearchPage.State();
+            if (page == Screen.SEARCH) {
+                searchState = new SearchPage.State();
+                if (scroll != null) searchState.originScroll = scroll.getScrollY();
+            }
             if (page == Screen.YEAR) calendarYear = month.getYear();
         }
         screen = page;
@@ -1466,9 +1510,20 @@ public final class MainActivity extends Activity {
     }
 
     private void closeScreen() {
+        boolean leavingSearch = screen == Screen.SEARCH;
+        if (leavingSearch) {
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
+        }
         screen = screenHistory.isEmpty() ? Screen.PRIMARY : screenHistory.pop();
         if (screen != Screen.PRIMARY || tab != 0) pageMotion = -1;
         render();
+        // Overview and wallet already keep their scroll positions across renders.
+        if (leavingSearch && screen == Screen.PRIMARY && (tab == 1 || tab == 2)) {
+            ScrollView target = scroll;
+            int offset = searchState.originScroll;
+            if (offset > 0) target.post(() -> target.scrollTo(0, offset));
+        }
     }
 
     private void selectTab(int destination) {
@@ -1504,6 +1559,7 @@ public final class MainActivity extends Activity {
             case RATES: openSearchSettings(ReplicaSettings.Page.EXCHANGE); break;
             case NETWORK: openSearchSettings(ReplicaSettings.Page.NETWORK); break;
             case REMINDERS: openSearchSettings(ReplicaSettings.Page.REMINDERS); break;
+            case AUTO_BOOKING: openSearchSettings(ReplicaSettings.Page.AUTO_BOOKING); break;
             case DATA: openSearchSettings(ReplicaSettings.Page.DATA); break;
             case APPEARANCE: openSearchSettings(ReplicaSettings.Page.APPEARANCE); break;
             default: throw new IllegalStateException("Unknown shortcut " + shortcut);
@@ -1561,7 +1617,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void toggleAccountAmount(long accountId) {
                 SharedPreferences display = getSharedPreferences("ledger-display", MODE_PRIVATE);
-                if (ThemeColors.hidden(MainActivity.this) || display.getBoolean("wallet-hidden", false)) return;
+                if (ThemeColors.hidden(MainActivity.this)) return;
                 if (WalletArtwork.Film.enabled(MainActivity.this)) {
                     display.edit().remove("wallet-peeled-" + accountId).apply();
                     return;
@@ -2118,6 +2174,8 @@ public final class MainActivity extends Activity {
             case MANUAL_RATE: editRate(arg); break;
             case EXPORT_BACKUP: requestBackup(true); break;
             case IMPORT_BACKUP: requestBackup(false); break;
+            case IMPORT_WECHAT: requestBill(IMPORT_WECHAT); break;
+            case IMPORT_ALIPAY: requestBill(IMPORT_ALIPAY); break;
             case CLEAR_DEMO: confirmClearDemo(); break;
             case LOAD_DEMO: confirmLoadDemo(); break;
             case TEST_AI: testAssistant(); break;
@@ -2153,15 +2211,13 @@ public final class MainActivity extends Activity {
     }
 
     private void editLedgerStart() {
-        LocalDate initial = ledgerStart();
-        new DatePickerDialog(this, (view, year, month, day) -> {
-            LocalDate date = LocalDate.of(year, month + 1, day);
+        LedgerDatePicker.show(this, "开始记账日期", ledgerStart(), date -> {
             prefs().edit().putString("ledger_start", date.toString()).apply();
             ledger.automaticFrom(date);
             if (prefs().getBoolean(ReplicaSettings.AUTO_POST, true)) ledger.postDue(LocalDate.now());
             LedgerReminders.reschedule(this);
             render();
-        }, initial.getYear(), initial.getMonthValue() - 1, initial.getDayOfMonth()).show();
+        });
     }
 
     private void refreshRates(boolean feedback) {
@@ -2258,8 +2314,8 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmClearDemo() {
-        confirmDataChange("清空示例数据？", "会删除所有示例流水、账户、周期账单、欠款、随手记和示例预算，"
-                + "其余设置和汇率保留。从今天开始记你自己的账。", "清空", () -> changeDemo(false));
+        confirmDataChange("清空示例数据？", "会删除全部流水（包括自己添加和导入的记录）、账户、周期账单、欠款、随手记和预算。"
+                + "其余设置和汇率保留。", "清空", () -> changeDemo(false));
     }
 
     private void confirmLoadDemo() {
@@ -2346,44 +2402,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmDataChange(String title, String message, String action, Runnable confirm) {
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-        LinearLayout content = column();
-        content.setPadding(dp(24), dp(25), dp(24), dp(25));
-        content.setBackground(shape(WHITE, 27));
-        TextView heading = label(title, 18, INK, true);
-        content.addView(heading, new LinearLayout.LayoutParams(-1, -2));
-        TextView body = label(message, 15, MUTED, false);
-        body.setLineSpacing(dp(3), 1);
-        LinearLayout.LayoutParams bodySize = new LinearLayout.LayoutParams(-1, -2);
-        bodySize.topMargin = dp(20);
-        content.addView(body, bodySize);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        TextView cancel = label("取消", 14, BLUE, false);
-        cancel.setGravity(Gravity.CENTER);
-        cancel.setOnClickListener(view -> dialog.dismiss());
-        actions.addView(cancel, new LinearLayout.LayoutParams(dp(72), -1));
-        TextView proceed = label(action, 14, 0xffed342c, true);
-        proceed.setGravity(Gravity.CENTER);
-        proceed.setOnClickListener(view -> {
-            dialog.dismiss();
-            confirm.run();
-        });
-        actions.addView(proceed, new LinearLayout.LayoutParams(dp(72), -1));
-        LinearLayout.LayoutParams actionSize = new LinearLayout.LayoutParams(-1, dp(43));
-        actionSize.topMargin = dp(25);
-        content.addView(actions, actionSize);
-        dialog.setContentView(content);
-        dialog.show();
-        android.view.Window window = dialog.getWindow();
-        if (window != null) {
-            int width = Math.min(dp(300), getResources().getDisplayMetrics().widthPixels - dp(80));
-            window.setLayout(width, -2);
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(.32f);
-        }
+        LedgerModal.confirm(this, LedgerModal.Mark.REPLACE, title, message, "取消", action, confirm);
     }
 
     private void testAssistant() {
@@ -2457,13 +2476,14 @@ public final class MainActivity extends Activity {
             String skipped = prefs().getString("release_skipped_version", "");
             if (!feedback && !skipped.isEmpty() && compareReleaseVersions(release, skipped) <= 0) return;
             String label = release.startsWith("v") || release.startsWith("V") ? release : "v" + release;
-            new AlertDialog.Builder(this).setTitle("发现原版新版本 " + label)
-                    .setMessage("可在 GitHub Releases 查看更新内容与安装包。")
-                    .setNegativeButton("稍后", null)
-                    .setNeutralButton("跳过此版本", (dialog, which) -> prefs().edit()
-                            .putString("release_skipped_version", release).apply())
-                    .setPositiveButton("查看发布页", (dialog, which) -> openOriginal(ORIGINAL_RELEASES + "/releases/latest"))
-                    .show();
+            LedgerModal update = new LedgerModal(this, "发现原版新版本 " + label);
+            update.describe(LedgerModal.Mark.RELEASE, "可在 GitHub Releases 查看更新内容与安装包。");
+            update.actions("稍后", "查看发布页", false, () -> {
+                update.dismiss();
+                openOriginal(ORIGINAL_RELEASES + "/releases/latest");
+            });
+            update.extraAction("跳过此版本", () -> prefs().edit().putString("release_skipped_version", release).apply());
+            update.show();
         }
     }
 
@@ -2484,6 +2504,21 @@ public final class MainActivity extends Activity {
             throw new IllegalArgumentException("不支持的版本号");
         }
         return version.split("\\.");
+    }
+
+    private void requestBill(int request) {
+        String[] types = request == IMPORT_WECHAT
+                ? new String[]{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.ms-excel", "application/octet-stream", "application/zip"}
+                : new String[]{"text/csv", "text/comma-separated-values", "application/csv", "text/plain",
+                        "application/vnd.ms-excel", "application/octet-stream"};
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, types);
+        try {
+            startActivityForResult(picker, request);
+        } catch (android.content.ActivityNotFoundException missing) {
+            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void requestBackup(boolean export) {
@@ -2512,6 +2547,63 @@ public final class MainActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == EXPORT_BACKUP) exportBackup(data.getData());
         if (request == IMPORT_BACKUP) readBackup(data.getData());
+        if (request == IMPORT_WECHAT) readBill(BillImport.Source.WECHAT, data.getData());
+        if (request == IMPORT_ALIPAY) readBill(BillImport.Source.ALIPAY, data.getData());
+    }
+
+    private void readBill(BillImport.Source source, Uri uri) {
+        if (importProgress != null) return;
+        importProgress = LedgerModal.progress(this, "正在读取" + source.label + "账单…");
+        BACKUP_IO.execute(() -> {
+            BillImport bill;
+            try (InputStream input = getContentResolver().openInputStream(uri);
+                 Ledger worker = new Ledger(getApplicationContext())) {
+                if (input == null) throw new IOException();
+                bill = BillImport.read(source, input, worker.importedBillKeys());
+            } catch (IOException | RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (!finishBillProgress()) return;
+                    String hint = error instanceof BillImport.InvalidFile ? error.getMessage()
+                            : "无法读取账单，请选择" + source.label + "导出的 " + source.format + " 文件，压缩包请先解压";
+                    Toast.makeText(this, hint, Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!finishBillProgress()) return;
+                billPreview = new BillImportDialog(this, bill, accounts, ledger.hasDemoData(),
+                        mapping -> saveBills(bill, mapping));
+                billPreview.show(() -> billPreview = null);
+            });
+        });
+    }
+
+    private void saveBills(BillImport bill, Map<String, Long> mapping) {
+        if (importProgress != null) return;
+        importProgress = LedgerModal.progress(this, "正在导入" + bill.source.label + "账单…");
+        BACKUP_IO.execute(() -> {
+            int added;
+            try (Ledger worker = new Ledger(getApplicationContext())) {
+                added = worker.importBills(bill, mapping);
+            } catch (RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (finishBillProgress()) Toast.makeText(this, "导入失败，账本未更改", Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!finishBillProgress()) return;
+                render();
+                showDataConfirmation(added == 0 ? "没有新的流水" : "已导入 " + added + " 笔" + bill.source.label + "账单");
+            });
+        });
+    }
+
+    private boolean finishBillProgress() {
+        if (isDestroyed() || isFinishing()) return false;
+        importProgress.dismiss();
+        importProgress = null;
+        return true;
     }
 
     private LedgerBackup.Snapshot currentBackup() throws org.json.JSONException {
@@ -2552,6 +2644,7 @@ public final class MainActivity extends Activity {
             boolean downloads = target == null;
             try {
                 if (downloads) {
+                    if (Build.VERSION.SDK_INT < 29) throw new java.io.IOException("请先选择备份位置");
                     android.content.ContentValues values = new android.content.ContentValues();
                     values.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, filename);
                     values.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/json");
@@ -2585,10 +2678,8 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     if (!downloads && failure instanceof SecurityException && Build.VERSION.SDK_INT >= 29) {
-                        new AlertDialog.Builder(this).setTitle("所选位置无法写入")
-                                .setMessage("可将账本备份文件保存到下载文件夹。")
-                                .setNegativeButton("取消", null)
-                                .setPositiveButton("保存到下载", (dialog, choice) -> exportBackup(null)).show();
+                        LedgerModal.confirm(this, LedgerModal.Mark.EXPORT, "所选位置无法写入",
+                                "可将账本备份文件保存到下载文件夹。", "取消", "保存到下载", () -> exportBackup(null));
                     } else Toast.makeText(this, "导出失败，请检查目标位置", Toast.LENGTH_LONG).show();
                 });
             }
@@ -2624,8 +2715,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "无法备份当前账本，导入已停止", Toast.LENGTH_LONG).show();
             return;
         }
-        importProgress = new AlertDialog.Builder(this).setMessage("正在备份当前账本…")
-                .setCancelable(false).show();
+        importProgress = LedgerModal.progress(this, "正在备份当前账本…");
         BACKUP_IO.execute(() -> {
             try {
                 writePreImportBackup(previous);
@@ -2736,25 +2826,22 @@ public final class MainActivity extends Activity {
             editRule(item.rule);
             return;
         }
-        new AlertDialog.Builder(this)
-                .setTitle("确认入账")
-                .setMessage(item.rule.name + "  " + ExchangeRates.format(item.rule.nativeCents, item.rule.currency) + "\n" +
-                        item.date.format(SHORT_DAY) + " · " + accountName(item.rule.account))
-                .setNegativeButton("取消", null)
-                .setPositiveButton("入账", (dialog, which) -> {
-                    try {
-                        boolean posted = ledger.post(item);
-                        if (posted) confirmHaptic();
-                        LedgerReminders.reschedule(this);
-                        render();
-                        Toast.makeText(this, posted ? "已入账" : "这笔计划已入账", Toast.LENGTH_SHORT).show();
-                    } catch (IllegalArgumentException error) {
-                        Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
-                    } catch (SQLiteConstraintException error) {
-                        render();
-                        Toast.makeText(this, "这笔计划已入账或已移除", Toast.LENGTH_SHORT).show();
-                    }
-                }).show();
+        String amount = ThemeColors.hidden(this) ? "••••" : ExchangeRates.format(item.rule.nativeCents, item.rule.currency);
+        String detail = item.rule.name + "  " + amount + "\n" + item.date.format(SHORT_DAY) + " · " + accountName(item.rule.account);
+        LedgerModal.confirm(this, LedgerModal.Mark.POST, "确认入账", detail, "取消", "入账", () -> {
+            try {
+                boolean posted = ledger.post(item);
+                if (posted) confirmHaptic();
+                LedgerReminders.reschedule(this);
+                render();
+                Toast.makeText(this, posted ? "已入账" : "这笔计划已入账", Toast.LENGTH_SHORT).show();
+            } catch (IllegalArgumentException error) {
+                Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+            } catch (SQLiteConstraintException error) {
+                render();
+                Toast.makeText(this, "这笔计划已入账或已移除", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private String accountName(long id) {
@@ -2831,12 +2918,11 @@ public final class MainActivity extends Activity {
     private void undoPaidOccurrence(Ledger.Occurrence occurrence, Ledger.Entry payment) {
         boolean income = payment.nativeCents > 0;
         String action = income ? "撤销已收" : "撤销已扣";
-        new AlertDialog.Builder(this).setTitle(action + "？")
-                .setMessage(occurrence.rule.name + " · " + occurrence.date.format(SHORT_DAY))
-                .setNegativeButton("返回", null).setPositiveButton(action, (dialog, which) -> {
+        LedgerModal.confirm(this, LedgerModal.Mark.UNDO, action + "？",
+                occurrence.rule.name + " · " + occurrence.date.format(SHORT_DAY), "返回", action, () -> {
                     deleteEntry(payment);
                     openOccurrence(occurrence);
-                }).show();
+                });
     }
 
     private void openOccurrence(Ledger.Occurrence occurrence) {
@@ -3075,60 +3161,6 @@ public final class MainActivity extends Activity {
         if (prefs().getBoolean(ReplicaSettings.AUTO_POST, true)) ledger.postDue(LocalDate.now());
         LedgerReminders.reschedule(this);
         render();
-    }
-
-    private AlertDialog formDialog(String name, LinearLayout body, Runnable remove) {
-        padding(body, 22, 12, 22, 10);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(name).setView(scroll)
-                .setNegativeButton("取消", null).setPositiveButton("保存", null);
-        if (remove != null) builder.setNeutralButton("删除", (dialog, which) -> remove.run());
-        AlertDialog dialog = builder.create();
-        dialog.show();
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        return dialog;
-    }
-
-    private void bindSave(AlertDialog dialog, Runnable save) {
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            try {
-                save.run();
-                dialog.dismiss();
-                render();
-                Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
-            } catch (IllegalArgumentException error) {
-                Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
-            } catch (SQLiteConstraintException error) {
-                Toast.makeText(this, "无法保存，请检查是否已有同名账户或重复流水", Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private EditText field(String hint, String value, int type, int maxLength) {
-        EditText input = new EditText(this);
-        input.setTextSize(16);
-        input.setTextColor(INK);
-        input.setHintTextColor(MUTED);
-        input.setSingleLine();
-        input.setInputType(type);
-        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(maxLength)});
-        input.setHint(hint);
-        input.setText(value);
-        input.setBackground(shape(WHITE, 10));
-        input.setMinHeight(dp(48));
-        padding(input, 11, 7, 11, 7);
-        return input;
-    }
-
-    private void addField(LinearLayout root, String title, View control) {
-        TextView caption = label(title, 13, MUTED, true);
-        control.setId(View.generateViewId());
-        caption.setLabelFor(control.getId());
-        add(root, caption, 11);
-        control.setMinimumHeight(dp(43));
-        add(root, control, 2);
     }
 
     private void itemRow(LinearLayout root, String title, String detail, String amount, int amountColor, Runnable click) {

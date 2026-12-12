@@ -321,7 +321,7 @@ final class OverviewDaySheet extends Dialog {
         if (hasFocus && !closing) refresh();
     }
 
-    @Override public void onBackPressed() {
+    @Override public void cancel() {
         close();
     }
 

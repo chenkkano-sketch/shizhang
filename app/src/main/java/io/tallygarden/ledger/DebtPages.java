@@ -1,8 +1,6 @@
 package io.tallygarden.ledger;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -565,15 +563,11 @@ final class DebtPages {
             scheduleFields.removeAllViews();
             if (mode == 0) {
                 valueField(scheduleFields, "每月几号", dueDay == 0 ? "选一天" : dueDay + " 日", () -> {
-                    String[] days = new String[31];
-                    for (int i = 0; i < 31; i++) days[i] = (i + 1) + " 日";
-                    new AlertDialog.Builder(host).setTitle("每月还款日")
-                            .setSingleChoiceItems(days, dueDay - 1, (selection, index) -> {
-                                dueDay = index + 1;
-                                selection.dismiss();
-                                renderSchedule();
-                                refresh();
-                            }).setNegativeButton("取消", null).show();
+                    WalletInputSheet.repaymentDay(host, dueDay, day -> {
+                        dueDay = day;
+                        renderSchedule();
+                        refresh();
+                    });
                 }, 10);
                 valueField(scheduleFields, "每期还", monthly == 0 ? "可不填" : money(monthly, currency, true), () ->
                         number("每期还", currency, monthly, cents -> {
@@ -582,7 +576,7 @@ final class DebtPages {
                             refresh();
                         }), 10);
             } else if (mode == 1) {
-                valueField(scheduleFields, "约定还清日期", date.format(SHORT_DATE), () -> pickDate(date, result -> {
+                valueField(scheduleFields, "约定还清日期", date.format(SHORT_DATE), () -> LedgerDatePicker.show(host, "约定还清日期", date, result -> {
                     date = result;
                     renderSchedule();
                     refresh();
@@ -623,15 +617,14 @@ final class DebtPages {
     }
 
     private void confirmRemove(Debt debt, Dialog edit) {
-        new AlertDialog.Builder(host).setTitle("删除欠款").setMessage("确认删除「" + debt.name + "」？")
-                .setNegativeButton("取消", null).setPositiveButton("删除", (question, which) -> {
-                    try {
-                        actions.remove(debt);
-                        if (edit != null) edit.dismiss();
-                    } catch (IllegalArgumentException error) {
-                        toast(error.getMessage());
-                    }
-                }).show();
+        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除欠款？", debt.name, "保留", "删除", () -> {
+            try {
+                actions.remove(debt);
+                if (edit != null) edit.dismiss();
+            } catch (IllegalArgumentException error) {
+                toast(error.getMessage());
+            }
+        });
     }
 
     private void adjust(Debt debt) {
@@ -666,7 +659,7 @@ final class DebtPages {
         names[0] = "仅记录还款";
         for (int i = 0; i < accounts.size(); i++) names[i + 1] = accounts.get(i).name;
         choice(content, names, 0, item -> account[0] = item == 0 ? 0 : accounts.get(item - 1).id, 10);
-        valueField(content, "日期", date[0].format(SHORT_DATE), () -> pickDate(date[0], result -> {
+        valueField(content, "日期", date[0].format(SHORT_DATE), () -> LedgerDatePicker.show(host, "还款日期", date[0], result -> {
             date[0] = result;
             TextView view = content.findViewWithTag("选择日期");
             view.setText(result.format(SHORT_DATE));
@@ -828,11 +821,6 @@ final class DebtPages {
                 if (controller != null) controller.setSystemBarsAppearance(ThemeColors.dark(host) ? 0 : light, light);
             });
         }
-    }
-
-    private void pickDate(LocalDate date, Consumer<LocalDate> result) {
-        new DatePickerDialog(host, (picker, year, month, day) -> result.accept(LocalDate.of(year, month + 1, day)),
-                date.getYear(), date.getMonthValue() - 1, date.getDayOfMonth()).show();
     }
 
     private final class Ticket extends View {

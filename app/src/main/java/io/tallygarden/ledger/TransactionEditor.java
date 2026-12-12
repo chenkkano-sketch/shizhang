@@ -3,7 +3,6 @@ package io.tallygarden.ledger;
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -24,32 +23,27 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.text.Editable;
 import android.text.InputFilter;
-import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.GridView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -59,10 +53,7 @@ import java.math.BigDecimal;
 import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.YearMonth;
-import java.time.format.DateTimeParseException;
 import java.time.format.DateTimeFormatter;
-import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -162,7 +153,7 @@ final class TransactionEditor {
     private final Consumer<TransferDraft> onTransfer;
     private final LongUnaryOperator balances;
     private final Dialog dialog;
-    private final float scale;
+    private float scale;
     private int mode;
     private Category category;
     private LocalDate date;
@@ -227,6 +218,17 @@ final class TransactionEditor {
     static Dialog showSeeded(Activity host, List<Ledger.Account> accounts, Ledger.Entry draft, SaveAction onSave,
                              Consumer<TransferDraft> onTransfer, LongUnaryOperator balances) {
         return show(host, accounts, draft, draft.date, onSave, null, onTransfer, 0, balances);
+    }
+
+    static Dialog showRecognized(Activity host, List<Ledger.Account> accounts, Supplier<List<Ledger.Entry>> history,
+                                 AutoBillParser.Result result, long accountId, SaveAction save,
+                                 Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
+        TransactionEditor editor = new TransactionEditor(host, accounts, null, LocalDate.now(), null, save, null,
+                transfer, accountId, balances, result.income ? INCOME : EXPENSE, history);
+        if (result.cents > 0) editor.amount = BigDecimal.valueOf(result.cents, 2).toPlainString();
+        Dialog dialog = editor.open(true);
+        editor.noteValue.setText(result.remark);
+        return dialog;
     }
 
     static Dialog showRepayment(Activity host, List<Ledger.Account> accounts, LocalDate date, long creditAccountId,
@@ -337,12 +339,24 @@ final class TransactionEditor {
     }
 
     private Dialog open() {
+        return open(false);
+    }
+
+    private Dialog open(boolean bottomSheet) {
+        int height = host.getResources().getDisplayMetrics().heightPixels;
+        // Leave room for at least one category row, the remark and keypad on shorter screens.
+        if (bottomSheet) scale = Math.min(scale, height / 2110f);
         LinearLayout root = column();
         root.setFocusableInTouchMode(true);
         root.setBackgroundColor(PAPER);
         hero = new Hero();
         root.addView(hero, new LinearLayout.LayoutParams(-1, px(741)));
         addHeroContent();
+        if (bottomSheet) {
+            TextView review = text("截屏记账  ·  请核对", 36, 0xeeffffff, true);
+            review.setGravity(Gravity.CENTER);
+            place(hero, review, 180, 25, 720, 60);
+        }
         categoryScroll = new ScrollView(host);
         categoryScroll.setVerticalScrollBarEnabled(false);
         categoryScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -351,7 +365,7 @@ final class TransactionEditor {
         categoryGrid.setClipToPadding(false);
         categoryScroll.addView(categoryGrid, new ScrollView.LayoutParams(-1, -2));
         root.addView(categoryScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(detailRow(), new LinearLayout.LayoutParams(-1, px(172)));
+        root.addView(detailRow(bottomSheet), new LinearLayout.LayoutParams(-1, px(bottomSheet ? 314 : 172)));
         numberKeys = keypad();
         root.addView(numberKeys);
         root.requestFocus();
@@ -360,10 +374,28 @@ final class TransactionEditor {
         refreshDetails();
         refreshAmount();
 
-        dialog.setContentView(root);
+        if (bottomSheet) {
+            FrameLayout veil = new FrameLayout(host);
+            veil.setBackgroundColor(0x55000000);
+            veil.setOnClickListener(view -> dialog.dismiss());
+            root.setClickable(true);
+            root.setBackground(shape(PAPER, 65));
+            root.setClipToOutline(true);
+            FrameLayout.LayoutParams sheet = new FrameLayout.LayoutParams(px(1080), -1,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            sheet.topMargin = Math.min(height / 9, Math.max(0, height - px(2020)));
+            veil.addView(root, sheet);
+            dialog.setContentView(veil);
+            root.setTranslationY(height);
+            root.animate().translationY(0).setDuration(320)
+                    .setInterpolator(new PathInterpolator(.2f, .8f, .2f, 1)).start();
+        } else {
+            dialog.setContentView(root);
+        }
         Window window = dialog.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(PAPER));
+            window.setBackgroundDrawable(new ColorDrawable(bottomSheet ? Color.TRANSPARENT : PAPER));
+            if (bottomSheet) window.setWindowAnimations(0);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             window.setStatusBarColor(Color.TRANSPARENT);
@@ -627,30 +659,13 @@ final class TransactionEditor {
     }
 
     private void createCategory() {
-        EditText input = new EditText(host);
-        input.setHint("分类名称");
-        input.setSingleLine();
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(12)});
-        pad(input, 48, 20, 48, 20);
-        AlertDialog popup = new AlertDialog.Builder(host).setTitle("新增分类").setView(input)
-                .setNegativeButton("取消", null).setPositiveButton("完成", null).show();
-        popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String name = input.getText().toString().trim();
-            if (name.isEmpty()) {
-                input.setError("请输入分类名称");
-                return;
-            }
-            boolean existingCategory = Arrays.stream(availableCategories()).anyMatch(item -> item.name.equals(name));
-            if (!existingCategory) {
-                try {
-                    new CategoryCatalog(host).save(mode == INCOME, null, name, "other", 0xff818389, false);
-                } catch (IllegalArgumentException error) {
-                    input.setError(error.getMessage());
-                    return;
-                }
+        LedgerModal.edit(host, "新增分类", "分类名称", "", 12, "完成", value -> {
+            String name = value.trim();
+            if (name.isEmpty()) throw new IllegalArgumentException("请输入分类名称");
+            if (Arrays.stream(availableCategories()).noneMatch(item -> item.name.equals(name))) {
+                new CategoryCatalog(host).save(mode == INCOME, null, name, "other", 0xff818389, false);
             }
             category = findCategory(name);
-            popup.dismiss();
             refreshHero(true);
             refreshCategoryGrid();
         });
@@ -744,7 +759,7 @@ final class TransactionEditor {
         return cell;
     }
 
-    private View detailRow() {
+    private View detailRow(boolean separateRemark) {
         LinearLayout group = row();
         detailGroup = group;
         pad(group, 41, 0, 41, 14);
@@ -776,6 +791,14 @@ final class TransactionEditor {
         dateValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         group.addView(accountValue);
         group.addView(dateValue);
+        if (separateRemark) {
+            LinearLayout details = column();
+            LinearLayout.LayoutParams note = new LinearLayout.LayoutParams(-1, px(120));
+            note.setMargins(px(41), px(10), px(41), px(12));
+            details.addView(noteValue, note);
+            details.addView(group, new LinearLayout.LayoutParams(-1, px(172)));
+            return details;
+        }
         group.addView(noteValue);
         return group;
     }
@@ -817,7 +840,9 @@ final class TransactionEditor {
         accountValue.setLayoutParams(detailSize(280, 0));
         dateValue.setLayoutParams(detailSize(mode == TRANSFER ? 372 : !relative.isEmpty() ? 371 : 435,
                 mode == TRANSFER ? 0 : 23));
-        noteValue.setLayoutParams(detailSize(mode == TRANSFER ? 602 : !relative.isEmpty() ? 300 : 236, 23));
+        if (noteValue.getParent() == detailGroup) {
+            noteValue.setLayoutParams(detailSize(mode == TRANSFER ? 602 : !relative.isEmpty() ? 300 : 236, 23));
+        }
         detailGroup.requestLayout();
         accountValue.setText(title);
         accountValue.setContentDescription(linked ? "账户 " + title : title);
@@ -877,49 +902,30 @@ final class TransactionEditor {
     }
 
     private void selectAccount(boolean destination) {
-        Dialog prompt = new Dialog(host);
-        LinearLayout panel = column();
-        panel.setBackground(shape(WHITE, 86));
-        panel.setClipToOutline(true);
-        pad(panel, 36, 30, 36, 22);
-        View handle = new View(host);
-        handle.setBackground(shape(0xffdddddf, 7));
-        LinearLayout.LayoutParams handleSize = new LinearLayout.LayoutParams(px(108), px(12));
-        handleSize.gravity = Gravity.CENTER_HORIZONTAL;
-        panel.addView(handle, handleSize);
         String header = repaymentDebt != null ? "从哪个账户还"
                 : mode != TRANSFER ? "账户" : destination ? "转入账户" : "转出账户";
-        TextView title = text(header, 50, INK, true);
-        title.setGravity(Gravity.CENTER);
-        panel.addView(title, new LinearLayout.LayoutParams(-1, px(143)));
-        ScrollView scroll = new ScrollView(host);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        LinearLayout menu = column();
-        scroll.addView(menu, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LedgerModal prompt = new LedgerModal(host, header);
+        boolean hideBalances = ThemeColors.hidden(host);
         for (Ledger.Account account : accounts) {
             boolean selection = account.id == (destination ? destinationId : accountId);
             LinearLayout item = row();
-            pad(item, 36, 0, 42, 0);
-            item.setBackground(touch(selection ? 0xfff0f0f3 : WHITE, 54));
+            item.setPadding(prompt.dp(12), prompt.dp(10), prompt.dp(12), prompt.dp(10));
+            item.setMinimumHeight(prompt.dp(64));
+            item.setBackground(prompt.press(selection ? prompt.tile : prompt.paper, 17));
             TextView icon = mark(account, account.name, 96);
             item.addView(icon, new LinearLayout.LayoutParams(px(96), px(96)));
-            TextView name = text(account.name, 48, INK, true);
+            LinearLayout labels = column();
+            labels.setPadding(prompt.dp(12), 0, prompt.dp(6), 0);
+            TextView name = prompt.text(account.name, 16, prompt.ink, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams nameSize = new LinearLayout.LayoutParams(0, -2, 1);
-            nameSize.leftMargin = px(35);
-            item.addView(name, nameSize);
-            TextView value = text(balanceText(account.id), 40, SECONDARY, true);
-            item.addView(value);
-            Glyph check = new Glyph("check", 0xff0863de);
-            check.setVisibility(selection ? View.VISIBLE : View.INVISIBLE);
-            LinearLayout.LayoutParams checkSize = new LinearLayout.LayoutParams(px(68), px(72));
-            checkSize.leftMargin = px(10);
-            item.addView(check, checkSize);
+            labels.addView(name);
+            String balance = hideBalances && account.trackBalance ? "••••" : balanceText(account.id);
+            labels.addView(prompt.text(balance, 13, prompt.muted, false));
+            item.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+            if (selection) item.addView(prompt.icon("\uea5e", 22, prompt.accent));
             item.setSelected(selection);
-            item.setContentDescription(account.name + " " + balanceText(account.id));
+            item.setContentDescription(account.name + " " + balance);
             item.setOnClickListener(view -> {
                 if (destination) destinationId = account.id;
                 else {
@@ -934,16 +940,17 @@ final class TransactionEditor {
                 }
                 prompt.dismiss();
             });
-            LinearLayout.LayoutParams itemSize = new LinearLayout.LayoutParams(-1, px(168));
-            itemSize.bottomMargin = px(18);
-            menu.addView(item, itemSize);
+            prompt.body.addView(item, new LinearLayout.LayoutParams(-1, -2));
         }
-        showPopup(prompt, panel, 1020, Math.min(1260, 218 + accounts.size() * 186), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 30);
+        prompt.cancelAction("取消");
+        prompt.show();
     }
 
     private void pickDate() {
         if (existing != null && existing.rule != 0) return;
-        new DateSheet().open();
+        LocalDate limit = LocalDate.now().plusYears(1);
+        LedgerDatePicker.show(host, "记到哪天", date, LocalDate.of(date.getYear() - 5, 1, 1),
+                date.isAfter(limit) ? date : limit, this::updateDateAndTime);
     }
 
     private void updateDateAndTime(LocalDate nextDate) {
@@ -956,418 +963,6 @@ final class TransactionEditor {
         });
     }
 
-    private void showPopup(Dialog popup, View panel, int width, int height, int gravity, int offset) {
-        popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        popup.setContentView(panel);
-        popup.setCanceledOnTouchOutside(true);
-        Window window = popup.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setDimAmount(.34f);
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        }
-        popup.show();
-        if (window != null) {
-            window.setLayout(px(width), Math.min(px(height), host.getWindow().getDecorView().getHeight() - px(144)));
-            window.setGravity(gravity);
-            WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.y = px(offset);
-            window.setAttributes(attrs);
-        }
-    }
-
-    private final class DateSheet {
-        private final Dialog popup = new Dialog(host);
-        private final int background = 0xffe8e7ef;
-        private final int accent = 0xff0a63e0;
-        private final int inputErrorColor = 0xffba1a1a;
-        private final DateTimeFormatter dateLabel = DateTimeFormatter.ofPattern("M月d日EEE", Locale.SIMPLIFIED_CHINESE);
-        private final DateTimeFormatter inputFormat = DateTimeFormatter.ofPattern("uuuu/M/d", Locale.ROOT)
-                .withResolverStyle(ResolverStyle.STRICT);
-        private final LinearLayout panel = column();
-        private final LinearLayout controls = row();
-        private final LinearLayout calendar = column();
-        private final TextView heading = text("", 100, SECONDARY, false);
-        private final ScrollView days = new ScrollView(host);
-        private final GridView years = new GridView(host);
-        private final View yearHeaderLine = dateDivider();
-        private final View yearFooterLine = dateDivider();
-        private final View yearFooterGap = new View(host);
-        private final LocalDate firstDate = LocalDate.of(date.getYear() - 5, 1, 1);
-        private final LocalDate dateLimit = LocalDate.now().plusYears(1);
-        private final LocalDate lastDate = date.isAfter(dateLimit) ? date : dateLimit;
-        private final int firstYear = firstDate.getYear();
-        private final int lastYear = lastDate.getYear();
-        private LocalDate picked = date;
-        private YearMonth month = YearMonth.from(date);
-        private boolean yearMode;
-        private EditText input;
-        private TextView floatingLabel, inputError;
-
-        void open() {
-            preparePanel(panel);
-            panel.addView(dateHeader(heading, false), new LinearLayout.LayoutParams(-1, px(357)));
-            panel.addView(dateDivider(), new LinearLayout.LayoutParams(-1, px(3)));
-            panel.addView(controls, new LinearLayout.LayoutParams(-1, px(155)));
-            panel.addView(yearHeaderLine, new LinearLayout.LayoutParams(-1, px(3)));
-            FrameLayout body = new FrameLayout(host);
-            days.setVerticalScrollBarEnabled(false);
-            days.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            days.addView(calendar, new ScrollView.LayoutParams(-1, -2));
-            body.addView(days, new FrameLayout.LayoutParams(-1, -1));
-            body.addView(years, new FrameLayout.LayoutParams(-1, -1));
-            panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-            panel.addView(yearFooterLine, new LinearLayout.LayoutParams(-1, px(3)));
-            panel.addView(yearFooterGap, new LinearLayout.LayoutParams(-1, px(41)));
-            panel.addView(dateActions(this::confirmDate), new LinearLayout.LayoutParams(-1, px(161)));
-            prepareYears();
-            update();
-            showPopup(popup, panel, 984, 1704, Gravity.CENTER, 0);
-        }
-
-        private void preparePanel(LinearLayout content) {
-            content.setBackground(shape(background, 84));
-            content.setClipToOutline(true);
-        }
-
-        private LinearLayout dateHeader(TextView dateHeading, boolean textMode) {
-            LinearLayout top = column();
-            pad(top, 72, 41, 62, 0);
-            TextView label = text("记到哪天", 42, SECONDARY, false);
-            label.setGravity(Gravity.CENTER_VERTICAL);
-            top.addView(label, new LinearLayout.LayoutParams(-1, px(73)));
-            LinearLayout summary = row();
-            dateHeading.setSingleLine(true);
-            dateHeading.setTextScaleX(.92f);
-            dateHeading.setAutoSizeTextTypeUniformWithConfiguration(px(59), px(100), 1, TypedValue.COMPLEX_UNIT_PX);
-            summary.addView(dateHeading, new LinearLayout.LayoutParams(0, -2, 1));
-            Glyph toggle = new Glyph(textMode ? "calendar" : "edit", SECONDARY);
-            float iconScale = textMode ? 1.55f : 1.42f;
-            toggle.setScaleX(iconScale);
-            toggle.setScaleY(iconScale);
-            if (textMode) toggle.setTranslationY(px(5));
-            toggle.setContentDescription(textMode ? "切换到日历" : "输入日期");
-            toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            toggle.setOnClickListener(view -> { if (textMode) showCalendar(); else typeDate(); });
-            summary.addView(toggle, new LinearLayout.LayoutParams(px(92), px(100)));
-            LinearLayout.LayoutParams summarySize = new LinearLayout.LayoutParams(-1, px(153));
-            summarySize.topMargin = px(54);
-            top.addView(summary, summarySize);
-            return top;
-        }
-
-        private View dateDivider() {
-            View divider = new View(host);
-            divider.setBackgroundColor(0xffd5d4db);
-            return divider;
-        }
-
-        private void confirmDate() {
-            popup.dismiss();
-            updateDateAndTime(picked);
-        }
-
-        private LinearLayout dateActions(Runnable confirmed) {
-            LinearLayout actions = row();
-            actions.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            pad(actions, 20, 0, 48, 0);
-            actions.addView(dateAction("取消", popup::dismiss), new LinearLayout.LayoutParams(px(285), px(125)));
-            actions.addView(dateAction("确定", confirmed), new LinearLayout.LayoutParams(px(145), px(125)));
-            return actions;
-        }
-
-        private TextView dateAction(String text, Runnable action) {
-            TextView button = text(text, 43, accent, false);
-            button.setGravity(Gravity.CENTER);
-            button.setBackground(touch(background, 50));
-            button.setOnClickListener(view -> action.run());
-            return button;
-        }
-
-        private void update() {
-            heading.setText(picked.format(dateLabel));
-            controls.removeAllViews();
-            pad(controls, 36, 0, 36, 0);
-            controls.setBackgroundColor(yearMode ? 0xffe2e2e9 : background);
-            controls.getLayoutParams().height = px(yearMode ? 177 : 155);
-            controls.requestLayout();
-            String caret = yearMode ? "  ▴" : "  ▾";
-            TextView caption = text(month.getYear() + "年" + month.getMonthValue() + "月" + caret, 45, SECONDARY, false);
-            pad(caption, 36, 0, 0, 0);
-            caption.setGravity(Gravity.CENTER_VERTICAL);
-            if (yearMode) caption.setTranslationY(-px(12));
-            caption.setOnClickListener(view -> {
-                yearMode = !yearMode;
-                update();
-            });
-            controls.addView(caption, new LinearLayout.LayoutParams(0, -1, 1));
-            int visible = yearMode ? View.VISIBLE : View.GONE;
-            years.setVisibility(visible);
-            yearHeaderLine.setVisibility(visible);
-            yearFooterLine.setVisibility(visible);
-            yearFooterGap.setVisibility(visible);
-            days.setVisibility(yearMode ? View.GONE : View.VISIBLE);
-            if (yearMode) {
-                ((BaseAdapter) years.getAdapter()).notifyDataSetChanged();
-                int row = (month.getYear() - firstYear + 5) / 3;
-                if (row > 3) years.setSelection((row - 3) * 3);
-                return;
-            }
-            controls.addView(monthArrow(false), new LinearLayout.LayoutParams(px(145), -1));
-            controls.addView(monthArrow(true), new LinearLayout.LayoutParams(px(145), -1));
-            calendar.removeAllViews();
-            pad(calendar, 36, 0, 36, 0);
-            showDays();
-            days.scrollTo(0, 0);
-        }
-
-        private void showDays() {
-            LinearLayout weekdays = row();
-            for (String name : new String[]{"一", "二", "三", "四", "五", "六", "日"}) {
-                TextView label = text(name, 47, INK, false);
-                label.setGravity(Gravity.CENTER);
-                weekdays.addView(label, new LinearLayout.LayoutParams(0, px(145), 1));
-            }
-            calendar.addView(weekdays);
-            int leading = month.atDay(1).getDayOfWeek().getValue() - 1;
-            for (int first = 1 - leading; first <= month.lengthOfMonth(); first += 7) {
-                LinearLayout week = row();
-                for (int day = first; day < first + 7; day++) {
-                    FrameLayout cell = new FrameLayout(host);
-                    if (day > 0 && day <= month.lengthOfMonth()) {
-                        LocalDate date = month.atDay(day);
-                        boolean allowed = allowedDate(date);
-                        boolean selected = date.equals(picked);
-                        int tint = selected ? WHITE : allowed ? INK : 0xffacadba;
-                        TextView number = text(Integer.toString(day), 50, tint, false);
-                        number.setGravity(Gravity.CENTER);
-                        if (selected) {
-                            GradientDrawable border = shape(accent, 53);
-                            border.setStroke(px(3), WHITE);
-                            number.setBackground(border);
-                        } else {
-                            number.setBackground(touch(background, 53));
-                        }
-                        number.setSelected(selected);
-                        number.setEnabled(allowed);
-                        number.setContentDescription(date.getMonthValue() + "月" + day + "日");
-                        if (allowed) {
-                            number.setOnClickListener(view -> {
-                                picked = date;
-                                update();
-                            });
-                        }
-                        cell.addView(number, new FrameLayout.LayoutParams(px(106), px(106), Gravity.CENTER));
-                    }
-                    week.addView(cell, new LinearLayout.LayoutParams(0, px(145), 1));
-                }
-                calendar.addView(week);
-            }
-        }
-
-        private TextView monthArrow(boolean next) {
-            YearMonth edge = YearMonth.from(next ? lastDate : firstDate);
-            boolean enabled = !month.equals(edge);
-            TextView button = text(next ? "›" : "‹", 75, enabled ? SECONDARY : 0xffacadba, false);
-            button.setGravity(Gravity.CENTER);
-            button.setTranslationX(px(24));
-            button.setContentDescription(next ? "下个月" : "上个月");
-            button.setEnabled(enabled);
-            button.setOnClickListener(view -> {
-                month = month.plusMonths(next ? 1 : -1);
-                update();
-            });
-            return button;
-        }
-
-        private void prepareYears() {
-            int leadingYear = firstYear - 5;
-            years.setNumColumns(3);
-            years.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-            years.setVerticalScrollBarEnabled(false);
-            years.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            years.setSelector(new ColorDrawable(Color.TRANSPARENT));
-            pad(years, 36, 24, 36, 0);
-            years.setAdapter(new BaseAdapter() {
-                @Override public int getCount() { return lastYear + 7 - leadingYear; }
-                @Override public Integer getItem(int index) { return leadingYear + index; }
-                @Override public long getItemId(int index) { return getItem(index); }
-                @Override public boolean areAllItemsEnabled() { return false; }
-                @Override public boolean isEnabled(int index) { return allowedYear(getItem(index)); }
-
-                @Override public View getView(int index, View recycled, ViewGroup parent) {
-                    FrameLayout item = (FrameLayout) recycled;
-                    if (item == null) {
-                        item = new FrameLayout(host);
-                        item.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, px(156)));
-                        TextView label = text("", 50, SECONDARY, false);
-                        label.setGravity(Gravity.CENTER);
-                        item.addView(label, new FrameLayout.LayoutParams(px(214), px(106), Gravity.CENTER));
-                    }
-                    int year = getItem(index);
-                    boolean enabled = allowedYear(year);
-                    boolean active = year == picked.getYear();
-                    TextView label = (TextView) item.getChildAt(0);
-                    label.setText(year + "年");
-                    label.setTextColor(active ? WHITE : enabled ? SECONDARY : 0xffacadba);
-                    label.setEnabled(enabled);
-                    label.setSelected(active);
-                    item.setContentDescription(year + "年");
-                    item.setSelected(active);
-                    GradientDrawable fill = shape(active ? accent : background, 53);
-                    if (active) fill.setStroke(px(3), WHITE);
-                    label.setBackground(fill);
-                    return item;
-                }
-            });
-            years.setOnItemClickListener((grid, view, index, itemId) -> {
-                int year = leadingYear + index;
-                if (!allowedYear(year)) return;
-                YearMonth selectedMonth = month.withYear(year);
-                LocalDate next = selectedMonth.atDay(Math.min(picked.getDayOfMonth(), selectedMonth.lengthOfMonth()));
-                picked = next.isAfter(lastDate) ? lastDate : next;
-                month = YearMonth.from(picked);
-                yearMode = false;
-                update();
-            });
-        }
-
-        private boolean allowedYear(int year) {
-            return year >= firstYear && year <= lastYear;
-        }
-
-        private boolean allowedDate(LocalDate value) {
-            return !value.isBefore(firstDate) && !value.isAfter(lastDate);
-        }
-
-        private void typeDate() {
-            LinearLayout content = column();
-            preparePanel(content);
-            content.addView(dateHeader(text(picked.format(dateLabel), 100, SECONDARY, false), true),
-                    new LinearLayout.LayoutParams(-1, px(357)));
-            content.addView(dateDivider(), new LinearLayout.LayoutParams(-1, px(3)));
-            FrameLayout inputBox = new FrameLayout(host);
-            input = new EditText(host);
-            input.setText(picked.format(DateTimeFormatter.ofPattern("uuuu/MM/dd", Locale.ROOT)));
-            input.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
-            input.setSingleLine(true);
-            input.setTextColor(INK);
-            input.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(50));
-            input.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-            input.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-            input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            input.setIncludeFontPadding(false);
-            input.setHighlightColor(0x550a63e0);
-            input.setContentDescription("输入日期");
-            input.setSelectAllOnFocus(true);
-            input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-            pad(input, 48, 0, 48, 0);
-            inputBox.addView(input, inputLocation(64, 164, 72, 72));
-            floatingLabel = text("输入日期", 36, accent, false);
-            floatingLabel.setGravity(Gravity.CENTER_VERTICAL);
-            floatingLabel.setBackgroundColor(background);
-            floatingLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            pad(floatingLabel, 13, 0, 13, 0);
-            inputBox.addView(floatingLabel, inputLocation(42, 44, 108, 0));
-            inputError = text("", 36, inputErrorColor, false);
-            inputError.setGravity(Gravity.CENTER_VERTICAL);
-            inputError.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            inputBox.addView(inputError, inputLocation(208, 54, 120, 72));
-            content.addView(inputBox, new LinearLayout.LayoutParams(-1, px(289)));
-            content.addView(dateActions(this::confirmTypedDate), new LinearLayout.LayoutParams(-1, px(161)));
-            input.addTextChangedListener(new TextWatcher() {
-                @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
-                @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                    if (inputError.length() > 0) showInputError("");
-                }
-                @Override public void afterTextChanged(Editable value) { }
-            });
-            input.setOnEditorActionListener((field, action, event) -> {
-                if (action != EditorInfo.IME_ACTION_DONE) return false;
-                confirmTypedDate();
-                return true;
-            });
-            showInputError("");
-            changeContent(content, 810);
-            input.requestFocus();
-            input.selectAll();
-        }
-
-        private FrameLayout.LayoutParams inputLocation(int top, int height, int left, int right) {
-            FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(right == 0 ? -2 : -1, px(height));
-            size.topMargin = px(top);
-            size.leftMargin = px(left);
-            size.rightMargin = px(right);
-            return size;
-        }
-
-        private void showInputError(String error) {
-            boolean invalid = !error.isEmpty();
-            int tint = invalid ? inputErrorColor : accent;
-            int top = invalid ? 34 : 64;
-            GradientDrawable outline = shape(background, 12);
-            outline.setStroke(px(6), tint);
-            input.setBackground(outline);
-            pad(input, 48, 0, 48, 0);
-            input.setLayoutParams(inputLocation(top, 164, 72, 72));
-            floatingLabel.setTextColor(tint);
-            floatingLabel.setLayoutParams(inputLocation(top - 22, 44, 108, 0));
-            inputError.setText(error);
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                GradientDrawable cursor = shape(tint, 0);
-                cursor.setSize(px(5), px(69));
-                input.setTextCursorDrawable(cursor);
-            }
-        }
-
-        private LocalDate typedDate() {
-            try {
-                return LocalDate.parse(input.getText().toString().trim(), inputFormat);
-            } catch (DateTimeParseException wrongDate) {
-                return null;
-            }
-        }
-
-        private void confirmTypedDate() {
-            LocalDate typed = typedDate();
-            if (typed == null) {
-                showInputError("格式无效。");
-            } else if (!allowedDate(typed)) {
-                showInputError("超出范围。");
-            } else {
-                picked = typed;
-                hideDateKeyboard();
-                confirmDate();
-            }
-        }
-
-        private void showCalendar() {
-            LocalDate typed = typedDate();
-            if (typed != null && allowedDate(typed)) {
-                picked = typed;
-                month = YearMonth.from(typed);
-            }
-            hideDateKeyboard();
-            yearMode = false;
-            changeContent(panel, 1704);
-            update();
-        }
-
-        private void hideDateKeyboard() {
-            InputMethodManager manager = host.getSystemService(InputMethodManager.class);
-            if (manager != null) manager.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        }
-
-        private void changeContent(LinearLayout content, int height) {
-            Window window = popup.getWindow();
-            if (window != null) window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            popup.setContentView(content);
-            if (window != null) window.setLayout(px(984),
-                    Math.min(px(height), host.getWindow().getDecorView().getHeight() - px(144)));
-        }
-    }
-
     private void hideNoteInput() {
         InputMethodManager input = host.getSystemService(InputMethodManager.class);
         if (input != null) input.hideSoftInputFromWindow(noteValue.getWindowToken(), 0);
@@ -1375,23 +970,10 @@ final class TransactionEditor {
     }
 
     private void editTransferNote() {
-        EditText input = new EditText(host);
         String note = noteValue.getText().toString();
-        input.setText(note);
-        input.setHint("写点什么");
-        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
-        input.setSelection(input.length());
-        pad(input, 50, 30, 50, 30);
-        AlertDialog prompt = new AlertDialog.Builder(host).setTitle("备注").setView(input)
-                .setNegativeButton("取消", null).setPositiveButton("完成", (popup, index) -> {
-                    String edited = input.getText().toString();
-                    if (!edited.equals(note)) noteValue.setText(edited.trim());
-                }).create();
-        input.requestFocus();
-        Window window = prompt.getWindow();
-        if (window != null) window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        prompt.show();
+        LedgerModal.edit(host, "备注", "写点什么", note, 80, "完成", edited -> {
+            if (!edited.equals(note)) noteValue.setText(edited.trim());
+        });
     }
 
     private LinearLayout keypad() {
@@ -1633,12 +1215,11 @@ final class TransactionEditor {
     }
 
     private void confirmDelete() {
-        new AlertDialog.Builder(host).setTitle("删除这笔流水？")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除", (confirm, index) -> {
+        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔流水？", "删除后账户余额会跟着变回去。",
+                "保留", "删除", () -> {
                     onDelete.run();
                     dialog.dismiss();
-                }).show();
+                });
     }
 
     private String decimal(long cents) {

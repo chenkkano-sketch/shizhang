@@ -1,7 +1,6 @@
 package io.tallygarden.ledger;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.graphics.Bitmap;
@@ -323,19 +322,7 @@ final class QuickPages {
     }
 
     private void reorderMenu(Template item, int index) {
-        List<String> items = new ArrayList<>();
-        List<Integer> positions = new ArrayList<>();
-        if (index > 0) {
-            items.add("上移一位");
-            positions.add(index - 1);
-        }
-        if (index < templates.size() - 1) {
-            items.add("下移一位");
-            positions.add(index + 1);
-        }
-        if (items.isEmpty()) return;
-        new AlertDialog.Builder(host).setTitle("排序").setItems(items.toArray(new String[0]),
-                (dialog, indexSelected) -> moveTo(item, positions.get(indexSelected))).show();
+        LedgerModal.reorder(host, item.name, index, templates.size(), destination -> moveTo(item, destination));
     }
 
     private void moveTo(Template item, int destination) {
@@ -427,6 +414,7 @@ final class QuickPages {
         private final Template existing;
         private final Dialog dialog = new Dialog(host);
         private final EditText name;
+        private FieldError nameError;
         private final EditText merchant;
         private LinearLayout preview;
         private TextView amountValue;
@@ -511,6 +499,7 @@ final class QuickPages {
             fields.addView(preview, previewSize);
 
             addField(fields, "名字", name);
+            nameError = new FieldError(fields, name);
             addLabel(fields, "每次花多少");
             LinearLayout amountButton = row();
             amountButton.setBackground(shape(PANEL, 17));
@@ -710,12 +699,8 @@ final class QuickPages {
         }
 
         private void showCustomSeller() {
-            EditText input = field(merchant.getText().toString(), "输入商户名称", InputType.TYPE_CLASS_TEXT, 80);
-            LinearLayout wrapper = column();
-            padding(wrapper, 16, 9, 16, 0);
-            add(wrapper, input, 0, 46);
-            new AlertDialog.Builder(host).setTitle("商户").setView(wrapper).setNegativeButton("取消", null)
-                    .setPositiveButton("确定", (sheet, selected) -> chooseSeller(input.getText().toString().trim())).show();
+            LedgerModal.edit(host, "商户", "输入商户名称", merchant.getText().toString(), 80, "确定",
+                    value -> chooseSeller(value.trim()));
         }
 
         private void addChip(LinearLayout row, View chip) {
@@ -773,7 +758,7 @@ final class QuickPages {
         private void save() {
             String label = displayName();
             if (label.isEmpty()) {
-                name.setError("请输入随手记名称");
+                nameError.show("请输入随手记名称");
                 return;
             }
             if (cents <= 0) {

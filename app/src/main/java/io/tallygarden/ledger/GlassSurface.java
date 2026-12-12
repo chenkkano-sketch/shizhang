@@ -33,7 +33,8 @@ class GlassSurface extends FrameLayout {
     private final RuntimeShader optics;
     private final boolean dark;
     private SceneSample sample;
-    private Bitmap sampledBitmap;
+    private final Bitmap[] sampledBitmaps = new Bitmap[2];
+    private final BitmapShader[] textures = new BitmapShader[2], detailTextures = new BitmapShader[2];
     private BitmapShader backdrop, detailBackdrop;
     private View foreground, foregroundFallback;
     private Bitmap foregroundBitmap;
@@ -64,7 +65,10 @@ class GlassSurface extends FrameLayout {
     void setBackdropSample(SceneSample sample) {
         this.sample = sample;
         if (sample == null) {
-            sampledBitmap = null;
+            for (int i = 0; i < sampledBitmaps.length; i++) {
+                sampledBitmaps[i] = null;
+                textures[i] = detailTextures[i] = null;
+            }
             backdrop = null;
             detailBackdrop = null;
         }
@@ -153,7 +157,10 @@ class GlassSurface extends FrameLayout {
 
     void refreshBackdrop() {
         if (sample != null) sample.dirty = true;
-        postInvalidateOnAnimation();
+        // Scroll and tab animations already run on the UI thread. Invalidate the
+        // entire rail now so the lenses join the same traversal as the page.
+        if (sample != null && sample.navigation) invalidate();
+        else postInvalidateOnAnimation();
     }
 
     @Override
@@ -230,7 +237,8 @@ class GlassSurface extends FrameLayout {
         boolean layeredCapture = Boolean.TRUE.equals(CAPTURING.get());
         float corner = Math.min(radius, Math.min(getWidth(), getHeight()) * .5f);
         if (!layeredCapture && sample != null) bindSample();
-        if (optics != null && backdrop != null && canvas.isHardwareAccelerated() && !layeredCapture) {
+        if (Build.VERSION.SDK_INT >= 33 && optics != null && backdrop != null
+                && canvas.isHardwareAccelerated() && !layeredCapture) {
             foregroundRendered = bindForeground();
             optics.setInputShader("content", backdrop);
             optics.setInputShader("detail", detailBackdrop == null ? backdrop : detailBackdrop);
@@ -242,7 +250,7 @@ class GlassSurface extends FrameLayout {
             optics.setFloatUniform("blur", blur * sample.horizontalFrost, blur);
             // The shared bottom sample includes padding below the scene. Keep rays inside its real rows.
             float backdropBottom = sample.preserveDetail
-                    ? (sample.sourceBottom - position[1] - .5f - sample.blurY / SAMPLE_SCALE)
+                    ? (sample.sourceBottom - position[1] - .5f - sample.blurY / sample.scale)
                             / Math.max(.001f, getScaleY())
                     : 0f;
             optics.setFloatUniform("backdropBottom", backdropBottom);
@@ -273,7 +281,8 @@ class GlassSurface extends FrameLayout {
     }
 
     private boolean bindForeground() {
-        if (foreground == null || foreground.getWidth() == 0 || foreground.getHeight() == 0) return false;
+        if (Build.VERSION.SDK_INT < 33 || foreground == null
+                || foreground.getWidth() == 0 || foreground.getHeight() == 0) return false;
         float scaleX = getScaleX(), scaleY = getScaleY();
         if (scaleX <= 0f || scaleY <= 0f) return false;
         int width = foreground.getWidth(), height = foreground.getHeight();
@@ -299,16 +308,20 @@ class GlassSurface extends FrameLayout {
 
     private void bindSample() {
         Bitmap buffer = sample.capture();
-        if (sampledBitmap != buffer) {
-            sampledBitmap = buffer;
-            backdrop = sampleTexture(buffer);
-            detailBackdrop = buffer == null ? null : sampleTexture(sample.detailBuffer);
+        if (sample.navigation && sample.dirty) postInvalidateOnAnimation();
+        int slot = sample.published;
+        if (sampledBitmaps[slot] != buffer) {
+            sampledBitmaps[slot] = buffer;
+            textures[slot] = sampleTexture(buffer);
+            detailTextures[slot] = buffer == null ? null : sampleTexture(sample.details[slot]);
         }
+        backdrop = textures[slot];
+        detailBackdrop = detailTextures[slot];
         if (backdrop == null) return;
         getLocationInWindow(position);
         float scaleX = getScaleX(), scaleY = getScaleY();
         if (scaleX <= 0f || scaleY <= 0f) return;
-        matrix.setScale(1f / (SAMPLE_SCALE * scaleX), 1f / (SAMPLE_SCALE * scaleY));
+        matrix.setScale(1f / (sample.scale * scaleX), 1f / (sample.scale * scaleY));
         matrix.postTranslate((sample.anchorPosition[0] - position[0] - sample.margin) / scaleX,
                 (sample.anchorPosition[1] - position[1] - sample.margin) / scaleY);
         backdrop.setLocalMatrix(matrix);
@@ -327,12 +340,15 @@ class GlassSurface extends FrameLayout {
         private final View anchor;
         private final int[] anchorPosition = new int[2], sourcePosition = new int[2], dirtyPosition = new int[2];
         private final int margin, base;
-        private final float horizontalFrost;
-        private final boolean preserveDetail;
+        private final float horizontalFrost, scale;
+        private final boolean navigation, preserveDetail;
         private int blurX, blurY, sourceBottom;
         private View source, outgoing;
         private boolean dirty = true;
-        private Bitmap buffer, detailBuffer;
+        private final Bitmap[] buffers = new Bitmap[2], details = new Bitmap[2];
+        private Bitmap staging;
+        private int published;
+        private long capturedAt = -1;
         private Canvas canvas;
         private int[] pixels, pass;
 
@@ -340,19 +356,22 @@ class GlassSurface extends FrameLayout {
             this(anchor, source, frost, 1f, false);
         }
 
-        SceneSample(View anchor, View source, float frost, float horizontalFrost, boolean preserveDetail) {
+        SceneSample(View anchor, View source, float frost, float horizontalFrost, boolean navigation) {
             this.anchor = anchor;
             this.source = source;
             this.horizontalFrost = horizontalFrost;
-            this.preserveDetail = preserveDetail && Build.VERSION.SDK_INT >= 33;
+            this.navigation = navigation;
+            this.preserveDetail = navigation && Build.VERSION.SDK_INT >= 33;
             float dp = anchor.getResources().getDisplayMetrics().density;
+            // Keep the CPU blur and texture uploads proportional to the rail's size in dp.
+            scale = navigation ? Math.min(SAMPLE_SCALE, 1.1f / dp) : SAMPLE_SCALE;
             margin = (int) Math.ceil(dp * 34f);
             setFrost(frost);
             base = ThemeColors.dark(anchor.getContext()) ? PageBackdrop.DARK_NEUTRAL[0] : 0xfff1f1f3;
         }
 
         private void setFrost(float frost) {
-            float radius = anchor.getResources().getDisplayMetrics().density * frost * SAMPLE_SCALE * .72f;
+            float radius = anchor.getResources().getDisplayMetrics().density * frost * scale * .72f;
             blurX = Math.round(radius * horizontalFrost);
             blurY = Math.round(radius);
         }
@@ -374,22 +393,35 @@ class GlassSurface extends FrameLayout {
         }
 
         private Bitmap capture() {
-            if (source == null || !source.isLaidOut() || anchor.getWidth() == 0 || anchor.getHeight() == 0) return null;
-            if (!dirty && buffer != null) return buffer;
-            int width = (int) Math.ceil((anchor.getWidth() + margin * 2) * SAMPLE_SCALE);
-            int height = (int) Math.ceil((anchor.getHeight() + margin * 2) * SAMPLE_SCALE);
-            if (buffer == null || buffer.getWidth() != width || buffer.getHeight() != height) {
-                buffer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                detailBuffer = preserveDetail ? Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) : null;
-                canvas = new Canvas(buffer);
+            Bitmap current = buffers[published];
+            if (source == null || !source.isLaidOut() || anchor.getWidth() == 0 || anchor.getHeight() == 0) {
+                return navigation ? current : null;
+            }
+            long frame = anchor.getDrawingTime();
+            if (current != null && (!dirty || (navigation && frame == capturedAt))) return current;
+            int width = (int) Math.ceil((anchor.getWidth() + margin * 2) * scale);
+            int height = (int) Math.ceil((anchor.getHeight() + margin * 2) * scale);
+            if (staging == null || staging.getWidth() != width || staging.getHeight() != height) {
+                staging = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                canvas = new Canvas(staging);
+                if (navigation) {
+                    for (int i = 0; i < buffers.length; i++) {
+                        buffers[i] = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        if (preserveDetail) details[i] = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    }
+                } else {
+                    buffers[0] = staging;
+                }
                 pixels = new int[width * height];
                 pass = new int[width * height];
             }
             dirty = false;
-            buffer.eraseColor(base);
+            // The render thread may still be sampling the previous frame. Never
+            // erase or draw page layers directly into a published rail texture.
+            staging.eraseColor(base);
             anchor.getLocationInWindow(anchorPosition);
             int restore = canvas.save();
-            canvas.scale(SAMPLE_SCALE, SAMPLE_SCALE);
+            canvas.scale(scale, scale);
             CAPTURING.set(true);
             try {
                 drawScene(source, 255);
@@ -398,19 +430,22 @@ class GlassSurface extends FrameLayout {
                 CAPTURING.remove();
                 canvas.restoreToCount(restore);
             }
+            int next = navigation ? 1 - published : 0;
             boolean blur = Math.max(blurX, blurY) >= 2;
-            if (blur || detailBuffer != null) {
-                buffer.getPixels(pixels, 0, width, 0, 0, width, height);
-                if (detailBuffer != null) detailBuffer.setPixels(pixels, 0, width, 0, 0, width, height);
+            if (blur || navigation) {
+                staging.getPixels(pixels, 0, width, 0, 0, width, height);
+                if (details[next] != null) details[next].setPixels(pixels, 0, width, 0, 0, width, height);
             }
             if (blur) {
                 blurLines(pixels, pass, width, height, 1, width, blurX);
                 blurLines(pass, pixels, height, width, width, 1, blurY);
                 blurLines(pixels, pass, width, height, 1, width, blurX);
                 blurLines(pass, pixels, height, width, width, 1, blurY);
-                buffer.setPixels(pixels, 0, width, 0, 0, width, height);
             }
-            return buffer;
+            if (blur || navigation) buffers[next].setPixels(pixels, 0, width, 0, 0, width, height);
+            published = next;
+            capturedAt = frame;
+            return buffers[published];
         }
 
         private void drawScene(View view, int alpha) {

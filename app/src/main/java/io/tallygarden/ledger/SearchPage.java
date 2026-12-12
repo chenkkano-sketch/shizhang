@@ -47,7 +47,7 @@ import java.util.regex.Pattern;
 final class SearchPage {
     enum Action {
         EXPENSE, INCOME, TRANSFER, BILLS, ADD_BILL, CALENDAR, REPORTS, WALLET, DEBTS,
-        BUDGET, CATEGORIES, SETTINGS, AI_SETTINGS, ASSISTANT, RATES, NETWORK, REMINDERS, DATA, APPEARANCE
+        BUDGET, CATEGORIES, SETTINGS, AUTO_BOOKING, AI_SETTINGS, ASSISTANT, RATES, NETWORK, REMINDERS, DATA, APPEARANCE
     }
 
     interface Actions {
@@ -60,7 +60,7 @@ final class SearchPage {
 
     static final class State {
         String query = "";
-        int selected, first, offset;
+        int selected, first, offset, originScroll;
         boolean focus = true;
     }
 
@@ -89,7 +89,10 @@ final class SearchPage {
             new Shortcut(Action.RATES, "汇率设置", "设置 › 汇率", "currency", GREEN, 0xffe0eee4, false, "币种 外币 本位币"),
             new Shortcut(Action.NETWORK, "联网设置", "设置 › 联网", "world", BLUE, 0xffe5edf9, false, "网络 更新"),
             new Shortcut(Action.REMINDERS, "账单提醒", "设置 › 账单提醒", "bell", ORANGE, 0xfff4e9e3, false, "通知"),
-            new Shortcut(Action.DATA, "导入和导出数据", "设置 › 数据", "export", 0xff525861, 0xffe8e9e9, false, "备份 恢复"),
+            new Shortcut(Action.AUTO_BOOKING, "自动记账", "设置 › 自动记账", "receipt", BLUE, 0xffdfeaf8, false,
+                    "截图 截屏 识别 全部应用 OCR 无障碍"),
+            new Shortcut(Action.DATA, "导入和导出数据", "设置 › 数据 · 微信和支付宝账单", "export", 0xff525861, 0xffe8e9e9, false,
+                    "备份 恢复 微信账单导入 支付宝账单导入 导入微信账单 导入支付宝账单 CSV XLSX"),
             new Shortcut(Action.APPEARANCE, "外观设置", "设置 › 外观", "moon", INDIGO, 0xffebebfa, false, "深色 主题 天气 保护膜")
     };
 
@@ -175,10 +178,7 @@ final class SearchPage {
         TextView cancel = text("取消", 17, BLUE, 500);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(dp(8), 0, 0, 0);
-        cancel.setOnClickListener(view -> {
-            hideKeyboard();
-            actions.close();
-        });
+        cancel.setOnClickListener(view -> actions.close());
         header.addView(cancel, new LinearLayout.LayoutParams(dp(62), dp(59)));
         parent.addView(header, new LinearLayout.LayoutParams(-1, -2));
 

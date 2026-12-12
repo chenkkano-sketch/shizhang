@@ -25,6 +25,7 @@ import android.widget.TextView;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import java.util.function.LongConsumer;
 
 final class WalletInputSheet extends Dialog {
@@ -34,12 +35,10 @@ final class WalletInputSheet extends Dialog {
     private static final int TILE = 0xffefeff2;
     private final Activity host;
     private final float scale;
-    private final FrameLayout stage;
     private final ScrollView container;
     private final LinearLayout panel;
-    private final boolean inset;
     private String amount;
-    private boolean negative;
+    private boolean negative, replaceBalance;
 
     static void amount(Activity host, String heading, String currency, long cents, LongConsumer done) {
         currencyAmount(host, heading, currency, Math.max(0, cents), false, done);
@@ -51,7 +50,7 @@ final class WalletInputSheet extends Dialog {
 
     private static void currencyAmount(Activity host, String heading, String currency, long cents, boolean signed,
                                        LongConsumer done) {
-        WalletInputSheet sheet = new WalletInputSheet(host, false);
+        WalletInputSheet sheet = new WalletInputSheet(host);
         sheet.negative = cents < 0;
         sheet.amount = BigDecimal.valueOf(cents, 2).abs().stripTrailingZeros().toPlainString();
         sheet.amountControls(heading, currency, 2, sheet.amount, signed, value -> {
@@ -62,7 +61,7 @@ final class WalletInputSheet extends Dialog {
     }
 
     static void rate(Activity host, String heading, String currency, BigDecimal current, Consumer<String> done) {
-        WalletInputSheet sheet = new WalletInputSheet(host, false);
+        WalletInputSheet sheet = new WalletInputSheet(host);
         sheet.amount = current == null ? "" : current.stripTrailingZeros().toPlainString();
         String display = sheet.amount;
         if (current != null && current.compareTo(BigDecimal.ONE) >= 0) {
@@ -73,50 +72,103 @@ final class WalletInputSheet extends Dialog {
     }
 
     static void dueDay(Activity host, Integer currentDay, Consumer<Integer> done) {
-        WalletInputSheet sheet = new WalletInputSheet(host, true);
-        sheet.dueDayControls(currentDay, done);
-        sheet.show();
+        monthlyDay(host, currentDay == null ? 0 : currentDay, done::accept, () -> done.accept(null));
     }
 
-    private WalletInputSheet(Activity host, boolean inset) {
+    static void repaymentDay(Activity host, int currentDay, IntConsumer done) {
+        monthlyDay(host, currentDay, done, null);
+    }
+
+    private static void monthlyDay(Activity host, int currentDay, IntConsumer done, Runnable clear) {
+        LedgerModal modal = new LedgerModal(host, "每月还款日");
+        TextView note = modal.text("小月没有 29–31 号时按月底算", 13, modal.muted, false);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(0, 0, 0, modal.dp(12));
+        modal.body.addView(note);
+        for (int first = 1; first <= 31; first += 7) {
+            LinearLayout row = new LinearLayout(host);
+            row.setWeightSum(7);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            modal.body.addView(row, new LinearLayout.LayoutParams(-1, modal.dp(46)));
+            for (int column = 0; column < 7 && first + column <= 31; column++) {
+                int day = first + column;
+                boolean selected = day == currentDay;
+                FrameLayout cell = new FrameLayout(host);
+                cell.setContentDescription(day + " 日");
+                cell.setSelected(selected);
+                cell.setBackground(modal.press(Color.TRANSPARENT, 23));
+                cell.setOnClickListener(view -> {
+                    modal.dismiss();
+                    done.accept(day);
+                });
+                TextView number = modal.text(String.valueOf(day), 16, selected ? Color.WHITE : modal.ink, false);
+                number.setTypeface(ReferenceAssets.numbers(host, selected ? 900 : 700));
+                number.setGravity(Gravity.CENTER);
+                number.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                number.setMaxLines(1);
+                number.setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1, TypedValue.COMPLEX_UNIT_SP);
+                if (selected) number.setBackground(modal.round(modal.primary, 18));
+                cell.addView(number, new FrameLayout.LayoutParams(modal.dp(36), modal.dp(36), Gravity.CENTER));
+                row.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));
+            }
+            if (first == 29 && clear != null) {
+                boolean selected = currentDay == 0;
+                TextView unset = modal.text("不设", 15, selected ? Color.WHITE : modal.ink, true);
+                unset.setSelected(selected);
+                unset.setGravity(Gravity.CENTER);
+                unset.setBackground(modal.press(selected ? modal.primary : modal.tile, 20));
+                unset.setOnClickListener(view -> {
+                    modal.dismiss();
+                    clear.run();
+                });
+                FrameLayout slot = new FrameLayout(host);
+                FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(-1, modal.dp(40), Gravity.CENTER);
+                size.setMargins(modal.dp(6), 0, modal.dp(4), 0);
+                slot.addView(unset, size);
+                row.addView(slot, new LinearLayout.LayoutParams(0, -1, 4));
+            }
+        }
+        modal.cancelAction("取消");
+        modal.show();
+    }
+
+    private WalletInputSheet(Activity host) {
         super(host, android.R.style.Theme_Material_Light_NoActionBar);
         this.host = host;
-        this.inset = inset;
         int w = host.getWindow().getDecorView().getWidth();
         if (w <= 0) w = host.getResources().getDisplayMetrics().widthPixels;
         scale = w / 1080f;
-        stage = new FrameLayout(host);
+        FrameLayout stage = new FrameLayout(host);
         stage.setOnClickListener(view -> dismiss());
         container = new ScrollView(host);
         container.setVerticalScrollBarEnabled(false);
         container.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        container.setBackground(shape(surface(PAPER), 90, !inset));
+        container.setBackground(shape(surface(PAPER), 90, true));
         container.setClipToOutline(true);
         container.setFillViewport(false);
         container.setClickable(true);
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        if (inset) position.setMargins(px(30), px(38), px(30), px(30));
-        else position.topMargin = px(46);
+        position.topMargin = px(46);
         stage.addView(container, position);
         panel = new LinearLayout(host);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setPadding(px(48), 0, px(48), px(inset ? 42 : 48));
+        panel.setPadding(px(48), 0, px(48), px(48));
         container.addView(panel, new ScrollView.LayoutParams(-1, -2));
         container.setOnApplyWindowInsetsListener((view, insets) -> {
             int navigation = Build.VERSION.SDK_INT >= 30
                     ? insets.getInsets(WindowInsets.Type.navigationBars()).bottom : insets.getSystemWindowInsetBottom();
-            panel.setPadding(px(48), 0, px(48), px(inset ? 42 : 48) + navigation);
+            panel.setPadding(px(48), 0, px(48), px(48) + navigation);
             return insets;
         });
         setContentView(stage);
 
         View grip = new View(host);
-        grip.setBackground(shape(inset ? surface(0xffdedee2) : textColor(MUTED), 8, false));
+        grip.setBackground(shape(textColor(MUTED), 8, false));
         grip.setContentDescription("关闭");
         grip.setOnClickListener(view -> dismiss());
-        LinearLayout.LayoutParams handle = new LinearLayout.LayoutParams(px(inset ? 108 : 96), px(12));
-        handle.topMargin = px(inset ? 30 : 66);
+        LinearLayout.LayoutParams handle = new LinearLayout.LayoutParams(px(96), px(12));
+        handle.topMargin = px(66);
         panel.addView(grip, handle);
     }
 
@@ -132,8 +184,18 @@ final class WalletInputSheet extends Dialog {
         add(number, money ? 29 : 48, money ? 208 : 170);
         String symbol = ExchangeRates.symbol(currency);
         displayAmount(number, symbol, initial);
+        TextView error = label("", 38, ThemeColors.dark(host) ? 0xffff827a : 0xffc3312b, false);
+        error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(error, 0, 56);
+        // The balance editor used to select its initial value on focus.
+        replaceBalance = signed;
+        if (replaceBalance && !amount.equals("0")) {
+            error.setTextColor(textColor(MUTED));
+            error.setText("输入数字替换当前余额");
+        }
         Runnable changeSign = () -> {
             negative = !negative;
+            error.setText("");
             displayAmount(number, symbol, amount);
         };
         if (signed) setOnKeyListener((dialog, key, event) -> {
@@ -148,7 +210,17 @@ final class WalletInputSheet extends Dialog {
                 TextView tile = label(key, key.equals("⌫") ? 62 : 78, INK, true);
                 tile.setTypeface(ReferenceAssets.numbers(host, 800));
                 tile.setBackground(shape(surface(TILE), 54, false));
-                if (key.equals("⌫")) tile.setContentDescription("退格");
+                if (key.equals("⌫")) {
+                    tile.setContentDescription("退格，长按清空");
+                    tile.setOnLongClickListener(view -> {
+                        replaceBalance = false;
+                        negative = false;
+                        amount = "";
+                        error.setText("");
+                        displayAmount(number, symbol, amount);
+                        return true;
+                    });
+                }
                 if (signed && key.equals(".")) {
                     tile.setContentDescription("小数点，长按切换正负");
                     tile.setOnLongClickListener(view -> {
@@ -157,6 +229,11 @@ final class WalletInputSheet extends Dialog {
                     });
                 }
                 tile.setOnClickListener(view -> {
+                    error.setText("");
+                    if (replaceBalance) {
+                        amount = "";
+                        replaceBalance = false;
+                    }
                     if (key.equals("⌫")) {
                         if (!amount.isEmpty()) amount = amount.substring(0, amount.length() - 1);
                     } else if (key.equals(".")) {
@@ -170,7 +247,16 @@ final class WalletInputSheet extends Dialog {
                 if (row.getChildCount() > 0) tileSize.leftMargin = px(30);
                 row.addView(tile, tileSize);
             }
-            add(row, r == 0 ? (money ? 63 : 82) : 30, 174);
+            add(row, r == 0 ? (money ? 12 : 26) : 30, 174);
+        }
+        LinearLayout actions = new LinearLayout(host);
+        if (signed) {
+            TextView sign = label("切换正负", 42, INK, true);
+            sign.setBackground(shape(surface(TILE), 90, false));
+            sign.setOnClickListener(view -> changeSign.run());
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(px(308), -1);
+            size.rightMargin = px(30);
+            actions.addView(sign, size);
         }
         TextView finish = label("完成", 50, PAPER, true);
         finish.setTextColor(ThemeColors.dark(host) ? INK : Color.WHITE);
@@ -180,10 +266,12 @@ final class WalletInputSheet extends Dialog {
                 done.accept(amount);
                 dismiss();
             } catch (IllegalArgumentException | ArithmeticException invalid) {
-                number.setError(precision == 2 ? "请检查金额" : "请输入有效汇率");
+                error.setTextColor(ThemeColors.dark(host) ? 0xffff827a : 0xffc3312b);
+                error.setText(money ? "请检查金额，整数最多 9 位" : "请输入有效汇率");
             }
         });
-        add(finish, 42, 168);
+        actions.addView(finish, new LinearLayout.LayoutParams(0, -1, 1));
+        add(actions, 42, 168);
     }
 
     private void displayAmount(TextView number, String symbol, String value) {
@@ -191,42 +279,6 @@ final class WalletInputSheet extends Dialog {
         SpannableString formatted = new SpannableString(prefix + (value.isEmpty() ? "0" : value));
         formatted.setSpan(new RelativeSizeSpan(.55f), 0, prefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         number.setText(formatted);
-    }
-
-    private void dueDayControls(Integer currentDay, Consumer<Integer> done) {
-        add(label("每月几号还款", 49, INK, true), 38, 68);
-        add(label("小月没有 29–31 号时按月底算", 38, MUTED, false), 12, 56);
-        for (int week = 0; week < 5; week++) {
-            LinearLayout row = new LinearLayout(host);
-            for (int weekday = 1; weekday <= 7; weekday++) {
-                int day = week * 7 + weekday;
-                FrameLayout place = new FrameLayout(host);
-                row.addView(place, new LinearLayout.LayoutParams(0, -1, 1));
-                if (day > 31) continue;
-                boolean selected = currentDay != null && day == currentDay;
-                TextView label = label(Integer.toString(day), 53, INK, true);
-                label.setTypeface(ReferenceAssets.numbers(host, 800));
-                if (selected) {
-                    label.setBackground(shape(textColor(INK), 66, false));
-                    label.setTextColor(ThemeColors.dark(host) ? INK : Color.WHITE);
-                }
-                label.setSelected(selected);
-                label.setContentDescription(day + " 日");
-                label.setOnClickListener(view -> {
-                    done.accept(day);
-                    dismiss();
-                });
-                place.addView(label, new FrameLayout.LayoutParams(px(120), px(120), Gravity.CENTER));
-            }
-            add(row, week == 0 ? 48 : 24, 120);
-        }
-        TextView clear = label("不设", 43, MUTED, true);
-        clear.setBackground(shape(surface(TILE), 75, false));
-        clear.setOnClickListener(view -> {
-            done.accept(null);
-            dismiss();
-        });
-        add(clear, 38, 144);
     }
 
     private TextView label(String value, float size, int tint, boolean bold) {
@@ -279,7 +331,7 @@ final class WalletInputSheet extends Dialog {
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
-        container.setTranslationY(px(inset ? 1182 : 1542));
+        container.setTranslationY(px(1542));
         container.animate().translationY(0).setDuration(345)
                 .setInterpolator(new PathInterpolator(.16f, .83f, .25f, 1f)).start();
     }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="auto_booking_service">拾账自动记账</string>
+    <string name="auto_booking_description">手机解锁时，在任意应用截屏并保存到系统相册后，拾账会从右侧询问是否记账。选择“是”后才在本机识别这张截图的金额和备注。不判断当前应用，不读取窗口内容，不主动截屏。</string>
+</resources>

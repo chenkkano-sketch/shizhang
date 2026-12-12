@@ -416,10 +416,10 @@ final class OverviewPanel extends LinearLayout {
         pad(banner, 13, 0, 12, 0);
         TextView spark = text("✧", 19, BLUE, true);
         banner.addView(spark, new LayoutParams(dp(20), -2));
-        TextView title = text("当前是示例账本（虚构数据）", 12, MUTED, true);
+        TextView title = text("当前账本含有示例数据", 12, MUTED, true);
         title.setSingleLine(true);
         banner.addView(title, new LayoutParams(0, -2, 1));
-        TextView action = text("清空并开始记账 ›", 12, BLUE, true);
+        TextView action = text("清空整个账本 ›", 12, BLUE, true);
         action.setSingleLine(true);
         banner.addView(action);
         banner.setOnClickListener(v -> actions.clearDemo());
@@ -510,7 +510,7 @@ final class OverviewPanel extends LinearLayout {
         WalletArtwork.Card artwork = new WalletArtwork.Card(context, palette, radius, 0);
         highlight.addView(artwork, new FrameLayout.LayoutParams(-1, -1));
 
-        boolean filmEnabled = WalletArtwork.Film.enabled(context);
+        boolean filmEnabled = WalletArtwork.Film.enabled(context) && !ThemeColors.hidden(context);
         int gripSpace = dp(8);
         WalletArtwork.Film film = new WalletArtwork.Film(context, radius, gripSpace, palette.surface[1]);
         film.useMiniGrip();
@@ -577,8 +577,7 @@ final class OverviewPanel extends LinearLayout {
         String hiddenDetail = shortage == null ? "" : status;
         Runnable update = () -> {
             boolean sealed = filmEnabled && !display.getBoolean("wallet-peeled-" + account.id, false);
-            boolean hidden = ThemeColors.hidden(context) || display.getBoolean("wallet-hidden", false)
-                    || display.getBoolean("wallet-balance-hidden-" + account.id, false);
+            boolean hidden = ThemeColors.hidden(context) || display.getBoolean("wallet-balance-hidden-" + account.id, false);
             film.setVisibility(sealed ? VISIBLE : GONE);
             hint.setVisibility(sealed ? VISIBLE : GONE);
             figures.setVisibility(sealed ? GONE : VISIBLE);
