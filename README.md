@@ -44,6 +44,8 @@
 
 确认后使用随 APK 打包的 [ML Kit 中文识别模型](https://developers.google.com/ml-kit/vision/text-recognition/v2/android)在本机处理这张截图，无需联网。盔盔记账不会另存或上传截图和 OCR 原文。根据 [ML Kit 隐私说明](https://developers.google.com/ml-kit/terms)，SDK 会向 Google 发送性能和使用统计。金额按人民币识别，优先提取实付金额，备注缺失时尝试提取商家或商品名。无法确定金额时请手动填写。
 
+在淘宝闪购订单页截屏时，尽量把店名和「价格明细」一起截入。识别到店名时，记账窗口会将店名和分店名填入可编辑的备注。若商品和配送费也标有「实付」，会优先采用订单汇总中的实付金额。
+
 ## 构建与验证
 
 准备 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 36.0.0。设置 `JAVA_HOME` 和 `ANDROID_HOME`。首次构建需要联网下载 Gradle、Android 插件及 OCR 依赖。

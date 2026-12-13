@@ -46,6 +46,14 @@ final class AutoBillParser {
             + "商户名称|商户全称|商家名称|商家全称|收款方全称|[收付]款方(?!式)|[收付]款人|付款给|转账给|转账-转给|"
             + "交易对方|店铺名称|商品说明|商品描述|商品名称|(?:商家|商户|店铺|商品)(?=[:\\s]|$))[:\\s]*(.*)");
     private static final Pattern SHOP = Pattern.compile("(?:店|餐厅|超市|商城|便利蜂|公司|咖啡|食堂|药房)$");
+    private static final Pattern CJK_SPACE = Pattern.compile("(?<=[一-龥]) (?=[一-龥])");
+    private static final String FLASH_DELIVERY = "闪购专送";
+    private static final Pattern FLASH_ORDER = Pattern.compile("(?m)^(?:淘宝)?闪购|" + FLASH_DELIVERY + "$");
+    private static final Pattern FLASH_SUMMARY = Pattern.compile("价格明细|总优惠");
+    private static final Pattern FLASH_PREFIX = Pattern.compile("^(?:淘宝)?闪购 *");
+    private static final Pattern FLASH_ARROW = Pattern.compile("[>›»〉| ]+$");
+    private static final Pattern FLASH_SKIP = Pattern.compile(
+            "^(?:送至|配送至|配送地址|收货地址|收货人|商家正在|改订单信息|取消订单|【)");
     private static final Pattern NOISE = Pattern.compile(
             "^(?:无|暂无|完成|返回|支付宝|淘宝|微信|零钱|花呗|转账|详情|更多|交易关闭|收付款)$|"
             + "详情|订单号|单号|编号|流水|方式|状态|时间|日期|银行卡|余额|支付成功|交易成功|付款成功|"
@@ -56,19 +64,29 @@ final class AutoBillParser {
         String normalized = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC)
                 .replace('−', '-').replace('—', '-').replaceAll("[ \\t]+", " ")
                 .replaceAll("(?m)^[ ]+|[ ]+$", "").replaceAll("¥[\\r\\n]+(?=[0-9])", "¥").trim();
+        boolean flashOrder = FLASH_ORDER.matcher(normalized.replace(" ", "")).find();
+        if (flashOrder) {
+            // A discount amount can precede the label, with the actual payment on the next line.
+            normalized = normalized.replaceAll("(实 ?付:?)[\\r\\n]+(?=[¥0-9])", "$1");
+        }
         String[] lines = normalized.split("[\\r\\n]+");
         int best = 0, row = -1;
         long cents = 0;
         boolean income = false;
         String previous = "";
+        boolean previousSummary = false;
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].replace(" ", "").replace('。', '.');
+            // Flash orders label each item and the delivery fee as 实付 too.
+            boolean summaryLine = flashOrder && FLASH_SUMMARY.matcher(line).find();
+            boolean summary = summaryLine || (previousSummary && line.startsWith("实付"));
+            previousSummary = summaryLine;
             Matcher money = MONEY.matcher(line);
             int start = 0;
             while (money.find()) {
                 String label = money.start() == 0 ? previous : line.substring(start, money.start());
                 start = money.end();
-                int rank = rank(label, money, line);
+                int rank = rank(label, money, line, summary);
                 if (rank == 0 || rank < best) continue;
                 long value = new BigDecimal(money.group(2).replace(",", "")).movePointRight(2).longValueExact();
                 if (rank == best) {
@@ -90,11 +108,11 @@ final class AutoBillParser {
             income = false;
             row = -1;
         }
-        return new Result(cents, remark(lines, row, BILL.matcher(normalized).find()), income);
+        return new Result(cents, remark(lines, row, BILL.matcher(normalized).find(), flashOrder), income);
     }
 
-    private static int rank(String label, Matcher money, String line) {
-        if (PAID.matcher(label).find()) return 8;
+    private static int rank(String label, Matcher money, String line, boolean summary) {
+        if (PAID.matcher(label).find()) return summary && label.contains("实付") ? 9 : 8;
         if (OTHER.matcher(label).find()) return 0;
         if (PAYMENT.matcher(label).find()) return 7;
         if (DUE.matcher(label).find()) return 6;
@@ -106,29 +124,54 @@ final class AutoBillParser {
         return 0;
     }
 
-    private static String remark(String[] lines, int row, boolean bill) {
+    // The logo and delivery badge may share the shop row or appear on adjacent OCR lines.
+    private static String flashShop(String[] lines, int i) {
+        String value = CJK_SPACE.matcher(lines[i]).replaceAll("");
+        boolean delivery = value.endsWith(FLASH_DELIVERY);
+        if (delivery) value = value.substring(0, value.length() - FLASH_DELIVERY.length()).trim();
+        String title = FLASH_PREFIX.matcher(value).replaceFirst("");
+        boolean logo = !title.equals(value) || (i > 0 && FLASH_PREFIX.matcher(lines[i - 1].replace(" ", "")).matches());
+        boolean badgeBelow = i + 1 < lines.length && FLASH_DELIVERY.equals(lines[i + 1].replace(" ", ""));
+        if (!logo && !delivery && !badgeBelow) return "";
+        String name = FLASH_ARROW.matcher(title).replaceFirst("").replaceAll(" *\\( *", "(").replace(" )", ")");
+        if (delivery || (logo && badgeBelow) || FLASH_ARROW.matcher(title).find()
+                || name.endsWith("店)") || SHOP.matcher(name).find()) return name;
+        return "";
+    }
+
+    private static boolean usableRemark(String value) {
+        return !value.isEmpty() && value.length() <= 64 && !NOISE.matcher(value).find() && !FIELD.matcher(value).matches();
+    }
+
+    private static String remark(String[] lines, int row, boolean bill, boolean flashOrder) {
         String result = "";
         int best = 0;
         for (int i = 0; i < lines.length; i++) {
+            if (flashOrder) {
+                if (FLASH_SKIP.matcher(lines[i].replace(" ", "")).find()) continue;
+                String shop = flashShop(lines, i);
+                if (usableRemark(shop)) return shop;
+            }
             String value = lines[i].replaceFirst("[>›» ]+$", "");
             if (i == row && value.contains("¥")) value = value.substring(0, value.indexOf('¥')).trim();
             Matcher field = FIELD.matcher(value);
             if (!field.matches() && value.contains(" ")) {
-                value = value.replaceAll("(?<=[一-龥]) (?=[一-龥])", "");
+                value = CJK_SPACE.matcher(value).replaceAll("");
                 field = FIELD.matcher(value);
             }
             int priority;
             if (field.matches()) {
                 value = field.group(2);
                 if (value.isEmpty() && i + 1 < lines.length) value = lines[i + 1];
+                if (flashOrder && ("备注".equals(field.group(1)) || "订单备注".equals(field.group(1)))
+                        && (value.contains("餐具") || value.endsWith("修改"))) continue;
                 priority = field.group(1) == null ? 3 : 4;
-            } else if (row >= 0 && SHOP.matcher(value).find()) {
+            } else if (row >= 0 && (SHOP.matcher(value).find() || (flashOrder && value.endsWith("店)")))) {
                 priority = 2;
             } else if (row >= 0 && bill && Math.abs(row - i) == 1) {
                 priority = 1;
             } else continue;
-            if (priority <= best || value.isEmpty() || value.length() > 64 || NOISE.matcher(value).find()
-                    || FIELD.matcher(value).matches()) continue;
+            if (priority <= best || !usableRemark(value)) continue;
             result = value;
             best = priority;
         }

@@ -37,6 +37,42 @@ public final class AutoBillParserTest {
         expect("￥29.90\n¥29.90", 2990, "", false);
     }
 
+    @Test public void taobaoFlashOrderUsesShopAndOrderTotal() {
+        // ML Kit joins the shop badges with the title and can misread the price-details label.
+        expect("商家正在备餐\n改订单信息 联系商家 催一下 取消订单 开发票\n"
+                + "闪购南城烧鹅(春风路店)> |闪购专送\n"
+                + "【收藏领券0元购】肉卷 实付¥0.55\n【大师研发】卤肉饭 实付¥16.23\n"
+                + "打包费 ¥2\n配送费 实付¥0\n价格榕明细へ 总优惠¥16.12 实付¥18.78\n"
+                + "总价 ¥34.9\n商品优惠 -¥2.12\n配送费优惠 -¥4.0\n红包/抵用券 -¥10.0\n"
+                + "备注 依据餐量提供餐具修改\n订单信息", 1878, "南城烧鹅(春风路店)", false);
+        expect("淘宝闪购 青禾小馆 › 闪购专送\n套餐 实付 ¥29\n配送费 实付 ¥2\n"
+                + "价格明细\n总优惠 ¥5\n实付 ¥31\n备注 少放辣 | 修改", 3100, "青禾小馆", false);
+        expect("闪购 青禾小馆 >\n套餐 实付 ¥13\n价格明细 总优惠 ¥5 实付\n¥25", 2500, "青禾小馆", false);
+    }
+
+    @Test public void taobaoFlashShopBadgesCanBeSplitOrMissing() {
+        expect("闪 购 茶 饮 （ 东 门 店 ） 〉 闪 购 专 送\n实付 8.9", 890, "茶饮(东门店)", false);
+        expect("闪购\n小面馆（北街店） >\n闪购专送\n实付 ¥15\n备注\n无需餐具 修改", 1500, "小面馆(北街店)", false);
+        expect("M Stand > 闪购专送\n实付 ¥20", 2000, "M Stand", false);
+        expect("闪购\nM Stand >\n闪购专送\n实付 ¥20", 2000, "M Stand", false);
+        expect("闪购\n鲜果屋\n闪购专送\n实付 ¥20", 2000, "鲜果屋", false);
+        expect("淘宝闪购订单详情\n联系商家\n小面馆(北街店) >\n实付 ¥15\n备注 无需餐具", 1500, "小面馆(北街店)", false);
+        expect("闪购小满茶饮(西湖店) >\n实付 ¥12\n备注 依据餐量提供餐具", 1200, "小满茶饮(西湖店)", false);
+        expect("闪购 鲜果屋 闪购专送\n鲜果 实付 ¥10\n鲜奶 实付 ¥5", 0, "鲜果屋", false);
+    }
+
+    @Test public void taobaoFlashIgnoresControlsAndPreservesOtherPaymentRemarks() {
+        expect("淘宝闪购\n商家正在备餐\n送至 春风路\n联系商家 取消订单\n闪购专送\n"
+                + "【套餐】午饭\n实付 ¥22\n备注 依据餐量提供餐具 | 修改", 2200, "", false);
+        expect("闪购\n【新品】鸡腿饭\n实付 18\n订单信息", 1800, "", false);
+        expect("淘宝闪购\n商家正在备餐 >\n闪购专送\n实付 18", 1800, "", false);
+        expect("淘宝闪购\n送至 春风路便利店\n闪购专送\n实付 ¥20", 2000, "", false);
+        expect("淘宝闪购\n送至 春风路(便利店)\n闪购 青禾小馆 > 闪购专送\n实付 ¥20", 2000, "青禾小馆", false);
+        expect("支付成功\n交易对方：淘宝闪购\n实付 ¥21\n备注：团队午餐", 2100, "团队午餐", false);
+        expect("账单详情\n淘宝闪购\n-21.00\n交易备注：食堂 购买餐具", 2100, "食堂 购买餐具", false);
+        expect("实付 ¥13\n总优惠 ¥5 实付 ¥25", 0, "", false);
+    }
+
     @Test public void ignoresUnrelatedNumbersAndAmbiguousPrices() {
         expect(null, 0, "", false);
         expect("  \n\r ", 0, "", false);
