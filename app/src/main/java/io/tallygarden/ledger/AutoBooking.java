@@ -20,6 +20,7 @@ import android.widget.Toast;
 final class AutoBooking {
     static final int IMAGES_REQUEST = 415;
     static final String ENABLED = "enabled";
+    static final String ACTIVE = "recognize_payment_pages";
     // Main-thread only. An overlay can save while the ledger activity remains resumed.
     static int revision;
 
@@ -29,6 +30,14 @@ final class AutoBooking {
 
     static boolean enabled(Context context) {
         return preferences(context).getBoolean(ENABLED, false);
+    }
+
+    static boolean active(Context context) {
+        return preferences(context).getBoolean(ACTIVE, false);
+    }
+
+    static boolean anyEnabled(Context context) {
+        return enabled(context) || active(context);
     }
 
     static boolean serviceEnabled(Context context) {
@@ -44,9 +53,14 @@ final class AutoBooking {
     }
 
     static String status(Context context) {
-        if (!enabled(context)) return "已关闭";
-        if (!hasImages(context) || !serviceEnabled(context)) return "待授权";
-        return AutoBookingService.isWatching() ? "监听中" : "未连接";
+        if (!anyEnabled(context)) return "已关闭";
+        if (!serviceEnabled(context)) return "待授权";
+        boolean watching = AutoBookingService.isWatching();
+        if (enabled(context) && !hasImages(context)) return watching ? "部分开启" : "待授权";
+        if (!watching) return "未连接";
+        if ((enabled(context) && !AutoBookingService.isWatchingScreenshots())
+                || (active(context) && !AutoBookingService.isWatchingPages())) return "部分开启";
+        return "监听中";
     }
 
     static void openAccessibility(Activity host) {

@@ -72,7 +72,7 @@ final class ReceiptRow extends FrameLayout {
         this(context, presentation.title, entry.transfer != 0 ? "转账" : entry.displayCategory(),
                 entryMetadata(entry, showDate, presentation), category, account, accountIcon, signed(entry.nativeCents, entry.currency),
                 entry.transfer != 0 ? "转账" : entry.displayCategory(), entry.nativeCents > 0 && entry.transfer == 0,
-                open, presentation.merchant, false, false, false);
+                open, presentation.merchant, false, false, false, false, entry);
     }
 
     private static String entryMetadata(Ledger.Entry entry, boolean showDate, ReceiptPresentation presentation) {
@@ -102,7 +102,7 @@ final class ReceiptRow extends FrameLayout {
                                        boolean showAccountName, Runnable open) {
         Ledger.Rule rule = occurrence.rule;
         return new ReceiptRow(context, rule.name, rule.category, date, category, account, accountIcon,
-                amount, nativeAmount, false, open, rule.service, showAccountName, false, false, true);
+                amount, nativeAmount, false, open, rule.service, showAccountName, false, false, true, null);
     }
 
     static ReceiptRow debtRepayment(Context context, DebtPages.Debt debt, BookExtras.DebtPayment payment,
@@ -142,7 +142,7 @@ final class ReceiptRow extends FrameLayout {
         boolean transfer = entry.transfer != 0;
         ReceiptRow row = new ReceiptRow(context, title, transfer ? detail : entry.displayCategory(), metadata,
                 category, account, accountIcon, amount, detail, !transfer && entry.nativeCents > 0, open,
-                merchant, showAccountName, transfer, transfer && "还款".equals(detail), overview);
+                merchant, showAccountName, transfer, transfer && "还款".equals(detail), overview, entry);
         if (!transfer && entry.rule != 0) {
             row.postedStamp = new PostedStamp(context, entry.date, entry.nativeCents > 0, row.unit, false);
             row.addView(row.postedStamp);
@@ -158,12 +158,12 @@ final class ReceiptRow extends FrameLayout {
                        String account, Bitmap accountIcon, String value, String detail, boolean income, Runnable open, String service,
                        boolean showAccountName, boolean neutralAmount, boolean debtStyle) {
         this(context, title, categoryName, metadataText, category, account, accountIcon, value, detail, income, open,
-                service, showAccountName, neutralAmount, debtStyle, false);
+                service, showAccountName, neutralAmount, debtStyle, false, null);
     }
 
     private ReceiptRow(Context context, String title, String categoryName, String metadataText, CategoryCatalog.Item category,
                        String account, Bitmap accountIcon, String value, String detail, boolean income, Runnable open, String service,
-                       boolean showAccountName, boolean neutralAmount, boolean debtStyle, boolean overview) {
+                       boolean showAccountName, boolean neutralAmount, boolean debtStyle, boolean overview, Ledger.Entry entry) {
         super(context);
         this.context = context;
         dark = ThemeColors.dark(context);
@@ -177,12 +177,13 @@ final class ReceiptRow extends FrameLayout {
         final String nameForAccessibility = title;
         String glyph = "转账".equals(categoryName) ? "return" : category == null ? "other" : category.icon;
         int color = debtStyle ? REPAYMENT_PURPLE : category == null ? 0xff75839b : category.color;
-        int[] overviewTint = overview && !dark ? overviewTint(category, service) : null;
+        String tintKey = entry != null && !entry.appIcon.isEmpty() ? entry.appIcon : service;
+        int[] overviewTint = overview && !dark ? overviewTint(category, tintKey) : null;
         if (overviewTint != null) {
             colorFrom = overviewTint[0];
             colorTo = overviewTint[1];
         } else {
-            colorFrom = debtStyle && !dark ? 0xfff5f4fb : tint(categoryName, color, service);
+            colorFrom = debtStyle && !dark ? 0xfff5f4fb : tint(categoryName, color, tintKey);
             colorTo = debtStyle && !dark ? 0xffebe9f7 : blend(colorFrom, dark ? 0xff242435 : 0xffded8e8, dark ? .26f : .34f);
         }
 
@@ -191,7 +192,7 @@ final class ReceiptRow extends FrameLayout {
         left.setPadding(px(14), 0, px(overview ? 19 : 11), 0);
         left.setClipChildren(false);
         left.setClipToPadding(false);
-        View badge = debtStyle ? repaymentBadge(context, unit) : new ReceiptBadge(context, title, glyph, color, unit, service);
+        View badge = debtStyle ? repaymentBadge(context, unit) : new ReceiptBadge(context, title, glyph, color, unit, service, entry);
         left.addView(badge, new LinearLayout.LayoutParams(px(48), px(48)));
         LinearLayout caption = new LinearLayout(context);
         caption.setOrientation(LinearLayout.VERTICAL);

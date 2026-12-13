@@ -152,25 +152,32 @@ final class WalletArtwork {
 
     static Bitmap accountPhoto(Context context, String icon, int target) {
         Uri source = Uri.parse(icon);
-        try {
-            if (Build.VERSION.SDK_INT >= 28) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
                 return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(), source),
                         (decoder, info, ignored) -> {
                             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                             int width = info.getSize().getWidth(), height = info.getSize().getHeight();
                             int largest = Math.max(width, height);
                             if (largest > target) {
-                                decoder.setTargetSize(Math.max(1, width * target / largest),
-                                        Math.max(1, height * target / largest));
+                                decoder.setTargetSize(Math.max(1, (int) ((long) width * target / largest)),
+                                        Math.max(1, (int) ((long) height * target / largest)));
                             }
                         });
+            } catch (IOException unavailable) {
+                // Some document providers can stream a photo but cannot supply a seekable file.
+            } catch (SecurityException | IllegalArgumentException denied) {
+                return null;
             }
+        }
+        try {
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inJustDecodeBounds = true;
             try (InputStream data = context.getContentResolver().openInputStream(source)) {
                 BitmapFactory.decodeStream(data, null, options);
             }
             options.inJustDecodeBounds = false;
+            if (options.outWidth <= 0 || options.outHeight <= 0) return null;
             options.inSampleSize = 1;
             int largest = Math.max(options.outWidth, options.outHeight);
             while (largest / options.inSampleSize > target * 2) options.inSampleSize *= 2;

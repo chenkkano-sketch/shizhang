@@ -90,7 +90,8 @@ final class SearchPage {
             new Shortcut(Action.NETWORK, "联网设置", "设置 › 联网", "world", BLUE, 0xffe5edf9, false, "网络 更新"),
             new Shortcut(Action.REMINDERS, "账单提醒", "设置 › 账单提醒", "bell", ORANGE, 0xfff4e9e3, false, "通知"),
             new Shortcut(Action.AUTO_BOOKING, "自动记账", "设置 › 自动记账", "receipt", BLUE, 0xffdfeaf8, false,
-                    "截图 截屏 识别 全部应用 OCR 无障碍 记账后自动删除截图 稳定运行设置 允许后台运行 允许自启动 应用后台锁定 关闭省电模式 无限制"),
+                    "主动识别 自动识别 支付成功 微信支付 支付宝支付 美团外卖 淘宝闪购 饿了么 淘宝购物 订单详情 弹窗 "
+                    + "截图 截屏 识别 全部应用 OCR 自动修正 管理商家记忆 商户 分类 资产账户 无障碍 记账后自动删除截图 稳定运行设置 允许后台运行 允许自启动 应用后台锁定 关闭省电模式 无限制"),
             new Shortcut(Action.DATA, "导入和导出数据", "设置 › 数据 · 微信和支付宝账单", "export", 0xff525861, 0xffe8e9e9, false,
                     "备份 恢复 微信账单导入 支付宝账单导入 导入微信账单 导入支付宝账单 CSV XLSX"),
             new Shortcut(Action.APPEARANCE, "外观设置", "设置 › 外观", "moon", INDIGO, 0xffebebfa, false, "深色 主题 天气 保护膜")
@@ -163,8 +164,8 @@ final class SearchPage {
         input.setTypeface(ReferenceAssets.text(host, 400));
         input.setTextColor(ThemeColors.text(host, INK));
         input.setHintTextColor(0xff92939a);
-        input.setHint("搜流水、商户或金额");
-        input.setContentDescription("搜流水、商户或金额");
+        input.setHint("搜流水、平台、商家或金额");
+        input.setContentDescription("搜流水、平台、商家或金额");
         input.setText(state.query);
         input.setSelection(input.length());
         LinearLayout.LayoutParams editable = new LinearLayout.LayoutParams(0, -1, 1);
@@ -299,7 +300,7 @@ final class SearchPage {
         for (Ledger.Entry entry : entries) {
             ReceiptPresentation identity = presentation(entry);
             String account = accountNames.getOrDefault(entry.account, Ledger.UNASSIGNED_ACCOUNT_NAME);
-            String haystack = identity.title + " " + identity.merchant + " " + identity.remark + " "
+            String haystack = identity.title + " " + identity.merchant + " " + entry.appName + " " + identity.remark + " "
                     + entry.displayCategory() + " " + account + " " + entry.date + " "
                     + entry.date.format(SHORT_DAY) + " " + entry.time.format(TIME) + " " + entry.currency + " "
                     + ExchangeRates.format(entry.nativeCents, entry.currency) + " " + entry.note;
@@ -318,14 +319,15 @@ final class SearchPage {
                     : recent && item.date.equals(today.minusDays(1)) ? "昨天"
                     : recent && item.date.equals(today.minusDays(2)) ? "前天" : item.date.format(SHORT_DAY);
             String subtitle = day + " " + item.time.format(TIME) + " · " + category;
-            if (!identity.remark.isEmpty()) subtitle += " · " + identity.remark;
+            if (!item.appName.isEmpty() && !item.appName.equals(identity.title)) subtitle += " · " + item.appName;
+            if (!identity.remark.isEmpty() && !identity.remark.equals(identity.title)) subtitle += " · " + identity.remark;
             BigDecimal exact = rates.exactCny(item.nativeCents, item.currency, item.cents);
             String value = baseMoney(exact.abs());
             if (!transfer) value = (income ? "+" : "-") + value;
             value = ThemeColors.mask(host, value);
             String brand = identity.merchant.isEmpty() ? identity.title : identity.merchant;
             result.add(new ResultRow(identity.title, subtitle, value, brand, glyph, Color.WHITE, fill,
-                    () -> actions.entry(item), income ? GREEN : INK));
+                    () -> actions.entry(item), income ? GREEN : INK, item));
             if (recent && result.size() == 8) break;
         }
         String heading = "流水 · " + result.size() + " 笔";
@@ -465,7 +467,7 @@ final class SearchPage {
             if (selected) item.setBackground(round(ThemeColors.dark(host) ? 0xff253047 : 0xffeff5fc, 24));
             group.addView(item, new FrameLayout.LayoutParams(-1, -1));
 
-            Bitmap logo = ReferenceAssets.brand(host, row.brand);
+            Bitmap logo = ReferenceAssets.receiptIcon(host, row.entry, row.brand);
             FrameLayout iconFrame = new FrameLayout(host);
             item.addView(iconFrame, new LinearLayout.LayoutParams(dp(44), dp(44)));
             FrameLayout.LayoutParams iconSize = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER);
@@ -695,6 +697,7 @@ final class SearchPage {
 
     private static final class ResultRow {
         final String title, detail, amount, brand, glyph;
+        final Ledger.Entry entry;
         final int color, fill, amountColor;
         final Runnable click;
         boolean first, last;
@@ -704,10 +707,12 @@ final class SearchPage {
         }
 
         ResultRow(String title, String detail, String amount, String brand, String glyph, int color, int fill, Runnable click) {
-            this(title, detail, amount, brand, glyph, color, fill, click, INK);
+            this(title, detail, amount, brand, glyph, color, fill, click, INK, null);
         }
 
-        ResultRow(String title, String detail, String amount, String brand, String glyph, int color, int fill, Runnable click, int amountColor) {
+        ResultRow(String title, String detail, String amount, String brand, String glyph, int color, int fill,
+                  Runnable click, int amountColor, Ledger.Entry entry) {
+            this.entry = entry;
             this.title = title;
             this.detail = detail;
             this.amount = amount;

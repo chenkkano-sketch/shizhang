@@ -25,7 +25,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-/** One accepted screenshot. Keep progress, review and pickers on the service's window token. */
+/** One accepted draft. Keep progress, review and pickers on the service's window token. */
 final class AutoBookingOverlay extends ContextThemeWrapper {
     private static final ExecutorService OCR = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -47,13 +47,16 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         this.service = service;
         this.onClosed = onClosed;
         dialog = new ScreenshotReviewDialog(this);
+        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
         dialog.setOnDismissListener(ignored -> close());
+    }
+
+    void showPage(PaymentPage page) {
+        if (showDialog(page.source)) showEditor(page.bill, page);
     }
 
     void show(Uri screenshot) {
         Window window = dialog.getWindow();
-        window.setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
-        dialog.setTitle(getString(R.string.app_name) + " · 截屏记账");
         if (screenshot == null) {
             // Keep the system preview interactive while HyperOS finishes saving.
             window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -61,13 +64,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             window.setLayout(-2, -2);
         }
         dialog.setContentView(progressView(screenshot == null));
-        try {
-            dialog.show();
-        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
-            Toast.makeText(this, "无法显示记账窗口，请重新开启「" + getString(R.string.auto_booking_service) + "」", Toast.LENGTH_LONG).show();
-            close();
-            return;
-        }
+        if (!showDialog("截屏记账")) return;
         if (screenshot == null) {
             progressLabel.setText("正在等待系统保存截屏…");
             main.postDelayed(waitTimeout, 12_000);
@@ -76,14 +73,31 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         }
     }
 
+    private boolean showDialog(String source) {
+        dialog.setTitle(getString(R.string.app_name) + " · " + source);
+        try {
+            dialog.show();
+            return true;
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
+            Toast.makeText(this, "无法显示记账窗口，请重新开启「" + getString(R.string.auto_booking_service) + "」", Toast.LENGTH_LONG).show();
+            close();
+            return false;
+        }
+    }
+
+    // Only the screenshot path creates a progress view and can accept a late image.
+    private boolean awaitingScreenshot() {
+        return !closed && progressLabel != null && work == null && ledger == null && dialog.isShowing();
+    }
+
     void stopWaiting() {
-        if (closed || work != null || ledger != null || !dialog.isShowing()) return;
+        if (!awaitingScreenshot()) return;
         main.removeCallbacks(waitTimeout);
-        showEditor(new AutoBillParser.Result(0, "", false));
+        showEditor(new AutoBillParser.Result(0, "", false), null);
     }
 
     void recognize(Uri screenshot) {
-        if (closed || work != null || ledger != null || !dialog.isShowing()) return;
+        if (!awaitingScreenshot()) return;
         main.removeCallbacks(waitTimeout);
         if (manual != null) manual.setVisibility(View.GONE);
         progressLabel.setText("正在本机识别截屏…");
@@ -101,7 +115,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 // Cancellation and a completed recognition can already be queued together.
                 if (closed || !dialog.isShowing()) return;
                 if (draft.cents > 0) cleanup = source;
-                showEditor(draft);
+                showEditor(draft, null);
             });
         });
     }
@@ -156,8 +170,9 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         return shade;
     }
 
-    private void showEditor(AutoBillParser.Result draft) {
-        if (!service.ready()) {
+    private void showEditor(AutoBillParser.Result draft, PaymentPage page) {
+        boolean ready = page == null ? service.ready() : service.pagesReady();
+        if (!ready) {
             close();
             return;
         }
@@ -175,9 +190,9 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 break;
             }
         }
-        TransactionEditor.showRecognized(this, dialog, accounts, () -> entries, draft, accountId,
+        TransactionEditor.showRecognized(this, dialog, accounts, () -> entries, draft, page, accountId,
                 (entry, merchant, remark) -> {
-                    ledger.saveTransaction(entry, merchant, remark);
+                    ledger.saveRecognizedTransaction(entry, merchant, remark);
                     saved();
                 }, transfer -> {
                     ledger.saveTransfer(0, transfer.cents, transfer.sourceAccount, transfer.destinationAccount,
@@ -190,7 +205,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                     return 0;
                 });
         if (draft.cents == 0) {
-            Toast.makeText(this, "未能确定金额，请手动填写并核对备注", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "未能确定金额，请手动填写并核对商家和备注", Toast.LENGTH_LONG).show();
         }
     }
 

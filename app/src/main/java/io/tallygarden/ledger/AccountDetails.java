@@ -49,8 +49,8 @@ final class AccountDetails {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA);
 
     interface Actions {
-        void addEntry(Ledger.Account account);
-        void transfer(Ledger.Account account);
+        void recurring(Ledger.Account account);
+        void sortAccounts();
         void repay(Ledger.Account account);
         void adjustBalance(Ledger.Account account);
         void editAccount(Ledger.Account account);
@@ -129,9 +129,9 @@ final class AccountDetails {
         LinearLayout shortcuts = row();
         shortcuts.setClipChildren(false);
         shortcuts.setClipToPadding(false);
-        addShortcut(shortcuts, "plus", "记一笔", () -> actions.addEntry(account));
+        addShortcut(shortcuts, "recurring", "周期记账", () -> actions.recurring(account));
+        addShortcut(shortcuts, "sort", "排序", actions::sortAccounts);
         if (account.isCredit()) addShortcut(shortcuts, "repay", "还款", () -> actions.repay(account));
-        else addShortcut(shortcuts, "transfer", "转账", () -> actions.transfer(account));
         if (account.trackBalance) addShortcut(shortcuts, "cash", account.isCredit() ? "调欠款" : "调余额",
                 () -> actions.adjustBalance(account));
         addShortcut(shortcuts, "edit", "编辑", () -> actions.editAccount(account));
@@ -151,6 +151,7 @@ final class AccountDetails {
                 new LinearLayout.LayoutParams(dp(23), dp(23)));
         TextView label = text(name, 14, INK, false);
         label.setTypeface(ReferenceAssets.text(context, 500));
+        fit(label, 10, 14);
         label.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams textLayout = new LinearLayout.LayoutParams(-1, -2);
         textLayout.topMargin = dp(5);
@@ -393,8 +394,9 @@ final class AccountDetails {
         View categoryIcon;
         if (repayment) categoryIcon = ReceiptRow.repaymentBadge(context, context.getResources().getDisplayMetrics().density);
         else if (transfer) categoryIcon = new ReceiptMark("transfer", flavor);
-        else if (ReferenceAssets.brand(context, brand, name) == null) categoryIcon = new ReceiptMark(symbol, flavor);
-        else categoryIcon = new ReceiptBadge(context, name, symbol, flavor, ReceiptRow.unit(context), brand);
+        else if (entry.appIcon.isEmpty() && ReferenceAssets.merchantIconKey(context, brand, name) == null) {
+            categoryIcon = new ReceiptMark(symbol, flavor);
+        } else categoryIcon = new ReceiptBadge(context, name, symbol, flavor, ReceiptRow.unit(context), brand, entry);
         caption.addView(categoryIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView label = text(name, 18, INK, false);
         label.setTypeface(ReferenceAssets.text(context, transfer ? 700 : 600));
@@ -844,10 +846,18 @@ final class AccountDetails {
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             switch (symbol) {
-                case "plus": lines(canvas, 8, 16, 24, 16); lines(canvas, 16, 8, 16, 24); break;
-                case "transfer":
-                    lines(canvas, 10, 12.5f, 26, 12.5f, 22, 8.5f);
-                    lines(canvas, 22, 19.5f, 6, 19.5f, 10, 23.5f); break;
+                case "recurring":
+                    canvas.drawArc(6, 6, 26, 26, 188, 140, false, paint);
+                    lines(canvas, 24.5f, 5, 24.5f, 11, 18.5f, 11);
+                    canvas.drawArc(6, 6, 26, 26, 8, 140, false, paint);
+                    lines(canvas, 7.5f, 27, 7.5f, 21, 13.5f, 21);
+                    break;
+                case "sort":
+                    lines(canvas, 5, 11, 9, 7, 13, 11);
+                    lines(canvas, 9, 7, 9, 25);
+                    lines(canvas, 19, 21, 23, 25, 27, 21);
+                    lines(canvas, 23, 7, 23, 25);
+                    break;
                 case "repay":
                     canvas.drawRoundRect(5, 7, 26, 24, 3.5f, 3.5f, paint);
                     lines(canvas, 5, 13, 26, 13);

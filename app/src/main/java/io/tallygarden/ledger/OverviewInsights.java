@@ -164,26 +164,33 @@ final class OverviewInsights extends LinearLayout {
         TextView amount = label("", 26, ink, true);
         amount.setGravity(Gravity.CENTER_VERTICAL);
         fit(amount, 15, 26);
-        card.addView(amount, new LayoutParams(-1, dp(30)));
+        TextView prompt = label("←  撕膜查看", 12, muted, false);
+        prompt.setGravity(Gravity.CENTER_VERTICAL);
+        String formatted = ExchangeRates.format(balance, currency);
+        LedgerPages.WalletTotalFilm total = new LedgerPages.WalletTotalFilm(
+                amount, styledAmount(formatted, currency), prompt, true);
+        card.addView(total, new LayoutParams(-1, dp(30)));
         TextView status = label("账单都够扣", 12, green, false);
         status.setGravity(Gravity.CENTER_VERTICAL);
         card.addView(status, new LayoutParams(-1, dp(17)));
         SharedPreferences display = context.getSharedPreferences("ledger-display", Context.MODE_PRIVATE);
-        Runnable displayAmount = () -> {
-            boolean hidden = ThemeColors.hidden(context) || display.getBoolean("wallet-hidden", false);
-            String value = hidden ? ExchangeRates.symbol(currency) + "••••" : ExchangeRates.format(balance, currency);
-            amount.setText(styledAmount(value, currency));
+        total.onChange = () -> {
+            boolean global = ThemeColors.hidden(context);
+            boolean hidden = global || display.getBoolean("wallet-hidden", false) && !total.peeled;
+            boolean cover = hidden && !global && WalletArtwork.Film.enabled(context);
+            String value = hidden ? ExchangeRates.symbol(currency) + "••••" : formatted;
+            total.display(cover, styledAmount(value, currency));
             eye.setAlternate(hidden);
-            visibility.setContentDescription(hidden ? "显示净资产" : "隐藏净资产");
+            visibility.setContentDescription(global ? "已藏起全部金额" : hidden ? "显示净资产" : "隐藏净资产");
             card.setContentDescription(count.getText() + "，净资产 " + value + "，账单都够扣");
         };
         visibility.setOnClickListener(view -> {
             if (ThemeColors.hidden(context)) return;
-            boolean hidden = display.getBoolean("wallet-hidden", false);
-            display.edit().putBoolean("wallet-hidden", !hidden).apply();
-            displayAmount.run();
+            boolean hide = total.peeled || !display.getBoolean("wallet-hidden", false);
+            display.edit().putBoolean("wallet-hidden", hide).apply();
+            total.reset();
         });
-        displayAmount.run();
+        total.reset();
         return card;
     }
 

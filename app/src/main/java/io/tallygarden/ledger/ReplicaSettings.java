@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -44,6 +45,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
@@ -54,9 +59,10 @@ import java.util.function.Function;
 /** Settings views delegate operations that act on the ledger or platform to the host. */
 final class ReplicaSettings {
     enum Page {
-        ROOT("设置"), LEDGER("记账"), AUTO_BOOKING("自动记账"), STABILITY("稳定运行设置"),
+        ROOT("设置"), LEDGER("记账"), AUTO_BOOKING("自动记账"), MERCHANT_MEMORY("管理商家记忆"), STABILITY("稳定运行设置"),
         NETWORK("联网"), ASSISTANT("AI 助手"), EXCHANGE("汇率"),
-        DATA("数据"), APPEARANCE("外观"), EXPERIENCE("体验"), REMINDERS("账单提醒"), ABOUT("关于");
+        DATA("数据"), APPEARANCE("外观"), EXPERIENCE("体验"), REMINDERS("账单提醒"), ABOUT("关于"),
+        CHANGELOG("更新记录"), LICENSES("第三方许可");
 
         final String title;
         Page(String title) { this.title = title; }
@@ -168,6 +174,7 @@ final class ReplicaSettings {
             case ROOT: showRoot(); break;
             case LEDGER: showLedger(); break;
             case AUTO_BOOKING: showAutoBooking(); break;
+            case MERCHANT_MEMORY: new MerchantCorrectionSettings(host).show(parent); break;
             case STABILITY: showStability(); break;
             case NETWORK: showNetwork(); break;
             case ASSISTANT: showAssistant(); break;
@@ -177,6 +184,8 @@ final class ReplicaSettings {
             case EXPERIENCE: showExperience(); break;
             case REMINDERS: showReminders(); break;
             case ABOUT: showAbout(); break;
+            case CHANGELOG: showChangelog(); break;
+            case LICENSES: showLicenses(); break;
             default: throw new IllegalStateException("Unknown settings page: " + current);
         }
     }
@@ -213,8 +222,8 @@ final class ReplicaSettings {
 
     private void showRoot() {
         LinearLayout ledger = card(20);
-        link(ledger, "book", "记账", "每月预算、分类、周期账单", "", () -> open.accept(Page.LEDGER));
-        link(ledger, "scan", "自动记账", "在任意应用截屏后记账", AutoBooking.status(host),
+        link(ledger, "book", "记账", "每月预算、分类、常用平台、周期账单", "", () -> open.accept(Page.LEDGER));
+        link(ledger, "scan", "自动记账", "主动识别支付和订单、截屏记账", AutoBooking.status(host),
                 () -> open.accept(Page.AUTO_BOOKING));
         boolean reminderAllowed = reminderAllowed();
         link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
@@ -235,34 +244,71 @@ final class ReplicaSettings {
         link(app, "theme", "外观", "深色模式、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
         link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
                 () -> open.accept(Page.EXPERIENCE));
-        link(app, "info", "关于" + host.getString(R.string.app_name), "版本、更新与许可", "", () -> open.accept(Page.ABOUT));
+        link(app, "info", "关于" + host.getString(R.string.app_name), "版本、更新记录与许可", "", () -> open.accept(Page.ABOUT));
     }
 
     private void showLedger() {
         LinearLayout group = card(20);
-        link(group, "target", "每月预算", "概览的票条和报告会显示还剩多少、每天能花多少",
-                value("budget", "未设置"), action(Action.EDIT_BUDGET));
-        link(group, "categories", "分类", "记一笔时选的分类：改名字、图标、颜色和顺序，加自己的分类",
-                value("category_count", ""), action(Action.OPEN_CATEGORIES));
-        toggle(group, "repeat", "周期账单到期自动记一笔", "订阅、房租、工资这类固定收支，到了日期自动记成一笔支出或收入",
-                prefs.getBoolean(AUTO_POST, true), true, enabled -> setBoolean(AUTO_POST, enabled, false));
-        link(group, "overview", "周期账单", value("rules_count", "0 个在扣"), "", action(Action.OPEN_BILLS));
-        String date = value("bill_start", "");
-        if (date.isEmpty()) {
-            link(group, "calendar", "开始记账", "周期账单从这天起自动记账", "", action(Action.EDIT_START_DATE));
-        } else {
-            line(group, "calendar", "开始记账", "周期账单从这天起自动记账：" + date,
-                    "", null, action(Action.EDIT_START_DATE), false, ink, false);
+        link(group, "target", "每月预算", "", value("budget", "未设置"), action(Action.EDIT_BUDGET));
+        link(group, "categories", "收支分类", "", value("category_count", "0") + " 个", action(Action.OPEN_CATEGORIES));
+
+        LinearLayout apps = card(18);
+        String mode = FrequentApps.mode(host);
+        link(apps, "app-strip", "常用平台栏", "",
+                FrequentApps.AFTER_CATEGORIES.equals(mode) ? "分类下方" : frequentAppModeName(mode),
+                () -> chooseFrequentAppMode(mode));
+        link(apps, "app-order", "管理常用平台", "", new FrequentApps(host).items().size() + " 个",
+                () -> new FrequentAppSettings(host).show(this::build));
+
+        LinearLayout bills = card(18);
+        link(bills, "overview", "周期账单", "", "已启用 " + value("rules_count", "0") + " 项", action(Action.OPEN_BILLS));
+        toggle(bills, "repeat", "到期自动记账", "", prefs.getBoolean(AUTO_POST, true), true,
+                enabled -> setBoolean(AUTO_POST, enabled, false));
+        link(bills, "calendar", "记账起始日", "", value("bill_start", "未设置"), action(Action.EDIT_START_DATE));
+    }
+
+    private String frequentAppModeName(String mode) {
+        if (FrequentApps.OFF.equals(mode)) return "关闭";
+        if (FrequentApps.FIXED.equals(mode)) return "固定显示";
+        return "显示在所有分类下方";
+    }
+
+    private void chooseFrequentAppMode(String currentMode) {
+        LinearLayout choices = vertical();
+        padding(choices, 12, 2, 12, 20);
+        Dialog sheet = settingsSheet("常用平台栏", choices, true);
+        String[] modes = {FrequentApps.AFTER_CATEGORIES, FrequentApps.FIXED, FrequentApps.OFF};
+        for (String mode : modes) {
+            boolean selected = mode.equals(currentMode);
+            addSheetChoice(choices, frequentAppModeName(mode), "", selected, () -> {
+                sheet.dismiss();
+                if (!selected) setString(FrequentApps.MODE, mode);
+            });
         }
+        sheet.show();
     }
 
     private void showAutoBooking() {
         AutoBookingService.onStatusChanged(refreshAutoBooking);
+        boolean active = AutoBooking.active(host);
         boolean enabled = AutoBooking.enabled(host);
         boolean images = AutoBooking.hasImages(host);
         boolean service = AutoBooking.serviceEnabled(host);
         LinearLayout group = card(20);
-        toggle(group, "scan", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
+        // Keep the switch off until the disclosure is accepted, including on back or outside taps.
+        LedgerSwitch pages = new LedgerSwitch(host, active, true);
+        pages.setContentDescription("主动识别");
+        pages.setOnClickListener(view -> {
+            if (active) setActiveRecognition(false);
+            else LedgerModal.confirm(host, LedgerModal.Mark.POST, "开启主动识别？",
+                    "手机解锁后，盔盔记账会通过无障碍服务读取微信、支付宝、美团、美团外卖、淘宝（含闪购）和饿了么的可见文字。"
+                            + "判断是否为账单时，也可能读到聊天等其他页面的内容。\n\n"
+                            + "仅在本机分析，不保存或上传页面原文，不主动截屏，也不操作这些应用。识别到支出后会先询问，等你核对并保存才记账。",
+                    "取消", "同意并开启", () -> setActiveRecognition(true));
+        });
+        line(group, "scan", "主动识别", "在微信支付、支付宝、美团外卖、淘宝闪购（饿了么）和淘宝购物中识别实付金额，询问是否记账。无需截屏或照片权限。",
+                "", pages, pages::performClick, false, ink, false);
+        toggle(group, "film", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
             AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
             build();
             if (checked && !images) AutoBooking.requestImages(host);
@@ -270,47 +316,70 @@ final class ReplicaSettings {
         });
 
         boolean cleanup = ScreenshotFolder.selected(host) != null;
-        toggle(group, "trash", "记账后自动删除截图", cleanup
-                        ? "保存成功后永久删除本次识别的截图，不再询问。关闭开关可取消文件夹授权。"
-                        : "开启时请选择 Screenshots 文件夹。保存成功后永久删除本次识别的截图，不再询问。",
-                cleanup, true, checked -> {
-                    if (checked) ScreenshotFolder.choose(host);
-                    else ScreenshotFolder.disable(host);
-                    build();
-                });
-
-        LinearLayout permissions = card(18);
-        link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏"
-                        : "请选择「允许所有照片」，仅选部分照片无法检测新截屏。",
-                images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
-                () -> AutoBooking.requestImages(host), enabled && !images ? ORANGE : ink);
-        link(permissions, "device", "无障碍服务", service ? "监听截屏并直接显示记账弹窗"
-                        : "在系统无障碍设置中开启「" + host.getString(R.string.auto_booking_service) + "」。",
-                service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
-                enabled && !service ? ORANGE : ink);
-
-        if (enabled && images && service) {
-            boolean watching = AutoBookingService.isWatching();
-            String time = AutoBookingService.lastCaptureTime();
-            String help = time.isEmpty() ? "可以直接在本页截屏，检查是否弹出询问。"
-                    : "最近检测到截屏的时间为 " + time;
-            link(permissions, "send", watching ? "测试右侧提示" : "重新连接服务",
-                    watching ? help : "服务未连接，请在系统无障碍设置中关闭后再开启。",
-                    watching ? "监听中" : "未连接", () -> {
-                        if (watching) AutoBookingService.testPrompt(host);
-                        else AutoBooking.openAccessibility(host);
-                    }, watching ? ink : ORANGE);
+        if (enabled || cleanup) {
+            toggle(group, "trash", "记账后自动删除截图", cleanup
+                            ? "截屏记账保存成功后永久删除本次截图，不再询问。关闭开关可取消文件夹授权。"
+                            : "请选择 Screenshots 文件夹。截屏记账保存成功后永久删除本次截图，不再询问。",
+                    cleanup, true, checked -> {
+                        if (checked) ScreenshotFolder.choose(host);
+                        else ScreenshotFolder.disable(host);
+                        build();
+                    });
         }
 
-        link(card(18), "shield", "稳定运行设置", "在其他应用截屏后没有提示时，检查后台运行和省电设置。", "",
+        LinearLayout corrections = card(18);
+        toggle(corrections, "spark", "自动修正", "主动识别或截屏记支出时，沿用同一商家上次的分类和账户。关闭后保留记忆。",
+                MerchantCorrections.enabled(host), true, checked -> MerchantCorrections.setEnabled(host, checked));
+        link(corrections, "app-order", "管理商家记忆", "查看、修改或删除，不影响已有流水。", "",
+                () -> open.accept(Page.MERCHANT_MEMORY));
+
+        LinearLayout permissions = card(18);
+        link(permissions, "device", "无障碍服务", service ? "按上方开启的方式识别，在当前应用上方显示记账提示。"
+                        : "在系统无障碍设置中开启「" + host.getString(R.string.auto_booking_service) + "」。",
+                service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
+                (active || enabled) && !service ? ORANGE : ink);
+        if (enabled) {
+            link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏。"
+                            : "截屏记账需要「允许所有照片」，仅选部分照片无法检测新截屏。",
+                    images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
+                    () -> AutoBooking.requestImages(host), images ? ink : ORANGE);
+        }
+
+        if (service && (active || enabled && images)) {
+            boolean watchingPages = AutoBookingService.isWatchingPages();
+            boolean watchingScreenshots = AutoBookingService.isWatchingScreenshots();
+            boolean watching = watchingPages || watchingScreenshots;
+            boolean partial = watching && ((active && !watchingPages) || (enabled && !watchingScreenshots));
+            String time = AutoBookingService.lastCaptureTime();
+            String help = watchingPages ? "主动识别已连接，可打开一笔微信支付账单试试。" : "";
+            if (watchingScreenshots) help += time.isEmpty() ? "可以直接在本页截屏，检查是否弹出询问。"
+                    : "最近检测到截屏的时间为 " + time + "。";
+            if (partial) help += !images && enabled ? "截屏记账还需照片权限。"
+                    : (watchingPages ? "截屏记账" : "主动识别") + "未连接，请重新开启无障碍服务。";
+            link(permissions, "send", watching ? "测试右侧提示" : "重新连接服务",
+                    watching ? help : "服务未连接，请在系统无障碍设置中关闭后再开启。",
+                    partial ? "部分开启" : watching ? "监听中" : "未连接", () -> {
+                        if (watching) AutoBookingService.testPrompt(host);
+                        else AutoBooking.openAccessibility(host);
+                    }, watching && !partial ? ink : ORANGE);
+        }
+
+        link(card(18), "shield", "稳定运行设置", "在其他应用没有记账提示时，检查后台运行和省电设置。", "",
                 () -> open.accept(Page.STABILITY));
 
         LinearLayout details = card(18);
-        line(details, "info", "只在本机识别", host.getString(R.string.app_name)
-                        + "通过相册检测截屏，也支持小米系统的截屏预览信号。不判断当前应用，不读取页面内容。选择「是」后才读取这张截图，识别金额和备注。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+        line(details, "info", "主动识别范围", "仅在开启后读取上述应用的可见文字，可能包括非账单页面。页面原文只在本机分析，不上传、不另存。部分页面无法提供文字时，可改用截屏记账。",
                 "", null, null, false, ink, false);
-        line(details, "book", "核对后再保存", "核对金额、备注和账户后，点「完成」保存。用系统返回手势或下拉顶部白条可关闭表单，未保存的内容会丢弃。",
+        line(details, "film", "截屏识别范围", "通过相册检测截屏，也支持小米系统的截屏预览信号。选择「是」后才在本机读取这张截图。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
+        line(details, "book", "核对后再保存", "点金额上方的铅笔可补填或修改商家。核对金额、分类、账户和备注后，点「完成」保存。用系统返回手势或下拉顶部白条可关闭表单，未保存的内容会丢弃。",
+                "", null, null, false, ink, false);
+    }
+
+    private void setActiveRecognition(boolean active) {
+        AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ACTIVE, active).apply();
+        build();
+        if (active && !AutoBooking.serviceEnabled(host)) AutoBooking.openAccessibility(host);
     }
 
     private void showStability() {
@@ -333,7 +402,7 @@ final class ReplicaSettings {
                         ? "将手机的「当前模式」改为「均衡模式」。此设置影响整部手机。"
                         : "在系统电池设置中关闭省电模式。此设置影响整部手机。",
                 saving ? "省电中" : "已关闭", () -> StabilitySettings.batterySaver(host), saving ? ORANGE : ink);
-        line(card(18), "info", "检查截屏提示", "允许后台运行可能增加耗电。设置后切换到微信，截屏并停留几秒，检查右下角是否出现记账提示。",
+        line(card(18), "info", "检查记账提示", "允许后台运行可能增加耗电。开启主动识别后，可打开微信支付的账单详情，停留几秒查看提示。开启截屏记账后，也可以在任意应用截屏测试。",
                 "", null, null, false, ink, false);
     }
 
@@ -358,7 +427,7 @@ final class ReplicaSettings {
         boolean usable = allowed && config.keyPresent;
         String why = !allowed ? "要先在 设置 › 联网 里打开「允许联网」"
                 : !config.keyPresent ? "要先填写 API Key"
-                : "启用后，在线回答会使用所选服务。";
+                : "联网时会发送当前问题和相关查账汇总。流水明细和待扣清单只在本机展示。";
         toggle(group, "spark", "用 " + name + " 回答", why,
                 usable && prefs.getBoolean(AI_ONLINE, false), usable, enabled -> setBoolean(AI_ONLINE, enabled, false));
         String[] preset = Arrays.stream(modelChoices(config.provider))
@@ -528,14 +597,114 @@ final class ReplicaSettings {
         release.setGravity(Gravity.CENTER);
         add(parent, release, 4);
 
-        LinearLayout group = card(28);
-        link(group, "download", "查看更新", "前往 GitHub 查看发行说明、下载最新安装包", "", this::openLatestRelease);
-        link(group, "info", "第三方许可", "MiSans、Nunito 和 Tabler Icons", "", this::showLicenses);
-        TextView credits = text("商户与服务图标来自各自官网和 App Store 公开素材，版权归各公司所有，仅供个人使用。"
-                + "字体：MiSans（小米）、Nunito（OFL）；界面图标：Tabler Icons（MIT）。", 13, muted, REGULAR);
-        credits.setLineSpacing(dp(2), 1);
-        padding(credits, 14, 4, 14, 14);
-        add(group, credits, 0);
+        LinearLayout group = card(32);
+        link(group, "history", "更新记录", "", "", () -> open.accept(Page.CHANGELOG));
+        link(group, "download", "查看更新", "", "GitHub", this::openLatestRelease);
+        link(group, "info", "第三方许可", "", "", () -> open.accept(Page.LICENSES));
+    }
+
+    private void showChangelog() {
+        try (InputStream stream = host.getAssets().open("changelog.json")) {
+            JSONArray entries = new JSONArray(ExchangeRates.readBody(stream, 1024 * 1024));
+            JSONObject latest = entries.getJSONObject(0);
+            int accent = dark ? 0xff8bbcff : 0xff1262c6;
+            LinearLayout currentRelease = card(20);
+            padding(currentRelease, 18, 17, 18, 19);
+            LinearLayout header = horizontal();
+            header.addView(text(latest.getString("version"), 23, ink, BOLD));
+            TextView label = text("当前版本", 12, accent, MEDIUM);
+            label.setBackground(round(dark ? 0xff203452 : 0xffe7f1ff, 9));
+            padding(label, 8, 3, 8, 3);
+            LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(-2, -2);
+            badge.setMarginStart(dp(9));
+            header.addView(label, badge);
+            TextView date = text(latest.getString("date").replace('-', '.'), 13, muted, REGULAR);
+            add(currentRelease, header, 0);
+            if (host.getResources().getConfiguration().fontScale > 1.3f) {
+                add(currentRelease, date, 6);
+            } else {
+                date.setGravity(Gravity.END);
+                header.addView(date, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            add(currentRelease, text(latest.getString("title"), 18, ink, BOLD), 14);
+            addChanges(currentRelease, latest.getJSONArray("changes"), accent);
+
+            if (entries.length() == 1) return;
+            TextView section = text("历史版本", 14, muted, MEDIUM);
+            padding(section, 12, 0, 0, 0);
+            add(parent, section, 22);
+            LinearLayout history = card(9);
+            for (int i = 1; i < entries.length(); i++) {
+                addPastRelease(history, entries.getJSONObject(i));
+            }
+        } catch (IOException | JSONException error) {
+            add(parent, text("暂时无法读取更新记录", 15, muted, REGULAR), 20);
+        }
+    }
+
+    private void addChanges(LinearLayout content, JSONArray changes, int color) {
+        for (int i = 0; i < changes.length(); i++) {
+            LinearLayout row = horizontal();
+            row.setGravity(Gravity.TOP);
+            TextView change = text(changes.optString(i), 15, ink, REGULAR);
+            View dot = new View(host);
+            dot.setBackground(round(color, 3));
+            LinearLayout.LayoutParams point = new LinearLayout.LayoutParams(dp(5), dp(5));
+            point.topMargin = (change.getLineHeight() - point.height) / 2;
+            point.setMarginEnd(dp(10));
+            row.addView(dot, point);
+            change.setLineSpacing(dp(3), 1f);
+            row.addView(change, new LinearLayout.LayoutParams(0, -2, 1));
+            add(content, row, 10);
+        }
+    }
+
+    private void addPastRelease(LinearLayout history, JSONObject entry) throws JSONException {
+        String version = entry.getString("version");
+        String title = entry.getString("title");
+        String date = entry.getString("date").replace('-', '.');
+        JSONArray changes = entry.getJSONArray("changes");
+        LinearLayout header = horizontal();
+        header.setBackground(ripple());
+        header.setMinimumHeight(dp(58));
+        padding(header, 18, 12, 18, 12);
+        TextView number = text(version, 15, muted, MEDIUM);
+        number.setMinWidth(dp(62));
+        header.addView(number);
+        TextView heading = text(title, 16, ink, MEDIUM);
+        padding(heading, 6, 0, 8, 0);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        Icon arrow = new Icon("next", faded);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        arrow.setRotation(90);
+        header.addView(arrow, new LinearLayout.LayoutParams(dp(15), dp(15)));
+        add(history, header, 0);
+
+        LinearLayout details = vertical();
+        padding(details, 18, 0, 18, 18);
+        details.setVisibility(View.GONE);
+        add(history, details, 0);
+        String description = version + "，" + title;
+        header.setContentDescription(description + "，展开");
+        header.setOnClickListener(view -> {
+            boolean expand = details.getVisibility() != View.VISIBLE;
+            if (expand && details.getChildCount() == 0) {
+                add(details, text(date, 13, muted, REGULAR), 0);
+                addChanges(details, changes, faded);
+            }
+            if (expand) {
+                details.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                            int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                        v.removeOnLayoutChangeListener(this);
+                        v.requestRectangleOnScreen(new Rect(0, 0, r - l, b - t));
+                    }
+                });
+            }
+            details.setVisibility(expand ? View.VISIBLE : View.GONE);
+            arrow.animate().rotation(expand ? 270 : 90).setDuration(180).start();
+            header.setContentDescription(description + (expand ? "，收起" : "，展开"));
+        });
     }
 
     private void openLatestRelease() {
@@ -548,20 +717,14 @@ final class ReplicaSettings {
     }
 
     private void showLicenses() {
-        LinearLayout content = vertical();
-        String[][] assets = {{"MiSans", "MiSans-NOTICE.txt", "字体声明"},
-                {"Nunito", "Nunito-OFL.txt", "1 份许可"}, {"Tabler Icons", "Tabler-MIT.txt", "1 份许可"}};
-        for (int index = 0; index < assets.length; index++) {
-            String[] asset = assets[index];
-            LinearLayout item = vertical();
-            padding(item, 16, 12, 16, 13);
-            item.setBackground(ripple());
-            item.addView(text(asset[0], 16, ink, MEDIUM));
-            add(item, text(asset[2], 14, muted, REGULAR), 2);
-            item.setOnClickListener(view -> showLicenseAsset(asset[0], asset[1]));
-            add(content, item, index == 0 ? 12 : 0);
-        }
-        licensePage("许可", content);
+        LinearLayout group = card(20);
+        link(group, "", "MiSans", "", "字体声明", () -> showLicenseAsset("MiSans", "MiSans-NOTICE.txt"));
+        link(group, "", "Nunito", "", "OFL", () -> showLicenseAsset("Nunito", "Nunito-OFL.txt"));
+        link(group, "", "Tabler Icons", "", "MIT", () -> showLicenseAsset("Tabler Icons", "Tabler-MIT.txt"));
+        TextView credits = text("商家与平台图标来自各自官网、App Store 等公开渠道，版权归各权利人所有，仅供个人使用。", 13, muted, REGULAR);
+        credits.setLineSpacing(dp(3), 1);
+        padding(credits, 14, 0, 14, 0);
+        add(parent, credits, 14);
     }
 
     private void showLicenseAsset(String title, String filename) {
@@ -1174,7 +1337,7 @@ final class ReplicaSettings {
         boolean compact = current == Page.ROOT || current == Page.DATA || current == Page.NETWORK
                 || current == Page.EXCHANGE || current == Page.ABOUT || current == Page.REMINDERS
                 || current == Page.EXPERIENCE || current == Page.AUTO_BOOKING || current == Page.STABILITY;
-        padding(item, 16, 10, toggle == null && !chevron ? 16 : 28, compact ? 8 : 10);
+        padding(item, 16, 10, current == Page.LEDGER || toggle == null && !chevron ? 16 : 28, compact ? 8 : 10);
         if (click != null) {
             item.setBackground(ripple());
             item.setOnClickListener(view -> click.run());
@@ -1202,6 +1365,10 @@ final class ReplicaSettings {
             item.addView(toggle, new LinearLayout.LayoutParams(dp(52), dp(32)));
         } else if (!value.isEmpty()) {
             TextView amount = text(value, 15, inactive ? faded : ink, icon.isEmpty() && current == Page.EXCHANGE ? MEDIUM : BOLD);
+            if (current == Page.LEDGER || current == Page.ABOUT || current == Page.LICENSES) {
+                amount.setTextColor(muted);
+                amount.setTypeface(ReferenceAssets.text(host, 500));
+            }
             amount.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             amount.setMaxWidth(dp(108));
             amount.setMaxLines(2);
@@ -1495,6 +1662,16 @@ final class ReplicaSettings {
                     canvas.drawRoundRect(4, 14, 10, 20, .6f, .6f, paint);
                     canvas.drawCircle(17, 17, 3.1f, paint);
                     break;
+                case "app-strip":
+                    canvas.drawRoundRect(2, 6, 22, 18, 3, 3, paint);
+                    for (int i = 0; i < 3; i++) dot(canvas, 7 + i * 5, 12, 1.5f);
+                    break;
+                case "app-order":
+                    for (int y = 6; y <= 18; y += 6) {
+                        dot(canvas, 4, y, 1.35f);
+                        canvas.drawLine(9, y, 20, y, paint);
+                    }
+                    break;
                 case "overview":
                     canvas.drawRoundRect(3, 4, 9, 10, 1, 1, paint);
                     canvas.drawRoundRect(3, 14, 9, 20, 1, 1, paint);
@@ -1642,6 +1819,11 @@ final class ReplicaSettings {
                     path.quadTo(13.5f, 13.5f, 15.8f, 13.5f);
                     path.lineTo(20, 13.5f);
                     canvas.drawPath(path, paint);
+                    break;
+                case "history":
+                    canvas.drawArc(3, 3, 21, 21, 178, 304, false, paint);
+                    poly(canvas, 3, 5, 3, 12, 9, 12);
+                    poly(canvas, 12, 7, 12, 12, 15.4f, 14);
                     break;
                 case "clock":
                     canvas.drawCircle(12, 12, 9, paint);

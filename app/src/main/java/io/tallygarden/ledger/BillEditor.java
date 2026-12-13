@@ -59,7 +59,6 @@ final class BillEditor {
     private static final int BLUE = 0xff095ece;
     private static final int GREEN = 0xff167d3b;
     private static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);
-    private static final Typeface BLACK = Typeface.create("sans-serif-black", Typeface.NORMAL);
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("EEE", Locale.CHINA);
 
@@ -258,6 +257,12 @@ final class BillEditor {
         return new BillEditor(host, accounts, rule, onSave, onDelete).open(null);
     }
 
+    static Dialog showForAccount(Activity host, List<Ledger.Account> accounts, long accountId, Consumer<Ledger.Rule> onSave) {
+        BillEditor editor = new BillEditor(host, accounts, null, onSave, null);
+        editor.accountId = accountId;
+        return editor.open(null);
+    }
+
     static Dialog showService(Activity host, List<Ledger.Account> accounts, Preset service, Consumer<Ledger.Rule> onSave) {
         return new BillEditor(host, accounts, null, onSave, null).open(service);
     }
@@ -431,7 +436,8 @@ final class BillEditor {
         page.addView(body, new ScrollView.LayoutParams(-1, -2));
         body.addView(backButton(false), new LinearLayout.LayoutParams(dp(46), dp(46)));
 
-        TextView headline = text("添加周期账单", 32, INK, BLACK);
+        TextView headline = text("添加周期账单", 32, INK, null);
+        headline.setTypeface(ReferenceAssets.text(host, 600));
         padding(headline, 6, 0, 0, 0);
         add(body, headline, 18);
         TextView subtitle = text("选一个服务，常见套餐会自动填好", 15, MUTED, null);
@@ -621,7 +627,9 @@ final class BillEditor {
 
         LinearLayout panel = column();
         panel.setBackground(round(WHITE, 30));
-        panel.setClipChildren(false);
+        // Keep the scrolling date tiles inside the form's content margins.
+        panel.setClipChildren(true);
+        panel.setClipToPadding(true);
         padding(panel, 16, 33, 16, 20);
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1, -2);
         panelParams.setMargins(dp(12), dp(22), dp(12), 0);
@@ -892,6 +900,8 @@ final class BillEditor {
         LocalDate start = date.isBefore(today) ? date : today;
         long distance = date.toEpochDay() - start.toEpochDay();
         if (distance >= 63) start = date.minusDays(4);
+        int tileWidth = dp(50);
+        int gap = dp(8);
         for (int index = 0; index < 63; index++) {
             LocalDate candidate = start.plusDays(index);
             LinearLayout tile = column();
@@ -911,22 +921,23 @@ final class BillEditor {
                 date = candidate;
                 refreshDates();
             });
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(50), dp(70));
-            size.setMarginEnd(dp(8));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(tileWidth, dp(70));
+            size.setMarginEnd(gap);
             dates.addView(tile, size);
         }
         TextView choose = text("选日期", 12, MUTED, MEDIUM);
         choose.setGravity(Gravity.CENTER);
         choose.setBackground(ripple(GRAY, 18));
         choose.setOnClickListener(view -> openDatePicker());
-        dates.addView(choose, new LinearLayout.LayoutParams(dp(50), dp(70)));
+        dates.addView(choose, new LinearLayout.LayoutParams(tileWidth, dp(70)));
         int chosenIndex = (int) (date.toEpochDay() - start.toEpochDay());
         dateList.post(() -> {
             int currentX = dateList.getScrollX();
-            int location = dp((50 + 8) * chosenIndex);
-            int right = location + dp(50);
+            int step = tileWidth + gap;
+            int location = step * chosenIndex;
+            int right = location + tileWidth;
             if (location < currentX) dateList.scrollTo(location, 0);
-            else if (right > currentX + dateList.getWidth()) dateList.scrollTo(location - dp(58), 0);
+            else if (right > currentX + dateList.getWidth()) dateList.scrollTo(location - step, 0);
         });
     }
 
@@ -1386,8 +1397,7 @@ final class BillEditor {
         view.setTextSize(size);
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
-        view.setTypeface(ReferenceAssets.text(host, face == BLACK || face == BOLD ? 700 : face == MEDIUM ? 500 : 400));
-        if (face == BLACK) view.getPaint().setFakeBoldText(true);
+        view.setTypeface(ReferenceAssets.text(host, face == BOLD ? 700 : face == MEDIUM ? 500 : 400));
         return view;
     }
 

@@ -24,8 +24,8 @@ android {
         resValue 'string', 'auto_booking_service', ledgerLabel + ' · 自动记账'
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = '1.0.1'
+        versionCode = 27
+        versionName = '1.2.0'
     }
 
     compileOptions {
@@ -39,6 +39,36 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'
 }
+
+// The same offline history ships in every APK. Catch a missing entry before packaging.
+def verifyChangelog = tasks.register('verifyChangelog') {
+    group = 'verification'
+    def history = layout.projectDirectory.file('src/main/assets/changelog.json')
+    inputs.file(history)
+    inputs.property('versionName', android.defaultConfig.versionName)
+    inputs.property('versionCode', android.defaultConfig.versionCode)
+    doLast {
+        def entries = new groovy.json.JsonSlurper().parse(history.asFile, 'UTF-8')
+        if (!(entries instanceof List) || !entries || entries.first().version != inputs.properties.versionName ||
+                entries.first().code != inputs.properties.versionCode) {
+            throw new GradleException('请在 changelog.json 首条补充当前版本的更新记录，并核对版本号和版本代码。')
+        }
+        def versions = [] as Set
+        int previousCode = Integer.MAX_VALUE
+        entries.each { entry ->
+            if (!(entry.code instanceof Integer) || entry.code <= 0 || entry.code >= previousCode ||
+                    !(entry.version ==~ /\d+\.\d+\.\d+/) || !versions.add(entry.version) ||
+                    !(entry.title instanceof String) || !entry.title.trim() ||
+                    !(entry.changes instanceof List) || !entry.changes ||
+                    !entry.changes.every { it instanceof String && it.trim() }) {
+                throw new GradleException("请检查 changelog.json 中 ${entry.version} 的版本顺序、标题和更新内容。")
+            }
+            java.time.LocalDate.parse(entry.date)
+            previousCode = entry.code
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn verifyChangelog }
 
 // The Windows release script signs only this tested APK, outside the Gradle daemon.
 tasks.register('prepareRelease', Sync) {

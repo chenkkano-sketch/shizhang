@@ -50,6 +50,10 @@ final class LedgerModal extends Dialog {
     final int ink, muted, paper, tile, accent, primary, tint, danger;
 
     LedgerModal(Context host, String title) {
+        this(host, title, true);
+    }
+
+    LedgerModal(Context host, String title, boolean wrapInScrollView) {
         super(host);
         this.host = host;
         dark = ThemeColors.dark(host);
@@ -72,20 +76,24 @@ final class LedgerModal extends Dialog {
         panel.setPadding(dp(18), dp(compact ? 14 : 22), dp(18), dp(compact ? 14 : 18));
         if (Build.VERSION.SDK_INT >= 28) panel.setAccessibilityPaneTitle(title);
 
-        // Only the contents scroll when the keyboard or a small window limits height.
-        ScrollView scroll = new ScrollView(host);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setDefaultFocusHighlightEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         content = column();
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+        if (wrapInScrollView) {
+            ScrollView scroll = new ScrollView(host);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setDefaultFocusHighlightEnabled(false);
+            scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+            panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+        } else {
+            // A scrolling grid manages its own viewport, with its search field pinned above it.
+            panel.addView(content, new LinearLayout.LayoutParams(-1, -2, 1));
+        }
         TextView heading = text(title, 19, ink, true);
         heading.setGravity(Gravity.CENTER);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         content.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         body = column();
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2, wrapInScrollView ? 0 : 1);
         size.topMargin = dp(compact ? 10 : 14);
         content.addView(body, size);
         setContentView(panel);

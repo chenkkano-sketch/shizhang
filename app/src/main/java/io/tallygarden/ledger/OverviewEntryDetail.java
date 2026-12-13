@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
@@ -17,6 +18,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.provider.Settings;
 import android.text.SpannableString;
@@ -57,6 +59,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -91,14 +94,17 @@ final class OverviewEntryDetail {
     private final List<Ledger.Rule> rules;
     private final Dialog dialog;
     private BillActions billActions;
-    private final boolean dark, cool;
-    private final int[] defaultPalette;
+    private final boolean dark;
+    private boolean cool;
+    private int[] defaultPalette;
+    private BiFunction<Ledger.Entry, JSONObject, int[]> receiptPalette;
     private final float unit, density;
     private final ExchangeRates rates;
     private final String baseCurrency;
     private JSONObject originalTransactions;
     private final Supplier<JSONObject> receiptSource;
-    private final int paper, tile;
+    private final int paper;
+    private int tile, fieldMuted;
     private List<Ledger.Entry> loadedEntries;
     private Ledger.Entry transferSource, transferTarget;
     private Ledger.Entry postedEntry;
@@ -115,7 +121,7 @@ final class OverviewEntryDetail {
     private Consumer<Ledger.Entry> openRelated;
     private Consumer<Ledger.Entry> openBill;
     private PageBackdrop backdrop;
-    private boolean categoryBackdrop;
+    private boolean regularReceipt, categoryBackdrop;
     private FrameLayout content;
     private View receiptScenery, paperLight;
     private ScrollView scroll;
@@ -139,11 +145,12 @@ final class OverviewEntryDetail {
 
     static void show(Activity host, Ledger.Entry entry, Supplier<List<Ledger.Entry>> entries,
                      List<Ledger.Account> accounts, List<Ledger.Rule> rules, JSONObject originalTransactions,
-                     Supplier<JSONObject> receiptSource, int[] palette,
+                     Supplier<JSONObject> receiptSource, BiFunction<Ledger.Entry, JSONObject, int[]> palette,
                      Consumer<Ledger.Entry> repeat, Consumer<Ledger.Entry> edit, Consumer<Ledger.Entry> delete,
                      Consumer<Ledger.Entry> related, Consumer<Ledger.Entry> openBill, OpeningSource source) {
         OverviewEntryDetail detail = new OverviewEntryDetail(host, entry, null, entries, accounts, rules,
-                originalTransactions, receiptSource, palette);
+                originalTransactions, receiptSource, palette.apply(entry, originalTransactions));
+        detail.receiptPalette = palette;
         detail.primaryAction = () -> repeat.accept(detail.entry);
         detail.editAction = () -> edit.accept(detail.entry);
         detail.removeAction = () -> delete.accept(detail.entry);
@@ -227,9 +234,7 @@ final class OverviewEntryDetail {
         density = host.getResources().getDisplayMetrics().density;
         unit = ReceiptRow.unit(host);
         dark = ThemeColors.dark(host);
-        cool = Color.blue(palette[0]) > Color.red(palette[0]) + 9;
         paper = dark ? 0xff17171b : 0xfff2f2f5;
-        tile = dark ? 0xff242429 : 0xfffefefe;
         rates = new ExchangeRates(host);
         String requestedCurrency = ThemeColors.settings(host).getString("base_currency", "CNY");
         baseCurrency = rates.hasRate(requestedCurrency) ? requestedCurrency : "CNY";
@@ -265,7 +270,7 @@ final class OverviewEntryDetail {
                 }
             }
             income = entry.nativeCents > 0;
-            anonymous = entry.rule == 0 && merchant.isEmpty() && title.equals(category);
+            anonymous = entry.rule == 0 && entry.appName.isEmpty() && merchant.isEmpty() && title.equals(category);
             String subtitle = category;
             if (anonymous) subtitle = income ? "收入" : "支出";
             prepareAmount(entry.nativeCents, entry.currency, entry.cents, subtitle);
@@ -381,9 +386,25 @@ final class OverviewEntryDetail {
         }
     }
 
+    private void applyPalette() {
+        cool = Color.blue(defaultPalette[0]) > Color.red(defaultPalette[0]) + 9;
+        if (regularReceipt) {
+            // Let the receipt gradient show through while keeping text legible as the panel scrolls.
+            int tint = dark ? OverviewPalette.shade(defaultPalette[0], 24, 42)
+                    : OverviewPalette.shade(defaultPalette[0], 209, 248);
+            tile = 0xcc000000 | (tint & 0x00ffffff);
+            fieldMuted = dark ? 0xffc3c3cc : 0xff43444b;
+            categoryBackdrop = ReceiptPresentation.from(host, entry, originalTransactions).categoryBackdropColor(host, entry) != 0;
+            backdrop.setCategoryReceiptCurve(categoryBackdrop);
+        } else {
+            tile = dark ? 0xff242429 : 0xfffefefe;
+            fieldMuted = MUTED;
+        }
+    }
+
     private void show(OpeningSource source) {
         openingSource = source;
-        boolean regularReceipt = occurrence == null && repaymentDebt == null && entry.transfer == 0;
+        regularReceipt = occurrence == null && repaymentDebt == null && entry.transfer == 0;
         scroll = regularReceipt ? new ReceiptScrollView() : new ScrollView(host);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
@@ -391,9 +412,10 @@ final class OverviewEntryDetail {
         FrameLayout root = new FrameLayout(host);
         content = root;
         FrameLayout scenery = new FrameLayout(host);
-        scenery.setBackgroundColor(paper);
+        if (!regularReceipt) scenery.setBackgroundColor(paper);
         backdrop = new PageBackdrop(host, defaultPalette);
-        scenery.addView(backdrop, new FrameLayout.LayoutParams(-1, px(584)));
+        applyPalette();
+        scenery.addView(backdrop, new FrameLayout.LayoutParams(-1, regularReceipt ? -1 : px(584)));
         root.addView(scenery, new FrameLayout.LayoutParams(-1, -1));
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         column = new LinearLayout(host);
@@ -403,9 +425,6 @@ final class OverviewEntryDetail {
         scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
         loadedEntries = entries.get();
         populate();
-        categoryBackdrop = occurrence == null && repaymentDebt == null && entry != null
-                && ReceiptPresentation.from(host, entry, originalTransactions).categoryBackdropColor(host, entry) != 0;
-        if (categoryBackdrop) backdrop.useCategoryReceiptCurve();
 
         dialog.setOwnerActivity(host);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -450,8 +469,8 @@ final class OverviewEntryDetail {
             }
             extraTop = Math.max(0, top - px(24));
             column.getChildAt(0).getLayoutParams().height = px(80) + extraTop;
-            backdrop.getLayoutParams().height = px(584) + extraTop;
-            column.setPadding(left, 0, right, px(9) + bottom);
+            if (!regularReceipt) backdrop.getLayoutParams().height = px(584) + extraTop;
+            column.setPadding(left, 0, right, px(regularReceipt ? 22 : 9) + bottom);
             column.requestLayout();
             return insets;
         });
@@ -734,11 +753,10 @@ final class OverviewEntryDetail {
         FrameLayout activityContent = (FrameLayout) overviewReveal.getParent();
         dayOverviewScenery = new FrameLayout(host);
         dayOverviewScenery.setAlpha(0f);
-        dayOverviewScenery.setBackgroundColor(paper);
         dayOverviewScenery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         PageBackdrop surface = new PageBackdrop(host, defaultPalette);
-        if (categoryBackdrop) surface.useCategoryReceiptCurve();
-        dayOverviewScenery.addView(surface, new FrameLayout.LayoutParams(-1, backdrop.getLayoutParams().height));
+        surface.setCategoryReceiptCurve(categoryBackdrop);
+        dayOverviewScenery.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         activityContent.addView(dayOverviewScenery, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -854,7 +872,8 @@ final class OverviewEntryDetail {
         receiptChipTextColor = chip.getCurrentTextColor();
         chip.setPadding(px(15), 0, px(15), 0);
         chip.setMaxWidth(px(328));
-        int chipColor = repaymentDebt != null ? (dark ? 0xff263d3f : 0xffe7f9f9)
+        int chipColor = regularReceipt ? tile
+                : repaymentDebt != null ? (dark ? 0xff263d3f : 0xffe7f9f9)
                 : creditRepayment ? (dark ? 0xff372e55 : 0xffedebf7)
                 : entry != null && entry.transfer != 0 ? (dark ? 0xff292d36 : 0xffeeeff3)
                 : dark ? 0xff302a26 : cool ? 0xffecf5fa : 0xfff9f0e6;
@@ -889,11 +908,8 @@ final class OverviewEntryDetail {
         addInset(column, actions, 22, 64);
         for (int i = 0; i < actions.getChildCount(); i++) addReceiptForeground((ViewGroup) actions.getChildAt(i));
 
-        LinearLayout fields = new LinearLayout(host);
-        fields.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout fields = detailPanel();
         fields.setPadding(px(16), px(3), px(16), px(3));
-        fields.setBackground(round(tile, 25));
-        fields.setElevation(px(2));
         if (occurrence == null) {
             addField(fields, "金额", fieldAmount);
             if (repaymentDebt != null) addRepaymentFields(fields);
@@ -901,10 +917,11 @@ final class OverviewEntryDetail {
             else {
                 addField(fields, "类型", income ? "收入" : "支出");
                 addField(fields, "分类", category);
+                if (!entry.appName.isEmpty()) addField(fields, "消费平台", entry.appName);
+                if (!merchant.isEmpty()) addField(fields, "商家", ReferenceAssets.merchantTitle(host, merchant));
                 addAccountField(fields, "账户", entry.account);
                 addField(fields, "时间", entry.date.atTime(entry.time).format(FULL_WHEN).replace("星期", "周"));
                 if (linkedRule != null) addLinkedBillField(fields);
-                else if (!merchant.isEmpty()) addField(fields, "商户", ReferenceAssets.brandTitle(merchant));
             }
             if (!remark.isEmpty()) addField(fields, "备注", remark);
         } else {
@@ -915,8 +932,19 @@ final class OverviewEntryDetail {
         int historyStart = column.getChildCount();
         if (repaymentDebt != null) addRepaymentHistory();
         else if (occurrence != null) addBillHistory();
-        else if (occurrence == null && (entry.transfer != 0 || !merchant.isEmpty())) addHistory();
+        else if (entry.transfer != 0) addTransferHistory();
+        else if (!merchant.isEmpty() || !entry.appName.isEmpty()) addOrderHistory();
         for (int i = historyStart; i < column.getChildCount(); i++) receiptForeground.add(column.getChildAt(i));
+    }
+
+    private LinearLayout detailPanel() {
+        LinearLayout panel = new LinearLayout(host);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable surface = round(tile, 25);
+        if (regularReceipt) surface.setStroke(Math.max(1, px(.7f)), dark ? 0x23ffffff : 0x65ffffff);
+        panel.setBackground(surface);
+        panel.setElevation(px(regularReceipt ? 1 : 2));
+        return panel;
     }
 
     private void changeBillStatus(Ledger.Rule.Status status) {
@@ -1021,6 +1049,11 @@ final class OverviewEntryDetail {
             if (item.id == entry.id) {
                 entry = item;
                 if (receiptSource != null) originalTransactions = receiptSource.get();
+                if (regularReceipt) {
+                    defaultPalette = receiptPalette.apply(entry, originalTransactions);
+                    backdrop.apply(defaultPalette);
+                    applyPalette();
+                }
                 int offset = scroll.getScrollY();
                 populate();
                 scroll.post(() -> scroll.scrollTo(0, offset));
@@ -1071,61 +1104,162 @@ final class OverviewEntryDetail {
         View space = new View(host);
         row.addView(space, new LinearLayout.LayoutParams(0, 1, 1));
         String title = accountName(id);
-        TextView chip = label(title, 12.5f, MUTED, MEDIUM);
+        TextView chip = label(title, 12.5f, fieldMuted, MEDIUM);
         chip.setPadding(px(3), 0, px(8), 0);
         chip.setCompoundDrawablePadding(px(4));
         Drawable icon = WalletArtwork.accountIcon(host, findAccount(id), title);
         icon.setBounds(0, 0, px(18), px(18));
         chip.setCompoundDrawables(icon, null, null, null);
-        chip.setBackground(round(dark ? 0xff35353a : 0xffefeff0, 13));
+        chip.setBackground(round(regularReceipt ? (dark ? 0x16ffffff : 0x10000000)
+                : dark ? 0xff35353a : 0xffefeff0, 13));
         row.addView(chip, new LinearLayout.LayoutParams(-2, px(24)));
     }
 
-    private List<Ledger.Entry> history() {
-        List<Ledger.Entry> related = new ArrayList<>();
-        if (entry.transfer != 0) {
-            if (transferSource == null || transferTarget == null) return related;
-            Set<Long> incoming = new HashSet<>();
-            for (Ledger.Entry item : loadedEntries) {
-                if (item.transfer != 0 && item.account == transferTarget.account && item.nativeCents > 0) {
-                    incoming.add(item.transfer);
-                }
-            }
-            for (Ledger.Entry item : loadedEntries) {
-                if (item.account == transferSource.account && item.nativeCents < 0 && incoming.contains(item.transfer)) {
-                    related.add(item);
-                }
-            }
-        } else {
-            String name = ReferenceAssets.brandTitle(merchant);
-            for (Ledger.Entry item : loadedEntries) {
-                if (item.transfer != 0) continue;
-                String savedMerchant = ReceiptPresentation.from(host, item, originalTransactions).merchant;
-                if (name.equalsIgnoreCase(ReferenceAssets.brandTitle(savedMerchant))) related.add(item);
-            }
+    private void addOrderHistory() {
+        boolean byPlatform = merchant.isEmpty();
+        String name = byPlatform ? entry.appName : ReferenceAssets.merchantTitle(host, merchant);
+        List<Ledger.Entry> orders = new ArrayList<>();
+        // Pin this receipt, then keep the ledger's newest-first order.
+        orders.add(entry);
+        for (Ledger.Entry item : loadedEntries) {
+            if (item.id == entry.id || item.transfer != 0) continue;
+            String key = byPlatform ? item.appName
+                    : ReferenceAssets.merchantTitle(host, ReceiptPresentation.from(host, item, originalTransactions).merchant);
+            if (name.equalsIgnoreCase(key)) orders.add(item);
         }
-        related.sort(Comparator.comparing((Ledger.Entry item) -> item.date)
-                .thenComparing(item -> item.time).thenComparingLong(item -> item.id));
-        return related;
+
+        BigDecimal spent = BigDecimal.ZERO, received = BigDecimal.ZERO;
+        for (Ledger.Entry item : orders) {
+            BigDecimal value = rates.exactCny(item.nativeCents, item.currency, item.cents);
+            if (value.signum() < 0) spent = spent.subtract(value);
+            else received = received.add(value);
+        }
+        LinearLayout panel = detailPanel();
+        panel.setPadding(px(8), px(16), px(8), px(8));
+        LinearLayout heading = new LinearLayout(host);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(px(8), 0, px(8), 0);
+        TextView title = label(byPlatform ? "同平台订单" : "同商家订单", 17, INK, BOLD);
+        title.setContentDescription(title.getText() + " · " + name);
+        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView count = label("共 " + orders.size() + " 笔", 13, fieldMuted, MEDIUM);
+        count.setPadding(px(9), px(3), px(9), px(3));
+        count.setBackground(round(dark ? 0x19ffffff : 0x0f000000, 12));
+        heading.addView(count);
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        String summary = spent.signum() > 0 ? "累计支出 " + converted(spent) : "";
+        if (received.signum() > 0) summary += (summary.isEmpty() ? "" : "    ") + "累计收入 " + converted(received);
+        TextView totals = label(summary, 13, fieldMuted, MEDIUM);
+        totals.setMaxLines(Integer.MAX_VALUE);
+        totals.setGravity(Gravity.START);
+        totals.setPadding(px(8), px(5), px(8), px(12));
+        panel.addView(totals, new LinearLayout.LayoutParams(-1, -2));
+        addOrderRows(panel, orders, 0);
+        addInset(column, panel, 16, -2);
     }
 
-    private void addHistory() {
-        List<Ledger.Entry> history = history();
+    private void addOrderRows(LinearLayout panel, List<Ledger.Entry> orders, int start) {
+        // Avoid inflating the whole history when a merchant has hundreds of orders.
+        int end = Math.min(orders.size(), start == 0 ? 4 : start + 10);
+        for (int i = start; i < end; i++) {
+            panel.addView(orderRow(orders.get(i)), new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (end == orders.size()) return;
+        TextView more = label("查看更多（剩余 " + (orders.size() - end) + " 笔）", 14, fieldMuted, MEDIUM);
+        more.setBackground(orderRipple());
+        more.setOnClickListener(view -> {
+            panel.removeView(more);
+            addOrderRows(panel, orders, end);
+        });
+        panel.addView(more, new LinearLayout.LayoutParams(-1, px(48)));
+    }
+
+    private RippleDrawable orderRipple() {
+        return new RippleDrawable(ColorStateList.valueOf(dark ? 0x23ffffff : 0x14000000), null, round(Color.WHITE, 16));
+    }
+
+    private View orderRow(Ledger.Entry item) {
+        boolean current = item.id == entry.id;
+        boolean credit = item.nativeCents > 0;
+        ReceiptPresentation info = ReceiptPresentation.from(host, item, originalTransactions);
+        String category = item.displayCategory();
+        CategoryCatalog.Item style = new CategoryCatalog(host).find(credit, category);
+        LinearLayout row = new LinearLayout(host);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(8), px(10), px(8), px(10));
+        ReceiptBadge badge = new ReceiptBadge(host, info.title, style == null ? "other" : style.icon,
+                style == null ? 0xff75839b : style.color, unit * .45f, info.merchant, item);
+        row.addView(badge, new LinearLayout.LayoutParams(px(36), px(36)));
+
+        boolean byPlatform = merchant.isEmpty();
+        String platform = item.appName.isEmpty() ? accountName(item.account) : item.appName;
+        String detail = byPlatform ? info.merchant.isEmpty() ? category : ReferenceAssets.merchantTitle(host, info.merchant)
+                : category + " · " + platform;
+        String when = item.date.format(item.date.getYear() == LocalDate.now().getYear() ? SHORT_DATE : FULL_DATE)
+                + " " + item.time.format(TIME);
+        LinearLayout caption = new LinearLayout(host);
+        caption.setOrientation(LinearLayout.VERTICAL);
+        caption.setPadding(px(10), 0, px(6), 0);
+        TextView name = label(detail, 15, INK, MEDIUM);
+        name.setAutoSizeTextTypeUniformWithConfiguration(px(12), px(15), 1, TypedValue.COMPLEX_UNIT_PX);
+        name.setGravity(Gravity.START);
+        caption.addView(name, new LinearLayout.LayoutParams(-1, px(21)));
+        String subtitle = byPlatform && !info.merchant.isEmpty() ? when + " · " + category : when;
+        TextView date = label(subtitle, 12, fieldMuted, Typeface.DEFAULT);
+        date.setGravity(Gravity.START);
+        date.setPadding(0, px(4), 0, 0);
+        caption.addView(date, new LinearLayout.LayoutParams(-1, -2));
+        row.addView(caption, new LinearLayout.LayoutParams(0, -2, 1));
+
+        String signed = (credit ? "+" : "−") + money(item.nativeCents, item.currency);
+        TextView value = label(signed, 17, credit ? (dark ? 0xff75dbb4 : 0xff116341) : INK, AMOUNT);
+        value.setMaxWidth(px(124));
+        value.setAutoSizeTextTypeUniformWithConfiguration(px(11), px(17), 1, TypedValue.COMPLEX_UNIT_PX);
+        row.addView(value, new LinearLayout.LayoutParams(-2, px(28)));
+        TextView marker = label(current ? "本笔" : "›", current ? 11 : 22, fieldMuted, MEDIUM);
+        marker.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(marker, new LinearLayout.LayoutParams(px(31), -2));
+        if (current) {
+            row.setBackground(round(dark ? 0x21ffffff : 0x12000000, 16));
+        } else {
+            row.setBackground(orderRipple());
+            row.setOnClickListener(view -> openRelated.accept(item));
+        }
+        row.setContentDescription((current ? "本笔，" : "") + subtitle + "，" + detail + "，" + signed);
+        return row;
+    }
+
+    private void addTransferHistory() {
+        if (transferSource == null || transferTarget == null) return;
+        List<Ledger.Entry> history = new ArrayList<>();
+        Set<Long> incoming = new HashSet<>();
+        for (Ledger.Entry item : loadedEntries) {
+            if (item.transfer != 0 && item.account == transferTarget.account && item.nativeCents > 0) {
+                incoming.add(item.transfer);
+            }
+        }
+        for (Ledger.Entry item : loadedEntries) {
+            if (item.account == transferSource.account && item.nativeCents < 0 && incoming.contains(item.transfer)) {
+                history.add(item);
+            }
+        }
         if (history.isEmpty()) return;
+        history.sort(Comparator.comparing((Ledger.Entry item) -> item.date)
+                .thenComparing(item -> item.time).thenComparingLong(item -> item.id));
         BigDecimal total = BigDecimal.ZERO;
         int selected = 0;
-        long selectedId = transferSource == null ? entry.id : transferSource.id;
         List<HistoryTicket> tickets = new ArrayList<>();
         for (int i = 0; i < history.size(); i++) {
             Ledger.Entry item = history.get(i);
-            boolean current = item.id == selectedId;
+            boolean current = item.id == transferSource.id;
             if (current) selected = i;
             BigDecimal value = rates.exactCny(item.nativeCents, item.currency, item.cents);
             total = total.add(value.abs());
             tickets.add(new HistoryTicket(item.date, item.time, converted(value), current, () -> openRelated.accept(item)));
         }
-        String heading = entry.transfer != 0 ? "同样的转账" : "在" + ReferenceAssets.brandTitle(merchant) + "的记录";
-        appendHistory(heading, history.size() + " 笔 · " + converted(total), tickets, selected);
+        appendHistory("同样的转账", history.size() + " 笔 · " + converted(total), tickets, selected);
     }
 
     private void addRepaymentHistory() {
@@ -1256,14 +1390,15 @@ final class OverviewEntryDetail {
     private LinearLayout fieldRow(LinearLayout fields, String caption) {
         if (fields.getChildCount() > 0) {
             View divider = new View(host);
-            divider.setBackgroundColor(dark ? 0xff3f3f44 : 0xffe8e8e9);
-            fields.addView(divider, new LinearLayout.LayoutParams(-1, px(1)));
+            divider.setBackgroundColor(dark ? 0x23ffffff : 0x18000000);
+            fields.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, px(.65f))));
         }
         LinearLayout row = new LinearLayout(host);
         row.setMinimumHeight(px(52));
         row.setPadding(0, px(9), 0, px(9));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(caption, 15, MUTED, Typeface.DEFAULT);
+        TextView title = label(caption, 15, fieldMuted, Typeface.DEFAULT);
+        title.setMaxLines(2);
         title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         row.addView(title, new LinearLayout.LayoutParams(px(69), -2));
         fields.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -1518,7 +1653,7 @@ final class OverviewEntryDetail {
             int color = transfer ? 0xff697894 : item == null ? 0xff75839b : item.color;
             String service = occurrence != null ? occurrence.rule.service : merchant;
             View badge = repaymentDebt != null || creditRepayment
-                    ? repaymentBadge() : new ReceiptBadge(host, title, glyph, color, unit, service);
+                    ? repaymentBadge() : new ReceiptBadge(host, title, glyph, color, unit, service, entry);
             addCentered(badge, 80, 80, 26);
             TextView name = label(title, 20, INK, MEDIUM);
             name.setAutoSizeTextTypeUniformWithConfiguration(px(13), px(20), 1, TypedValue.COMPLEX_UNIT_PX);

@@ -21,10 +21,13 @@ final class ReceiptBadge extends View {
     private final int color;
     private Shader fill;
 
-    ReceiptBadge(Context context, String title, String glyph, int color, float unit, String... brandKeys) {
+    ReceiptBadge(Context context, String title, String glyph, int color, float unit, String merchant) {
+        this(context, title, glyph, color, unit, merchant, null);
+    }
+
+    ReceiptBadge(Context context, String title, String glyph, int color, float unit, String merchant, Ledger.Entry entry) {
         super(context);
-        Bitmap exact = ReferenceAssets.brand(context, brandKeys);
-        logo = exact != null ? exact : ReferenceAssets.brand(context, title);
+        logo = ReferenceAssets.receiptIcon(context, entry, merchant, title);
         this.glyph = glyph;
         this.color = color;
         setElevation(unit * 5);

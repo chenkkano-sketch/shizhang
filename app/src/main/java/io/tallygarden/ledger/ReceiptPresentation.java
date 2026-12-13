@@ -18,7 +18,7 @@ final class ReceiptPresentation {
     }
 
     int categoryBackdropColor(Context context, Ledger.Entry entry) {
-        if (entry.transfer != 0 || entry.rule != 0 || !merchant.isEmpty()) return 0;
+        if (entry.transfer != 0 || entry.rule != 0 || !entry.appName.isEmpty() || !merchant.isEmpty()) return 0;
         CategoryCatalog.Item item = new CategoryCatalog(context).find(entry.nativeCents > 0, entry.displayCategory());
         return item == null ? 0 : item.color;
     }
@@ -30,17 +30,23 @@ final class ReceiptPresentation {
 
     static ReceiptPresentation from(Context context, Ledger.Entry entry, JSONObject transactions) {
         String category = entry.transfer == 0 ? entry.displayCategory() : "转账";
+        String fallback = entry.appName.isEmpty() ? category : entry.appName;
         JSONObject saved = retained(entry, transactions);
         if (saved != null) {
             String title = value(saved, "title");
             String merchant = value(saved, "merchant");
             String remark = value(saved, "note");
-            if (title.isEmpty() && !merchant.isEmpty()) title = ReferenceAssets.brandTitle(merchant);
-            if (title.isEmpty()) title = remark.isEmpty() ? category : remark;
+            if (title.isEmpty() && !merchant.isEmpty()) title = ReferenceAssets.merchantTitle(context, merchant);
+            if (title.isEmpty()) title = remark.isEmpty() ? fallback : remark;
             return new ReceiptPresentation(title, merchant, remark);
         }
+        // With an explicit app, a separate merchant would have its own receipt metadata.
+        // A remark such as "淘宝" is still just a remark.
+        if (!entry.appName.isEmpty()) {
+            return new ReceiptPresentation(entry.note.isEmpty() ? fallback : entry.note, "", entry.note);
+        }
         String merchant = ReferenceAssets.entryMerchant(context, entry.note);
-        String title = merchant.isEmpty() ? ReferenceAssets.entryTitle(entry.note, category) : ReferenceAssets.brandTitle(merchant);
+        String title = merchant.isEmpty() ? ReferenceAssets.entryTitle(entry.note, category) : ReferenceAssets.merchantTitle(context, merchant);
         return new ReceiptPresentation(title, merchant, ReferenceAssets.entryRemark(entry.note, merchant));
     }
 

@@ -30,7 +30,7 @@ class GlassSurface extends FrameLayout {
     private final Matrix matrix = new Matrix();
     private final int[] position = new int[2], foregroundPosition = new int[2];
     private final float density, radius;
-    private final RuntimeShader optics;
+    private RuntimeShader optics;
     private final boolean dark;
     private SceneSample sample;
     private final Bitmap[] sampledBitmaps = new Bitmap[2];
@@ -55,7 +55,6 @@ class GlassSurface extends FrameLayout {
         dark = ThemeColors.dark(context);
         setWillNotDraw(false);
         setClipChildren(false);
-        optics = Build.VERSION.SDK_INT >= 33 ? new RuntimeShader(SOURCE) : null;
     }
 
     void setBackdrop(View source) {
@@ -64,6 +63,8 @@ class GlassSurface extends FrameLayout {
 
     void setBackdropSample(SceneSample sample) {
         this.sample = sample;
+        // Plain buttons (including the assistant's back button) only use the tinted fallback.
+        if (sample != null && Build.VERSION.SDK_INT >= 33 && optics == null) optics = new RuntimeShader(SOURCE);
         if (sample == null) {
             for (int i = 0; i < sampledBitmaps.length; i++) {
                 sampledBitmaps[i] = null;
@@ -118,7 +119,8 @@ class GlassSurface extends FrameLayout {
     }
 
     void refractForeground(View source, View fallback) {
-        if (optics == null) return;
+        // The moving tab lens gets its shared sample after the labels are installed.
+        if (Build.VERSION.SDK_INT < 33) return;
         foreground = source;
         foregroundFallback = fallback;
         refreshForeground();
@@ -343,7 +345,10 @@ class GlassSurface extends FrameLayout {
         private final float horizontalFrost, scale;
         private final boolean navigation, preserveDetail;
         private int blurX, blurY, sourceBottom;
+        private int[] averageX, averageY;
         private View source, outgoing;
+        private Bitmap outgoingLayer;
+        private final Paint fade = new Paint();
         private boolean dirty = true;
         private final Bitmap[] buffers = new Bitmap[2], details = new Bitmap[2];
         private Bitmap staging;
@@ -363,8 +368,9 @@ class GlassSurface extends FrameLayout {
             this.navigation = navigation;
             this.preserveDetail = navigation && Build.VERSION.SDK_INT >= 33;
             float dp = anchor.getResources().getDisplayMetrics().density;
-            // Keep the CPU blur and texture uploads proportional to the rail's size in dp.
-            scale = navigation ? Math.min(SAMPLE_SCALE, 1.1f / dp) : SAMPLE_SCALE;
+            // Keep the rail's detail, but don't resample a soft page gradient at screen density.
+            scale = navigation ? Math.min(SAMPLE_SCALE, 1.1f / dp)
+                    : source instanceof PageBackdrop ? Math.min(SAMPLE_SCALE, .55f / dp) : SAMPLE_SCALE;
             margin = (int) Math.ceil(dp * 34f);
             setFrost(frost);
             base = ThemeColors.dark(anchor.getContext()) ? PageBackdrop.DARK_NEUTRAL[0] : 0xfff1f1f3;
@@ -374,11 +380,23 @@ class GlassSurface extends FrameLayout {
             float radius = anchor.getResources().getDisplayMetrics().density * frost * scale * .72f;
             blurX = Math.round(radius * horizontalFrost);
             blurY = Math.round(radius);
+            averageX = averages(blurX);
+            averageY = blurY == blurX ? averageX : averages(blurY);
+        }
+
+        // Each channel sum is between 0 and 255 * window. Reuse exact integer averages
+        // across all four blur passes instead of dividing three times per pixel per pass.
+        private static int[] averages(int radius) {
+            int window = radius * 2 + 1;
+            int[] values = new int[255 * window + 1];
+            for (int sum = 0; sum < values.length; sum++) values[sum] = sum / window;
+            return values;
         }
 
         void setScenes(View source, View outgoing) {
             this.source = source;
             this.outgoing = outgoing;
+            outgoingLayer = null;
             dirty = true;
         }
 
@@ -404,6 +422,7 @@ class GlassSurface extends FrameLayout {
             if (staging == null || staging.getWidth() != width || staging.getHeight() != height) {
                 staging = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 canvas = new Canvas(staging);
+                outgoingLayer = null;
                 if (navigation) {
                     for (int i = 0; i < buffers.length; i++) {
                         buffers[i] = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -420,15 +439,21 @@ class GlassSurface extends FrameLayout {
             // erase or draw page layers directly into a published rail texture.
             staging.eraseColor(base);
             anchor.getLocationInWindow(anchorPosition);
-            int restore = canvas.save();
-            canvas.scale(scale, scale);
             CAPTURING.set(true);
             try {
-                drawScene(source, 255);
-                if (outgoing != null) drawScene(outgoing, Math.round(outgoing.getAlpha() * 255));
+                drawScene(canvas, source);
+                if (outgoing != null && outgoing.getAlpha() > 0f) {
+                    // The outgoing scene no longer accepts input. Fade its sampled strip
+                    // without redrawing the old view hierarchy in software on every frame.
+                    if (outgoingLayer == null) {
+                        outgoingLayer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        drawScene(new Canvas(outgoingLayer), outgoing);
+                    }
+                    fade.setAlpha(Math.round(outgoing.getAlpha() * 255));
+                    canvas.drawBitmap(outgoingLayer, 0, 0, fade);
+                }
             } finally {
                 CAPTURING.remove();
-                canvas.restoreToCount(restore);
             }
             int next = navigation ? 1 - published : 0;
             boolean blur = Math.max(blurX, blurY) >= 2;
@@ -437,10 +462,10 @@ class GlassSurface extends FrameLayout {
                 if (details[next] != null) details[next].setPixels(pixels, 0, width, 0, 0, width, height);
             }
             if (blur) {
-                blurLines(pixels, pass, width, height, 1, width, blurX);
-                blurLines(pass, pixels, height, width, width, 1, blurY);
-                blurLines(pixels, pass, width, height, 1, width, blurX);
-                blurLines(pass, pixels, height, width, width, 1, blurY);
+                for (int i = 0; i < 2; i++) {
+                    blurLines(pixels, pass, width, height, 1, width, blurX, averageX);
+                    blurLines(pass, pixels, height, width, width, 1, blurY, averageY);
+                }
             }
             if (blur || navigation) buffers[next].setPixels(pixels, 0, width, 0, 0, width, height);
             published = next;
@@ -448,23 +473,21 @@ class GlassSurface extends FrameLayout {
             return buffers[published];
         }
 
-        private void drawScene(View view, int alpha) {
+        private void drawScene(Canvas canvas, View view) {
             view.getLocationInWindow(sourcePosition);
             if (view == source) sourceBottom = sourcePosition[1] + view.getHeight();
-            if (alpha == 0) return;
             int restore = canvas.save();
+            canvas.scale(scale, scale);
             canvas.translate(sourcePosition[0] - anchorPosition[0] + margin,
                     sourcePosition[1] - anchorPosition[1] + margin);
-            if (alpha < 255) canvas.saveLayerAlpha(null, alpha);
             view.draw(canvas);
             canvas.restoreToCount(restore);
         }
     }
 
     private static void blurLines(int[] input, int[] output, int length, int lines,
-            int step, int stride, int radius) {
+            int step, int stride, int radius, int[] average) {
         int last = length - 1;
-        int divisor = radius * 2 + 1;
         for (int row = 0; row < lines; row++) {
             int start = row * stride;
             int first = input[start];
@@ -478,7 +501,7 @@ class GlassSurface extends FrameLayout {
                 blue += color & 255;
             }
             for (int i = 0, index = start; i < length; i++, index += step) {
-                output[index] = 0xff000000 | ((red / divisor) << 16) | ((green / divisor) << 8) | blue / divisor;
+                output[index] = 0xff000000 | (average[red] << 16) | (average[green] << 8) | average[blue];
                 int leaving = input[start + Math.max(0, i - radius) * step];
                 int entering = input[start + Math.min(last, i + radius + 1) * step];
                 red += ((entering >> 16) & 255) - ((leaving >> 16) & 255);

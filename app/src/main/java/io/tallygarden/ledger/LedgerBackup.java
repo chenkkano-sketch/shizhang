@@ -48,7 +48,9 @@ final class LedgerBackup {
         String key = Long.toString(id);
         JSONObject saved = transactions == null ? null : transactions.optJSONObject(key);
         JSONObject raw = before == null || !receiptTextMatches(saved, before) ? null : saved.optJSONObject("raw");
-        if (raw == null && merchant.isEmpty() && remark.equals(after.note)) return false;
+        // A literal remark can look like a legacy merchant. Keep it explicit when clearing the platform.
+        boolean clearedPlatform = before != null && !before.appName.isEmpty() && after.appName.isEmpty();
+        if (raw == null && merchant.isEmpty() && remark.equals(after.note) && !clearedPlatform) return false;
         if (raw == null) {
             raw = new JSONObject();
             saved = new JSONObject().put("raw", raw);
@@ -157,7 +159,9 @@ final class LedgerBackup {
             Set<String> debtIds = externalIds(array(root, "debts", MAX_RULES, false), "负债");
             JSONArray quick = array(root, "quick", MAX_RULES, false);
             for (int index = 0; index < quick.length(); index++) {
-                boundRow(quick.getJSONObject(index), MAX_ROW_BYTES, "随手记");
+                JSONObject template = quick.getJSONObject(index);
+                boundRow(template, MAX_ROW_BYTES, "随手记");
+                validateApp(template);
             }
             Map<String, Set<LocalDate>> skipped = originalSkips(
                     array(root, "autoSkip", MAX_TRANSACTIONS, false), array(root, "manualPaid", MAX_TRANSACTIONS, false));
@@ -371,6 +375,9 @@ final class LedgerBackup {
             JSONObject metadata = new JSONObject().put("base", source.cents).put("native", source.nativeCents)
                     .put("account", source.accountCents).put("note", source.note)
                     .put("category", source.category).put("date", source.date.toString());
+            if (!source.appName.isEmpty()) {
+                metadata.put("appName", source.appName).put("appIcon", source.appIcon);
+            }
             if (destination != null) {
                 if (source.account == destination.account && source.account != Ledger.UNASSIGNED_ACCOUNT) {
                     throw invalid("转账的两个账户不能相同");
@@ -625,6 +632,15 @@ final class LedgerBackup {
         }
     }
 
+    private static void validateApp(JSONObject row) throws JSONException, IOException {
+        String name = optional(row, "appName", 48);
+        String icon = optional(row, "appIcon", 80);
+        if (name.isEmpty() && icon.isEmpty()) return;
+        if (!FrequentApps.validName(name) || !FrequentApps.validIconKey(icon)) {
+            throw invalid("消费平台的名称或图标无效");
+        }
+    }
+
     private static List<Ledger.Entry> readEntries(JSONArray txns, JSONObject nativeRows,
             Map<String, Ledger.Account> accounts, Map<String, Ledger.Rule> rules, Set<String> debts,
             SourceRates conversion, JsonRows source) throws JSONException, IOException {
@@ -671,8 +687,10 @@ final class LedgerBackup {
             if (!debt.isEmpty() && !debts.contains(debt)) throw invalid("还款流水引用了缺失负债");
             long id = index * 2L + 1L;
             long group = transfer ? index + 1L : 0;
+            validateApp(nativeRow);
             entries.add(new Ledger.Entry(id, baseAmount, account.id, rule == null ? 0 : rule.id, entryDate,
-                    category, memo, time.toLocalTime(), group, nativeAmount, nativeCurrency, effectiveAmount));
+                    category, memo, time.toLocalTime(), group, nativeAmount, nativeCurrency, effectiveAmount,
+                    transfer ? "" : receiptField(nativeRow, "appName"), transfer ? "" : receiptField(nativeRow, "appIcon")));
             source.txns.put(Long.toString(id), retainedRow(row, memo, category));
 
             String target = optional(row, "toAccountId", 160);

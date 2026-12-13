@@ -35,7 +35,11 @@ final class ThemeColors {
     }
 
     static int text(Context context, int color) {
-        if (!dark(context)) return color;
+        return text(dark(context), color);
+    }
+
+    static int text(boolean dark, int color) {
+        if (!dark) return color;
         int rgb = color & 0x00ffffff;
         if (rgb == 0x000966e9 || rgb == 0x000964e8 || rgb == 0x00006be8) return retainAlpha(color, 0x005b9dff);
         int brightness = max(color);

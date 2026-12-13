@@ -2,7 +2,9 @@ package io.tallygarden.ledger;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
@@ -12,6 +14,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -116,8 +119,8 @@ final class DebtPages {
             "NT$ 新台币", "JP¥ 日元", "₩ 韩元", "CA$ 加拿大元", "₺ 土耳其里拉"};
     private static final String[] SYMBOLS = {"¥", "$", "€", "£", "HK$", "NT$", "JP¥", "₩", "CA$", "₺"};
     private static final String[] ASSETS = {"USDT", "USDC", "BTC", "ETH", "SOL", "BNB"};
-    private static final String[] BADGES = {"", "payment", "alipay", "bank", "person", "bag", "money"};
-    private static final String[] BADGE_NAMES = {"按类型", "信用卡", "支付宝", "银行", "个人", "购物", "金额"};
+    private static final String[] BADGES = {"", "payment", "jd", "huabei", "alipay", "bank", "person", "bag", "money"};
+    private static final String[] BADGE_NAMES = {"自动", "信用卡", "京东", "花呗", "支付宝", "银行", "个人", "购物", "金额"};
 
     private final Activity host;
     private final List<Debt> debts;
@@ -160,12 +163,14 @@ final class DebtPages {
             return;
         }
         LinearLayout section = vertical();
-        padding(section, 16, 4, 16, 5);
+        padding(section, 16, 20, 16, 5);
         add(parent, section, 0);
         List<Debt> active = active();
         String overview = active.isEmpty() ? "查看" : active.size() + " 笔 · 还欠 " + money(totalRemaining(active), base, false);
         boolean approximate = missingRates(active);
-        heading(section, "欠款", overview + (approximate ? " +" : "") + " ›", actions::openList, 0);
+        TextView title = text("欠款", 22, INK, ReferenceAssets.text(host, 700));
+        LinearLayout header = heading(section, title, overview + (approximate ? " +" : "") + " ›", 0);
+        header.setOnClickListener(view -> actions.openList());
         if (active.isEmpty()) {
             LinearLayout empty = card();
             empty.addView(text("记一笔欠款", 16, INK, MEDIUM));
@@ -199,11 +204,13 @@ final class DebtPages {
         invite.setMinimumHeight(dp(96));
         invite.setOnClickListener(view -> edit(null));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(dp(16), dp(18), dp(16), 0);
+        params.setMargins(dp(16), dp(24), dp(16), 0);
         parent.addView(invite, params);
     }
 
     void list(LinearLayout parent, Runnable back) {
+        parent.setClipChildren(false);
+        parent.setClipToPadding(false);
         padding(parent, 16, 10, 16, 26);
         toolbar(parent, "欠款", back, "plus", "记一笔欠款", () -> edit(null), false);
         List<Debt> active = active();
@@ -253,7 +260,7 @@ final class DebtPages {
         }
         add(parent, summary, 20);
 
-        heading(parent, "还没还清", active.size() + " 笔", null, 23);
+        heading(parent, "还没还清", active.size() + " 笔", 23);
         if (active.isEmpty()) {
             LinearLayout empty = card();
             empty.addView(text("目前没有欠款", 15, MUTED, null));
@@ -264,7 +271,7 @@ final class DebtPages {
         List<Debt> repaid = new ArrayList<>();
         for (Debt debt : debts) if (debt.remaining() == 0) repaid.add(debt);
         if (!repaid.isEmpty()) {
-            heading(parent, "已还清", repaid.size() + " 笔", null, 23);
+            heading(parent, "已还清", repaid.size() + " 笔", 23);
             for (Debt debt : repaid) ticket(parent, debt, 11);
         }
     }
@@ -308,7 +315,7 @@ final class DebtPages {
         if (!history.isEmpty()) {
             long total = history.stream().mapToLong(payment -> payment.amount).sum();
             heading(parent, "还款记录", history.size() + " 笔 · "
-                    + ThemeColors.mask(host, money(total, debt.currency, true)), null, 25);
+                    + ThemeColors.mask(host, money(total, debt.currency, true)), 25);
             for (BookExtras.DebtPayment payment : history) {
                 String account = payment.entry == null ? null : paymentAccount(payment.entry.account);
                 Runnable open = payment.entry == null ? null : () -> actions.openPayment(payment.entry);
@@ -388,7 +395,9 @@ final class DebtPages {
     }
 
     static int accent(Debt debt) {
-        if (debt.name.contains("花呗") || debt.icon.equals("alipay")) return 0xff0065ee;
+        String mark = badgeMark(debt);
+        if ("jd".equals(mark)) return 0xffe72345;
+        if ("huabei".equals(mark) || "alipay".equals(mark)) return 0xff1677ff;
         switch (debt.kind) {
             case CREDIT: return 0xff496dd9;
             case INSTALLMENT: return 0xffe34779;
@@ -399,8 +408,9 @@ final class DebtPages {
     }
 
     static String badgeMark(Debt debt) {
-        if (debt.name.contains("花呗") || debt.icon.equals("alipay")) return "alipay";
         if (!debt.icon.isEmpty()) return debt.icon;
+        if (debt.name.contains("花呗")) return "huabei";
+        if (debt.name.contains("京东") || debt.name.contains("白条")) return "jd";
         switch (debt.kind) {
             case CREDIT: return "payment";
             case INSTALLMENT: return "bag";
@@ -408,6 +418,11 @@ final class DebtPages {
             case PERSONAL: return "person";
             default: return "money";
         }
+    }
+
+    static Bitmap badgeLogo(Context context, String mark) {
+        return "jd".equals(mark) || "huabei".equals(mark) || "alipay".equals(mark)
+                ? ReferenceAssets.brand(context, mark) : null;
     }
 
     private static String symbol(String currency) {
@@ -485,7 +500,6 @@ final class DebtPages {
             form.addView(caption("类型"));
             choice(form, TYPE_NAMES, kindIndex(), index -> {
                 kind = TYPES[index];
-                icon = "";
                 refresh();
             }, 10);
             EditText name = input("名称，比如「花呗」「京东白条」", title);
@@ -525,10 +539,19 @@ final class DebtPages {
             add(form, scheduleFields, 0);
             renderSchedule();
             add(form, caption("图标"), 16);
-            choice(form, BADGE_NAMES, Math.max(0, java.util.Arrays.asList(BADGES).indexOf(icon)), index -> {
+            Wrap badges = choice(form, BADGE_NAMES, Math.max(0, java.util.Arrays.asList(BADGES).indexOf(icon)), index -> {
                 icon = BADGES[index];
                 refresh();
             }, 10);
+            for (int i = 0; i < BADGES.length; i++) {
+                Bitmap logo = badgeLogo(host, BADGES[i]);
+                if (logo == null) continue;
+                BitmapDrawable image = new BitmapDrawable(host.getResources(), logo);
+                image.setBounds(0, 0, dp(20), dp(20));
+                TextView chip = (TextView) badges.getChildAt(i);
+                chip.setCompoundDrawablesRelative(image, null, null, null);
+                chip.setCompoundDrawablePadding(dp(6));
+            }
             add(form, caption("备注"), 16);
             EditText memo = input("比如：每月 20 日扣款", note);
             add(form, memo, 10, 52);
@@ -827,8 +850,8 @@ final class DebtPages {
         private final boolean form;
         private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final TextPaint letters = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final Path left = ticketLeft();
-        private final Path right = ticketRight();
+        private Path left, right;
+        private float scale, join, stubWidth;
         private Debt debt;
 
         Ticket(Debt debt, boolean form) {
@@ -845,9 +868,23 @@ final class DebtPages {
         }
 
         @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            // Widen the paper and text columns without changing the icon or text proportions.
+            scale = Math.min(h / 85f, w / 288f);
+            if (scale <= 0) return;
+            float width = w / scale;
+            stubWidth = Math.max(106, Math.min(156, width * 106 / 328));
+            join = width - stubWidth;
+            left = ticketLeft(join);
+            right = ticketRight(stubWidth);
+        }
+
+        @Override
         protected void onDraw(Canvas canvas) {
+            if (scale <= 0) return;
             int save = canvas.save();
-            canvas.scale(getWidth() / 328f, getHeight() / 85f);
+            canvas.translate(0, (getHeight() - 85 * scale) / 2);
+            canvas.scale(scale, scale);
             int color = accent(debt);
             brush.setColor(ThemeColors.surface(host, WHITE));
             brush.setShadowLayer(9, 0, 3.5f, 0x2e000000);
@@ -855,63 +892,71 @@ final class DebtPages {
             brush.clearShadowLayer();
 
             int tip = canvas.save();
-            canvas.rotate(1.45f, 222, 0);
+            canvas.translate(join, 0);
+            canvas.rotate(1.45f);
             int end = ThemeColors.dark(host) ? blend(0xff25252a, color, .2f) : blend(0xfffbfbfc, color, .105f);
             int start = ThemeColors.dark(host) ? blend(0xff212124, color, .12f) : blend(0xffffffff, color, .055f);
             brush.setShadowLayer(7, 1, 3, 0x24000000);
-            brush.setShader(new LinearGradient(221, 9, 328, 73, start, end, Shader.TileMode.CLAMP));
+            brush.setShader(new LinearGradient(-1, 9, stubWidth, 73, start, end, Shader.TileMode.CLAMP));
             canvas.drawPath(right, brush);
             brush.setShader(null);
             brush.clearShadowLayer();
             String value = ThemeColors.mask(host, money(debt.remaining(), debt.currency, true));
-            write(canvas, letters, value, 275, 39, 17, themeInk(), BLACK, Paint.Align.CENTER, 96);
+            write(canvas, letters, value, stubWidth / 2, 39, 17, themeInk(), BLACK, Paint.Align.CENTER, stubWidth - 10);
             String total = form && debt.amount == 0 ? "还欠" : "共 " + money(debt.amount, debt.currency, false);
-            write(canvas, letters, ThemeColors.mask(host, total), 275, 61, 13, ThemeColors.text(host, MUTED),
-                    null, Paint.Align.CENTER, 96);
+            write(canvas, letters, ThemeColors.mask(host, total), stubWidth / 2, 61, 13, ThemeColors.text(host, MUTED),
+                    null, Paint.Align.CENTER, stubWidth - 10);
             canvas.restoreToCount(tip);
 
             drawBadge(canvas, brush, 14, 16, 48, color, badgeMark(debt));
+            float textStart = 74, textEnd = join - 17;
             String name = debt.name.isEmpty() ? "欠谁的、什么钱" : debt.name;
-            write(canvas, letters, name, 74, 30, 16, themeInk(), MEDIUM, Paint.Align.LEFT, 131);
+            write(canvas, letters, name, textStart, 30, 16, themeInk(), MEDIUM, Paint.Align.LEFT, textEnd - textStart);
             String due = form && debt.amount == 0
                     ? kindName(debt.kind) + " · 每月还，选还款日"
                     : dueText(debt);
-            write(canvas, letters, ThemeColors.mask(host, due), 74, 52, 11.7f,
-                    ThemeColors.text(host, MUTED), null, Paint.Align.LEFT, 131);
+            due = ThemeColors.mask(host, due);
+            letters.setTypeface(null);
+            letters.setTextSize(11.7f);
+            int divider = due.indexOf(" · ");
+            if (divider > 0 && letters.measureText(due) > textEnd - textStart) due = due.substring(0, divider);
+            float dueSize = letters.measureText(due) > textEnd - textStart ? 10f : 11.7f;
+            write(canvas, letters, due, textStart, 52, dueSize,
+                    ThemeColors.text(host, MUTED), null, Paint.Align.LEFT, textEnd - textStart);
             if (!form || debt.amount > 0) {
                 float progress = debt.amount == 0 ? 0 : Math.min(1, (float) debt.paid / debt.amount);
-                drawProgress(canvas, brush, 74, 63.5f, 205, 67.5f, progress, color);
+                drawProgress(canvas, brush, textStart, 63.5f, textEnd, 67.5f, progress, color);
             }
             canvas.restoreToCount(save);
         }
     }
 
-    private static Path ticketLeft() {
+    private static Path ticketLeft(float join) {
         Path path = new Path();
         path.moveTo(20, 0);
-        path.lineTo(220, 0);
-        for (int y = 2; y < 80; y += 3) path.lineTo(y % 2 == 0 ? 219 : 222, y);
-        path.lineTo(218, 80);
+        path.lineTo(join - 2, 0);
+        for (int y = 2; y < 80; y += 3) path.lineTo(y % 2 == 0 ? join - 3 : join, y);
+        path.lineTo(join - 4, 80);
         path.lineTo(20, 80);
         path.arcTo(0, 40, 40, 80, 90, 90, false);
         path.lineTo(0, 20);
         path.arcTo(0, 0, 40, 40, 180, 90, false);
         path.close();
-        cutNotches(path, 222, 0, 80, 6.7f);
+        cutNotches(path, join, 0, 80, 6.7f);
         return path;
     }
 
-    private static Path ticketRight() {
+    private static Path ticketRight(float width) {
         Path path = new Path();
-        path.moveTo(222, 0);
-        path.lineTo(308, 0);
-        path.arcTo(288, 0, 328, 40, -90, 90, false);
-        path.lineTo(328, 60);
-        path.arcTo(288, 40, 328, 80, 0, 90, false);
-        path.lineTo(222, 80);
-        for (int y = 77; y > 0; y -= 3) path.lineTo(y % 2 == 0 ? 223 : 226, y);
+        path.moveTo(0, 0);
+        path.lineTo(width - 20, 0);
+        path.arcTo(width - 40, 0, width, 40, -90, 90, false);
+        path.lineTo(width, 60);
+        path.arcTo(width - 40, 40, width, 80, 0, 90, false);
+        path.lineTo(0, 80);
+        for (int y = 77; y > 0; y -= 3) path.lineTo(y % 2 == 0 ? 1 : 4, y);
         path.close();
-        cutNotches(path, 221, 0, 80, 6.8f);
+        cutNotches(path, -1, 0, 80, 6.8f);
         return path;
     }
 
@@ -943,7 +988,9 @@ final class DebtPages {
         @Override
         protected void onDraw(Canvas canvas) {
             int save = canvas.save();
-            canvas.scale(getWidth() / 200f, getHeight() / 306f);
+            float scale = Math.min(getWidth() / 200f, getHeight() / 306f);
+            canvas.translate((getWidth() - 200 * scale) / 2, (getHeight() - 306 * scale) / 2);
+            canvas.scale(scale, scale);
             brush.setColor(ThemeColors.surface(host, 0xfff8fbfb));
             brush.setShadowLayer(20, 0, 7, 0x27001b20);
             canvas.drawPath(outline, brush);
@@ -989,7 +1036,8 @@ final class DebtPages {
             float wholeWidth = letters.measureText(whole);
             float total = signWidth + wholeWidth + fractionWidth;
             int save = canvas.save();
-            canvas.scale(Math.min(1, 177 / total), 1, 100, 248);
+            float scale = Math.min(1, 177 / total);
+            canvas.scale(scale, scale, 100, 235);
             float left = 100 - total / 2;
             letters.setTextSize(21);
             canvas.drawText(sign, left, 248, letters);
@@ -1007,6 +1055,17 @@ final class DebtPages {
         canvas.drawRoundRect(left, top, left + size, top + size, size * .24f, size * .24f, paint);
         paint.clearShadowLayer();
         float inset = size * .069f;
+        Bitmap logo = badgeLogo(host, mark);
+        if (logo != null) {
+            RectF bounds = new RectF(left + inset, top + inset, left + size - inset, top + size - inset);
+            Path clip = new Path();
+            clip.addRoundRect(bounds, size * .18f, size * .18f, Path.Direction.CW);
+            int state = canvas.save();
+            canvas.clipPath(clip);
+            canvas.drawBitmap(logo, null, bounds, paint);
+            canvas.restoreToCount(state);
+            return;
+        }
         paint.setShader(new LinearGradient(left, top, left + size, top + size,
                 blend(accent, Color.WHITE, .12f), accent, Shader.TileMode.CLAMP));
         canvas.drawRoundRect(left + inset, top + inset, left + size - inset, top + size - inset,
@@ -1241,14 +1300,21 @@ final class DebtPages {
         return glass;
     }
 
-    private void heading(LinearLayout parent, String title, String value, Runnable click, int margin) {
+    private void heading(LinearLayout parent, String title, String value, int margin) {
+        heading(parent, text(title, 18, INK, BOLD), value, margin);
+    }
+
+    private LinearLayout heading(LinearLayout parent, TextView title, String value, int margin) {
         LinearLayout row = horizontal();
         padding(row, 4, 0, 4, 0);
-        TextView name = text(title, 18, INK, BOLD);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(text(value, 15, MUTED, null));
-        if (click != null) row.setOnClickListener(view -> click.run());
+        row.addView(title);
+        TextView detail = text(value, 15, MUTED, null);
+        detail.setGravity(Gravity.END);
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(0, -2, 1);
+        bounds.setMarginStart(dp(10));
+        row.addView(detail, bounds);
         add(parent, row, margin);
+        return row;
     }
 
     private void actionButton(LinearLayout parent, String icon, String value, Runnable click, int gap) {

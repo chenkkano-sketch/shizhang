@@ -495,15 +495,19 @@ final class ReportInsights {
 
     private Place place(Ledger.Entry entry, Ledger.Rule rule, JSONObject originalRows) {
         JSONObject raw = ReceiptPresentation.retained(entry, originalRows);
-        String brand = raw == null ? ReferenceAssets.entryMerchant(context, entry.note) : stringValue(raw, "merchant");
+        String brand = raw == null ? (entry.appName.isEmpty() ? ReferenceAssets.entryMerchant(context, entry.note) : "")
+                : stringValue(raw, "merchant");
         String title = raw == null ? "" : stringValue(raw, "title");
         String remark = raw == null ? ReferenceAssets.entryRemark(entry.note, brand) : stringValue(raw, "note");
         if (rule != null) return new Place("rule:" + rule.id, rule.name, rule.service.isEmpty() ? brand : rule.service, remark);
         if (!brand.isEmpty()) {
-            String brandName = ReferenceAssets.brandTitle(brand);
+            String brandName = ReferenceAssets.merchantTitle(context, brand);
             if (brandName.equals("美团外卖")) brandName = "美团";
             if (brandName.equals("盒马鲜生")) brandName = "盒马";
             return new Place("brand:" + brandName, brandName, brand, remark);
+        }
+        if (!entry.appName.isEmpty()) {
+            return new Place("platform:" + entry.appName, entry.appName + "（平台）", entry.appName, remark);
         }
         String label = (title.isEmpty() ? remark : title).trim();
         return new Place("text:" + label, label, "", remark);
@@ -517,10 +521,10 @@ final class ReportInsights {
     private static int placeColor(String brand, int fallback) {
         switch (ReferenceAssets.brandTitle(brand)) {
             case "Claude": return 0xffbb4e2e;
-            case "山姆会员店": return 0xff006b95;
+            case "山姆会员超市": case "山姆会员店": return 0xff006b95;
             case "海底捞": return 0xffe82e26;
             case "美团外卖": return 0xff8d7206;
-            case "盒马鲜生": return 0xff197ca4;
+            case "盒马": case "盒马鲜生": return 0xff197ca4;
             case "京东": return 0xffe7281b;
             default: return fallback;
         }
@@ -750,7 +754,7 @@ final class ReportInsights {
 
         Mark(String brand, String glyph, int ink, int tile, int radius) {
             super(context);
-            logo = brand.isEmpty() ? null : ReferenceAssets.brand(context, brand);
+            logo = brand.isEmpty() ? null : ReferenceAssets.merchantIcon(context, brand);
             this.glyph = glyph;
             this.ink = ink;
             this.tile = tile;

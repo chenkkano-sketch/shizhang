@@ -1131,32 +1131,56 @@ final class LedgerPages {
         private final int track = ThemeColors.dark(context) ? 0xff28282a : 0xfff5f5f5;
         private final RectF column = new RectF();
         private final Path forecastOutline = new Path();
-        private final YearMonth start;
         private final int slots;
         private final boolean monthly;
         private final boolean darkMonth;
-        private final CashflowTotals[] values;
-        private final BigDecimal[] future;
+        private final double[] expenses, incomes, forecast;
+        private final String[] amounts, months;
+        private final Typeface numbers = ReferenceAssets.numbers(context, 700);
+        private final Typeface regular = ReferenceAssets.text(context, 400);
+        private final Typeface bold = ReferenceAssets.text(context, 700);
+        private final int ink = ThemeColors.text(context, INK), muted = ThemeColors.text(context, MUTED);
         private final double peak;
         private ValueAnimator animator;
         private float rise = 1;
 
         HistoryChart(YearMonth start, int slots, boolean monthly) {
             super(context);
-            this.start = start;
             this.slots = slots;
             this.monthly = monthly;
             darkMonth = monthly && ThemeColors.dark(context);
-            values = new CashflowTotals[slots];
-            future = new BigDecimal[slots];
+            expenses = new double[slots];
+            incomes = new double[slots];
+            forecast = new double[slots];
+            amounts = new String[slots];
+            months = new String[slots];
+            // Bucket the displayed history in a single pass. Only the bar heights
+            // change during the animation, so calculate labels and FX just once.
+            CashflowTotals[] values = new CashflowTotals[slots];
+            for (int i = 0; i < slots; i++) values[i] = new CashflowTotals(displayRates);
+            for (Ledger.Entry entry : entries) {
+                int index = (entry.date.getYear() - start.getYear()) * 12
+                        + entry.date.getMonthValue() - start.getMonthValue();
+                if (index >= 0 && index < slots) values[index].accept(entry);
+            }
             double largest = 1;
             LocalDate today = LocalDate.now();
+            boolean showAmounts = monthly && !ThemeColors.hidden(context);
             for (int index = 0; index < slots; index++) {
                 YearMonth period = start.plusMonths(index);
-                values[index] = new CashflowTotals(displayRates, inMonth(period));
-                future[index] = scheduledExpense(period.atDay(1), period.atEndOfMonth(), today);
-                largest = Math.max(largest, Math.max(values[index].income.doubleValue(),
-                        values[index].expense.doubleValue() + future[index].doubleValue()));
+                BigDecimal future = scheduledExpense(period.atDay(1), period.atEndOfMonth(), today);
+                CashflowTotals sums = values[index];
+                expenses[index] = sums.expense.doubleValue();
+                incomes[index] = sums.income.doubleValue();
+                forecast[index] = future.doubleValue();
+                largest = Math.max(largest, Math.max(incomes[index], expenses[index] + forecast[index]));
+                months[index] = period.getMonthValue() + "月";
+                if (showAmounts && (sums.expense.signum() > 0 || future.signum() > 0)) {
+                    long visible = displayRates.displayCents(sums.expense.add(future), displayCurrency);
+                    amounts[index] = visible >= 1_000_000
+                            ? String.format(Locale.US, "%.1f万", visible / 1_000_000.0)
+                            : String.format(Locale.US, "%,.0f", BigDecimal.valueOf(visible, 2));
+                }
             }
             peak = largest;
             setContentDescription(monthly ? "近六个月的收支柱形图" : "一至十二月的收支柱形图");
@@ -1189,20 +1213,19 @@ final class LedgerPages {
             paint.setTextAlign(Paint.Align.CENTER);
             for (int index = 0; index < slots; index++) {
                 float x = (index + .18f) * cell;
-                CashflowTotals sums = values[index];
                 boolean active = !monthly || index == slots - 1;
                 paint.setColor(track);
                 canvas.drawRoundRect(x, end - high, x + bar, end, rounding, rounding, paint);
-                float spendTop = end - (float) (high * sums.expense.doubleValue() / peak * rise);
-                float futureTop = spendTop - (float) (high * future[index].doubleValue() / peak * rise);
-                float incomeTop = end - (float) (high * sums.income.doubleValue() / peak * rise);
-                boolean hasForecast = future[index].signum() > 0;
+                float spendTop = end - (float) (high * expenses[index] / peak * rise);
+                float futureTop = spendTop - (float) (high * forecast[index] / peak * rise);
+                float incomeTop = end - (float) (high * incomes[index] / peak * rise);
+                boolean hasForecast = forecast[index] > 0;
                 if (hasForecast) {
                     column.set(x, futureTop, x + bar, end);
                     paint.setColor(darkMonth ? 0xff6e8adf : 0xff8097f0);
                     drawStripes(canvas, paint, column, rounding);
                 }
-                if (sums.expense.signum() > 0) {
+                if (expenses[index] > 0) {
                     int expenseColor = darkMonth ? (active ? 0xff8088f2 : 0xff4b508f)
                             : monthly ? (active ? 0xff5b63d6 : 0xff9ea4e6) : 0xff5e60d2;
                     paint.setColor(expenseColor);
@@ -1217,31 +1240,28 @@ final class LedgerPages {
                         canvas.drawRoundRect(x, spendTop, x + bar, end, rounding, rounding, paint);
                     }
                 }
-                if (sums.income.signum() > 0) {
+                if (incomes[index] > 0) {
                     int incomeColor = darkMonth ? (active ? 0xff47b675 : 0xff34714f)
                             : monthly ? (active ? 0xff53b779 : 0xff9fd7b5) : 0xff55b37c;
                     paint.setColor(incomeColor);
                     float i = x + bar + cell * (monthly ? .035f : .08f);
                     canvas.drawRoundRect(i, incomeTop, i + income, end, income / 2, income / 2, paint);
                 }
-                if (monthly && (sums.expense.signum() > 0 || hasForecast) && !ThemeColors.hidden(context)) {
-                    paint.setColor(ThemeColors.text(context, active ? INK : MUTED));
-                    paint.setTypeface(ReferenceAssets.numbers(context, 700));
-                    long visible = displayRates.displayCents(sums.expense.add(future[index]), displayCurrency);
-                    String label = visible >= 1_000_000
-                            ? String.format(Locale.US, "%.1f万", visible / 1_000_000.0)
-                            : String.format(Locale.US, "%,.0f", BigDecimal.valueOf(visible, 2));
-                    canvas.drawText(label, x + bar / 2, futureTop - dp(5), paint);
+                if (amounts[index] != null) {
+                    paint.setColor(active ? ink : muted);
+                    paint.setTypeface(numbers);
+                    canvas.drawText(amounts[index], x + bar / 2, futureTop - dp(5), paint);
                 }
-                paint.setColor(ThemeColors.text(context, monthly && active ? INK : MUTED));
-                paint.setTypeface(ReferenceAssets.text(context, monthly && active ? 700 : 400));
-                canvas.drawText(start.plusMonths(index).getMonthValue() + "月", x + bar * .72f, getHeight() - dp(2), paint);
+                paint.setColor(monthly && active ? ink : muted);
+                paint.setTypeface(monthly && active ? bold : regular);
+                canvas.drawText(months[index], x + bar * .72f, getHeight() - dp(2), paint);
             }
         }
 
     }
 
-    void wallet(LinearLayout parent, Runnable addAccount, Consumer<Ledger.Account> editAccount, Runnable settings,
+    void wallet(LinearLayout parent, Runnable addAccount, Consumer<Ledger.Account> editAccount,
+                Consumer<List<Long>> saveOrder, Runnable settings,
                 long selectedAccount, LongConsumer selectAccount, AccountDetails.Actions detailActions,
                 List<DebtPages.Debt> debtRecords, Runnable refreshPage, Runnable refractionRefresh) {
         LocalDate today = LocalDate.now();
@@ -1315,7 +1335,10 @@ final class LedgerPages {
         netValue.setTypeface(ReferenceAssets.numbers(context, 900));
         netValue.setGravity(Gravity.CENTER_VERTICAL);
         netValue.addOnAttachStateChangeListener(new WalletTotalOnReturn(netValue, net, base, preferences));
-        WalletTotalFilm netAmount = new WalletTotalFilm(netValue, amountLabel(net, base));
+        int filmInk = ThemeColors.dark(context) ? 0xff858b96 : 0xff9a9fa9;
+        LinearLayout prompt = walletChip("滑动撕膜查看", "film", 14, filmInk, Color.TRANSPARENT, 0, false);
+        ((LinearLayout.LayoutParams) prompt.getChildAt(0).getLayoutParams()).rightMargin = dp(9);
+        WalletTotalFilm netAmount = new WalletTotalFilm(netValue, amountLabel(net, base), prompt, false);
         amount.addView(netAmount, new LinearLayout.LayoutParams(0, dp(57), 1));
         String unit = "按" + ExchangeRates.currencyName(base) + "算";
         LinearLayout mode = walletChip(unit, null, 14, MUTED,
@@ -1336,7 +1359,7 @@ final class LedgerPages {
         maskedNet.setSpan(new RelativeSizeSpan(.76f), netSymbol.length(), maskedNet.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         Runnable updateRestore = () -> restore.setVisibility(netAmount.peeled || hasPeeledCard(preferences)
                 ? View.VISIBLE : View.INVISIBLE);
-        AccountStack stack = new AccountStack(accounts, balances, nearest, shortages, rates, base, preferences, editAccount,
+        AccountStack stack = new AccountStack(accounts, balances, nearest, shortages, rates, base, preferences, editAccount, saveOrder,
                 selectedAccount, id -> {
                     selectAccount.accept(id);
                     showDetail.accept(id);
@@ -1415,7 +1438,7 @@ final class LedgerPages {
     }
 
     /** Cards and the net total share the same drag, curl, release and return motion. */
-    private abstract class PeelSurface extends FrameLayout {
+    abstract static class PeelSurface extends FrameLayout {
         private static final int FILM_RETURN_MS = 270;
         private static final int FILM_RESTORE_MS = 350;
         private static final float FILM_COMMIT_FRACTION = .615f;
@@ -1424,19 +1447,27 @@ final class LedgerPages {
         private final Runnable filmFrame = this::advanceFilm;
         private long filmStartedAt;
         private float initialPeel, initialPull;
-        final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        final int touchSlop;
+        private final float layoutScale;
         WalletArtwork.Film film;
         int peelPointer = -1;
         float startX, startY, peelProgress, pullHeight, filmDeparture = -1f;
         boolean peeled;
         private boolean mayPeel, peeling, manualRestore;
 
-        PeelSurface() {
+        PeelSurface(Context context, float layoutScale) {
             super(context);
+            this.layoutScale = layoutScale;
+            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        final int dp(float value) {
+            return Math.round(value * layoutScale * getResources().getDisplayMetrics().density);
         }
 
         abstract void drawFilmFrame();
         abstract void commitPeel(boolean remove);
+        void onPeelTap() {}
 
         final boolean beginPeel(MotionEvent event, boolean grip) {
             startX = event.getX();
@@ -1515,8 +1546,23 @@ final class LedgerPages {
                 pullHeight = Math.max(-liftLimit, Math.min(liftLimit, rise));
                 drawFilmFrame();
             }
-            if (action == MotionEvent.ACTION_UP) finishPeel(peeling && peelProgress >= FILM_COMMIT_FRACTION);
+            if (action == MotionEvent.ACTION_UP) {
+                boolean tap = mayPeel && !peeling && Math.hypot(left, rise) <= touchSlop;
+                finishPeel(peeling && peelProgress >= FILM_COMMIT_FRACTION);
+                if (tap) onPeelTap();
+            }
             return true;
+        }
+
+        final void updateGripExclusion(boolean active, int edgeSpace) {
+            if (Build.VERSION.SDK_INT < 29 || getHeight() <= 0) return;
+            if (!active) {
+                setSystemGestureExclusionRects(java.util.Collections.emptyList());
+                return;
+            }
+            int middle = getHeight() / 2;
+            setSystemGestureExclusionRects(java.util.Collections.singletonList(
+                    new Rect(getWidth() - edgeSpace - dp(22), middle - dp(23), getWidth(), middle + dp(23))));
         }
 
         private void finishPeel(boolean remove) {
@@ -1547,35 +1593,38 @@ final class LedgerPages {
     }
 
     /** A peel reveals the total for this visit only. The eye controls the saved preference. */
-    private final class WalletTotalFilm extends PeelSurface {
-        private final FrameLayout cover = new FrameLayout(context);
+    static final class WalletTotalFilm extends PeelSurface {
+        private final FrameLayout cover = new FrameLayout(getContext());
         private final Path coveredArea = new Path();
         private final CharSequence revealed;
         private final TextView amount;
         private CharSequence restingText;
         private boolean sealed;
-        private Runnable onChange;
+        private final boolean compact;
+        Runnable onChange;
 
-        WalletTotalFilm(TextView amount, CharSequence revealed) {
+        WalletTotalFilm(TextView amount, CharSequence revealed, View prompt, boolean compact) {
+            super(amount.getContext(), compact ? 1f : REFERENCE_SCALE);
+            Context context = getContext();
             this.amount = amount;
             this.revealed = revealed;
+            this.compact = compact;
             setClipChildren(false);
             addView(amount, new LayoutParams(-1, -1));
 
-            int height = dp(47), edge = dp(18);
+            int height = dp(compact ? 27 : 47), edge = dp(compact ? 9 : 18);
+            int inset = dp(compact ? 0 : 6);
             film = WalletArtwork.Film.forNetAssets(context, height, edge);
+            if (compact) film.useMiniGrip();
             cover.addView(new WalletArtwork.NetAssetCover(context), new LayoutParams(-1, -1));
-            int ink = ThemeColors.dark(context) ? 0xff858b96 : 0xff9a9fa9;
-            LinearLayout prompt = walletChip("滑动撕膜查看", "film", 14, ink, Color.TRANSPARENT, 0, false);
-            ((LinearLayout.LayoutParams) prompt.getChildAt(0).getLayoutParams()).rightMargin = dp(9);
             LayoutParams promptBounds = new LayoutParams(-2, -1, Gravity.START);
-            promptBounds.setMarginStart(dp(16));
+            promptBounds.setMarginStart(dp(compact ? 7 : 16));
             cover.addView(prompt, promptBounds);
             LayoutParams face = new LayoutParams(-1, height, Gravity.CENTER_VERTICAL);
-            face.rightMargin = dp(6) + edge;
+            face.rightMargin = inset + edge;
             addView(cover, face);
             LayoutParams layer = new LayoutParams(-1, height, Gravity.CENTER_VERTICAL);
-            layer.rightMargin = dp(6);
+            layer.rightMargin = inset;
             addView(film, layer);
             setOnClickListener(view -> {
                 if (sealed && !ThemeColors.hidden(context)) commitPeel(true);
@@ -1602,11 +1651,15 @@ final class LedgerPages {
         }
 
         @Override void commitPeel(boolean remove) {
-            if (remove && !ThemeColors.hidden(context)) {
+            if (remove && !ThemeColors.hidden(getContext())) {
                 peeled = true;
                 onChange.run();
             }
             settleFilm(peeled ? 1f : 0f, false);
+        }
+
+        @Override void onPeelTap() {
+            if (compact) performClick();
         }
 
         @Override void drawFilmFrame() {
@@ -1906,17 +1959,22 @@ final class LedgerPages {
         private static final int COMPACT_HEIGHT = 68;
         private final List<WalletCard> cards = new ArrayList<>();
         private final SharedPreferences preferences;
+        private final Consumer<List<Long>> saveOrder;
         private final LongConsumer selection;
         private final Runnable filmChanged, refractionRefresh;
         private ValueAnimator expansion;
         private int open = -1;
+        private WalletReorder.Drag drag;
+        private int dragSource, anchorOffset;
+        private float downY;
 
         AccountStack(List<Ledger.Account> accounts, Map<Long, Long> balances, Map<Long, Ledger.Occurrence> nearest,
                      Map<Long, PendingBalance> shortages, ExchangeRates rates, String base,
-                     SharedPreferences preferences, Consumer<Ledger.Account> edit, long selectedAccount,
-                     LongConsumer selection, Runnable filmChanged, Runnable refractionRefresh) {
+                     SharedPreferences preferences, Consumer<Ledger.Account> edit, Consumer<List<Long>> saveOrder,
+                     long selectedAccount, LongConsumer selection, Runnable filmChanged, Runnable refractionRefresh) {
             super(context);
             this.preferences = preferences;
+            this.saveOrder = saveOrder;
             this.selection = selection;
             this.filmChanged = filmChanged;
             this.refractionRefresh = refractionRefresh;
@@ -1928,21 +1986,78 @@ final class LedgerPages {
                 final int position = index;
                 long balance = balances.getOrDefault(account.id, 0L);
                 Long equivalent = account.currency.equals(base) ? null : convertible(rates, balance, account.currency, base);
-                WalletCard card = new WalletCard(account, balances.getOrDefault(account.id, 0L), index,
+                WalletCard card = new WalletCard(account, balance, index,
                         preferences, equivalent == null ? "" : "≈ " + money(equivalent, base),
-                        nearest.get(account.id), shortages.get(account.id), () -> toggle(position), () -> edit.accept(account),
+                        nearest.get(account.id), shortages.get(account.id), () -> toggle(position),
                         filmChanged, refractionRefresh);
+                card.setOnLongClickListener(view -> {
+                    if (view.isPressed() && cards.size() > 1 && card.startsOnHeader()) beginDrag(position);
+                    else edit.accept(account);
+                    return true;
+                });
                 FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(HEIGHT));
                 params.topMargin = dp(PEEK * index);
                 addView(card, params);
                 cards.add(card);
             }
+            layoutCards();
+        }
+
+        private void layoutCards() {
+            setMinimumHeight(0);
             for (int index = 0; index < cards.size(); index++) {
                 WalletCard card = cards.get(index);
                 CardPose position = pose(index, open);
                 applyPose(card, position);
                 card.setFocusedCard(index == open, index == open || open < 0 && index == cards.size() - 1, false);
             }
+        }
+
+        private void beginDrag(int position) {
+            if (expansion != null) expansion.cancel();
+            dragSource = position;
+            int step = dp(PEEK);
+            anchorOffset = position * step - cards.get(position).getTop();
+            // Keep the scroll range stable while showing only the account headers.
+            setMinimumHeight(Math.max(getHeight(), step * (cards.size() - 1) + dp(HEIGHT)));
+            for (int i = 0; i < cards.size(); i++) {
+                WalletCard card = cards.get(i);
+                card.setFocusedCard(false, false, false);
+                applyPose(card, new CardPose(i * step, dp(74), 0, 0f, 0f));
+            }
+            drag = new WalletReorder.Drag(this, position, step, downY, dp(88));
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            if (drag != null && anchorOffset != 0) {
+                drag.anchor(anchorOffset);
+                anchorOffset = 0;
+            }
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            if (drag == null) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) downY = event.getRawY();
+                return super.dispatchTouchEvent(event);
+            }
+            if (drag.update(event)) {
+                int target = drag.finish();
+                drag = null;
+                // Clear the card's original touch target without also opening its details.
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+                if (target == dragSource) {
+                    layoutCards();
+                } else {
+                    List<Long> order = WalletReorder.ids(accounts);
+                    order.add(target, order.remove(dragSource));
+                    saveOrder.accept(order);
+                }
+            }
+            return true;
         }
 
         private void toggle(int clicked) {
@@ -2043,6 +2158,10 @@ final class LedgerPages {
         }
 
         @Override protected void onDetachedFromWindow() {
+            if (drag != null) {
+                drag.finish();
+                drag = null;
+            }
             if (expansion != null) expansion.cancel();
             super.onDetachedFromWindow();
         }
@@ -2087,7 +2206,8 @@ final class LedgerPages {
 
         WalletCard(Ledger.Account account, long balance, int index, SharedPreferences prefs,
                    String equivalent, Ledger.Occurrence nearest, PendingBalance shortfall, Runnable toggle,
-                   Runnable edit, Runnable filmChanged, Runnable refractionRefresh) {
+                   Runnable filmChanged, Runnable refractionRefresh) {
+            super(LedgerPages.this.context, REFERENCE_SCALE);
             this.prefs = prefs;
             this.filmChanged = filmChanged;
             this.refractionRefresh = refractionRefresh;
@@ -2259,7 +2379,10 @@ final class LedgerPages {
             updateBalance();
             setContentDescription(account.name + "，" + walletAnnotation(account));
             setOnClickListener(view -> toggle.run());
-            setOnLongClickListener(view -> { edit.run(); return true; });
+        }
+
+        boolean startsOnHeader() {
+            return startY >= nameRow.getTop() - touchSlop && startY <= nameRow.getBottom() + touchSlop;
         }
 
         void restore() {
@@ -2395,14 +2518,7 @@ final class LedgerPages {
         }
 
         private void updateGestureExclusion() {
-            if (Build.VERSION.SDK_INT < 29 || getHeight() <= 0) return;
-            if (!fullCard || !filmEnabled || peeled) {
-                setSystemGestureExclusionRects(java.util.Collections.emptyList());
-                return;
-            }
-            int middle = getHeight() / 2;
-            setSystemGestureExclusionRects(java.util.Collections.singletonList(
-                    new Rect(getWidth() - edgeSpace - dp(22), middle - dp(23), getWidth(), middle + dp(23))));
+            updateGripExclusion(fullCard && filmEnabled && !peeled, edgeSpace);
         }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
@@ -3281,7 +3397,7 @@ final class LedgerPages {
     private List<Ledger.Entry> inMonth(YearMonth month) {
         List<Ledger.Entry> result = new ArrayList<>();
         for (Ledger.Entry entry : entries) {
-            if (YearMonth.from(entry.date).equals(month)) result.add(entry);
+            if (entry.date.getYear() == month.getYear() && entry.date.getMonthValue() == month.getMonthValue()) result.add(entry);
         }
         return result;
     }

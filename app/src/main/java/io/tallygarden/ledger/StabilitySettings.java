@@ -49,7 +49,7 @@ final class StabilitySettings {
                 + (isXiaomi() ? "，点锁形图标。再次点击可解锁。"
                 : "或点卡片上的应用图标，选择「锁定」或「保持打开」。部分系统不提供此功能。");
         LedgerModal modal = instructions(host, "应用后台锁定", steps);
-        if (AutoBooking.enabled(host) && AutoBooking.serviceEnabled(host)) {
+        if (AutoBooking.anyEnabled(host) && AutoBooking.serviceEnabled(host)) {
             modal.actions("知道了", "打开最近任务", false, () -> {
                 modal.dismiss();
                 if (!AutoBookingService.openRecents()) {

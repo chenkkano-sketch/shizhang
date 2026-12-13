@@ -98,8 +98,9 @@ final class BookExtras {
             result.add(new QuickPages.Template(row.optString("id"), row.optString("name"),
                     cents(row, "amount"), row.optString("currency", "CNY"), category,
                     row.has("methodId") && row.isNull("methodId") ? Ledger.UNASSIGNED_ACCOUNT
-                            : localAccount(row.optString("methodId")), merchantLabel(row.optString("merchant", "")),
-                    categoryId, row.toString()));
+                            : localAccount(row.optString("methodId")), merchantLabel(row),
+                    categoryId, row.isNull("appName") ? "" : row.optString("appName"),
+                    row.isNull("appIcon") ? "" : row.optString("appIcon"), row.toString()));
         }
         return result;
     }
@@ -162,6 +163,16 @@ final class BookExtras {
                     .put("category", item.categoryId).put("methodId",
                             item.accountId == Ledger.UNASSIGNED_ACCOUNT ? JSONObject.NULL : accountId(item.accountId))
                     .put("merchant", item.merchant.equals("瑞幸咖啡") ? "luckin" : item.merchant);
+            if (item.appName.isEmpty()) {
+                row.remove("appName");
+                row.remove("appIcon");
+            } else {
+                row.put("appName", item.appName).put("appIcon", item.appIcon);
+            }
+            // Older backups use "luckin" as the identifier for 瑞幸咖啡. A literal user name
+            // needs an explicit label so editing or reordering the template won't change it.
+            if ("luckin".equals(item.merchant)) row.put("replicaMerchantName", item.merchant);
+            else row.remove("replicaMerchantName");
             if (item.category.equals(LedgerBackup.categoryLabel(item.categoryId))) row.remove("replicaCategoryName");
             else row.put("replicaCategoryName", item.category);
             values.put(row);
@@ -198,8 +209,13 @@ final class BookExtras {
             String currency = raw.optString("currency", "CNY");
             long principal = cents(raw, "amount");
             long paid = paymentTotal(external, currency) + cents(raw, "replicaAdjust");
-            result.add(new DebtPages.Debt(id, raw.optString("name", "欠款"), kind(raw.optString("kind")),
-                    currency, raw.optString("icon"), raw.optString("note"), principal,
+            String name = raw.optString("name", "欠款");
+            String icon = raw.optString("icon");
+            // Older sample debts used the Alipay mark before Huabei had its own icon.
+            if (("demo-debt-huabei".equals(external) || "demo-credit".equals(external))
+                    && "花呗".equals(name) && "alipay".equals(icon) && !raw.has("replicaId")) icon = "huabei";
+            result.add(new DebtPages.Debt(id, name, kind(raw.optString("kind")),
+                    currency, icon, raw.optString("note"), principal,
                     Math.max(0, Math.min(principal, paid)), cents(raw, "monthly"), raw.optInt("dueDay", 0),
                     parseDay(raw.optString("dueDate")), parseDay(raw.optString("createdAt"))));
         }
@@ -426,7 +442,7 @@ final class BookExtras {
                     .put("currency", "CNY").put("icon", "bank").put("amount", 18000).put("replicaAdjust", 7500)
                     .put("dueDay", 20).put("monthly", 1500).put("createdAt", today.minusMonths(5).toString()));
             sample.put(new JSONObject().put("id", "demo-credit").put("name", "花呗").put("kind", "consumer")
-                    .put("currency", "CNY").put("icon", "alipay").put("amount", 2460).put("replicaAdjust", 820)
+                    .put("currency", "CNY").put("icon", "huabei").put("amount", 2460).put("replicaAdjust", 820)
                     .put("dueDay", 10).put("monthly", 820).put("createdAt", today.minusMonths(1).toString()));
             sample.put(new JSONObject().put("id", "demo-friend").put("name", "小林").put("kind", "person")
                     .put("currency", "CNY").put("icon", "person").put("amount", 3000).put("replicaAdjust", 1000)
@@ -571,7 +587,8 @@ final class BookExtras {
         return raw.isEmpty() ? "other" : raw;
     }
 
-    private static String merchantLabel(String merchant) {
-        return merchant.equals("luckin") ? "瑞幸咖啡" : merchant;
+    private static String merchantLabel(JSONObject row) {
+        String merchant = row.isNull("merchant") ? "" : row.optString("merchant", "");
+        return merchant.equals("luckin") ? row.optString("replicaMerchantName", "瑞幸咖啡") : merchant;
     }
 }

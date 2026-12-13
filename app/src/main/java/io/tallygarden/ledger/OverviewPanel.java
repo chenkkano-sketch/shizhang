@@ -6,12 +6,14 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -53,7 +55,6 @@ final class OverviewPanel extends LinearLayout {
         void quickManager();
         void amountVisibility();
         void wallet(long accountId);
-        void toggleAccountAmount(long accountId);
         void report();
         void bills();
         void calendar();
@@ -481,12 +482,17 @@ final class OverviewPanel extends LinearLayout {
                 if (!account.trackBalance || needsFunds != (shortage != null)
                         || (!needsFunds && account.isCredit())) continue;
                 LayoutParams size = new LayoutParams(0, dp(120), 1);
-                if (row.getChildCount() > 0) size.leftMargin = dp(12);
+                // The card owns the 8 dp projecting grip, so touches on the tab reach the film.
+                if (row.getChildCount() > 0) size.leftMargin = dp(4);
                 row.addView(highlight(account, index, projection.balances.get(account.id), shortage, current,
                         display, actions), size);
             }
         }
-        if (row.getChildCount() > 0) addInset(row, 16, 13, -2);
+        if (row.getChildCount() > 0) {
+            LayoutParams bounds = new LayoutParams(-1, -2);
+            bounds.setMargins(dp(16), dp(13), dp(8), 0);
+            addView(row, bounds);
+        }
     }
 
     private View highlight(Ledger.Account account, int index, long balance, LedgerPages.PendingBalance shortage,
@@ -502,25 +508,12 @@ final class OverviewPanel extends LinearLayout {
         int ink = pale ? 0xff2c3850 : Color.WHITE;
         int soft = pale ? 0xff647287 : 0xf1ffffff;
         int radius = dp(25);
-        FrameLayout highlight = new FrameLayout(context);
-        highlight.setClipChildren(false);
-        highlight.setClipToPadding(false);
+        AccountHighlight highlight = new AccountHighlight(context, account.id, display, palette, radius);
         highlight.setOnClickListener(v -> actions.wallet(account.id));
-        WalletArtwork.shadow(highlight, radius, 0, dp(5), dark ? Color.BLACK : palette.surface[1]);
-        WalletArtwork.Card artwork = new WalletArtwork.Card(context, palette, radius, 0);
-        highlight.addView(artwork, new FrameLayout.LayoutParams(-1, -1));
-
-        boolean filmEnabled = WalletArtwork.Film.enabled(context) && !ThemeColors.hidden(context);
-        int gripSpace = dp(8);
-        WalletArtwork.Film film = new WalletArtwork.Film(context, radius, gripSpace, palette.surface[1]);
-        film.useMiniGrip();
-        film.update(0f, 0f, true, -1f);
-        FrameLayout.LayoutParams filmBounds = new FrameLayout.LayoutParams(-1, -1);
-        filmBounds.rightMargin = -gripSpace;
-        highlight.addView(film, filmBounds);
+        WalletArtwork.shadow(highlight, radius, dp(8), dp(5), dark ? Color.BLACK : palette.surface[1]);
 
         LinearLayout content = vertical();
-        pad(content, 14, 14, 12, 12);
+        pad(content, 14, 14, 20, 12);
         highlight.addView(content, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout identity = line();
         ImageView emblem = new ImageView(context);
@@ -542,7 +535,7 @@ final class OverviewPanel extends LinearLayout {
         identity.addView(name, new LayoutParams(0, -2, 1));
         content.addView(identity, new LayoutParams(-1, dp(28)));
 
-        FrameLayout readout = new FrameLayout(context);
+        FrameLayout readout = highlight.readout;
         LayoutParams readoutBounds = new LayoutParams(-1, dp(30));
         readoutBounds.topMargin = dp(13);
         content.addView(readout, readoutBounds);
@@ -557,7 +550,8 @@ final class OverviewPanel extends LinearLayout {
         GradientDrawable chip = shape(pale ? 0x355b81ce : 0x31ffffff, 9);
         chip.setStroke(dp(.5f), pale ? 0x676c94e2 : 0x3fffffff);
         hint.setBackground(chip);
-        hint.setOnClickListener(v -> actions.wallet(account.id));
+        hint.setContentDescription("撕膜查看" + account.name + (account.isCredit() ? "欠款" : "余额"));
+        hint.setOnClickListener(v -> highlight.commitPeel(true));
         readout.addView(hint, new FrameLayout.LayoutParams(-2, dp(26)));
 
         LinearLayout figures = line();
@@ -575,23 +569,132 @@ final class OverviewPanel extends LinearLayout {
         long amount = account.isCredit() ? Math.max(0, -balance) : balance;
         String visibleDetail = highlightDetail(account, amount, shortage, status, current);
         String hiddenDetail = shortage == null ? "" : status;
-        Runnable update = () -> {
-            boolean sealed = filmEnabled && !display.getBoolean("wallet-peeled-" + account.id, false);
-            boolean hidden = ThemeColors.hidden(context) || display.getBoolean("wallet-balance-hidden-" + account.id, false);
-            film.setVisibility(sealed ? VISIBLE : GONE);
-            hint.setVisibility(sealed ? VISIBLE : GONE);
-            figures.setVisibility(sealed ? GONE : VISIBLE);
-            value.setText(sealed ? "" : hidden ? "••••" : largeAmount(amount, account.currency));
+        highlight.bind(hint, figures, () -> {
+            boolean sealed = highlight.sealed();
+            boolean global = ThemeColors.hidden(context);
+            boolean hidden = global || display.getBoolean(highlight.balanceKey, false);
+            value.setText(figures.getVisibility() != VISIBLE ? "" : hidden ? "••••" : largeAmount(amount, account.currency));
             detail.setText(sealed ? status : hidden ? hiddenDetail : visibleDetail);
             eye.setAlternate(hidden);
-            eyeTarget.setContentDescription(hidden ? "显示余额" : "隐藏余额");
-        };
-        eyeTarget.setOnClickListener(v -> {
-            actions.toggleAccountAmount(account.id);
-            update.run();
+            eyeTarget.setVisibility(global ? INVISIBLE : VISIBLE);
+            eyeTarget.setContentDescription(hidden ? "显示余额" : highlight.filmEnabled ? "贴回膜" : "隐藏余额");
         });
-        update.run();
+        eyeTarget.setOnClickListener(v -> highlight.toggle());
         return highlight;
+    }
+
+    private static final class AccountHighlight extends LedgerPages.PeelSurface {
+        final boolean filmEnabled;
+        final String filmKey, balanceKey;
+        final FrameLayout readout;
+        private final SharedPreferences display;
+        private final WalletArtwork.Card artwork;
+        private final Rect hintClip = new Rect(), amountClip = new Rect();
+        private View hint, figures;
+        private Runnable update;
+
+        AccountHighlight(Context context, long id, SharedPreferences display, WalletArtwork.Palette palette, int radius) {
+            super(context, 1f);
+            this.display = display;
+            filmKey = "wallet-peeled-" + id;
+            balanceKey = "wallet-balance-hidden-" + id;
+            filmEnabled = WalletArtwork.Film.enabled(context) && !ThemeColors.hidden(context);
+            peeled = display.getBoolean(filmKey, false);
+            peelProgress = sealed() ? 0f : 1f;
+            setClipChildren(false);
+            setClipToPadding(false);
+            readout = new FrameLayout(context);
+            artwork = new WalletArtwork.Card(context, palette, radius, dp(8));
+            film = new WalletArtwork.Film(context, radius, dp(8), palette.surface[1]);
+            film.useMiniGrip();
+            artwork.setFilm(film);
+            addView(artwork, new LayoutParams(-1, -1));
+        }
+
+        boolean sealed() { return filmEnabled && !peeled; }
+
+        void bind(View hint, View figures, Runnable update) {
+            this.hint = hint;
+            this.figures = figures;
+            this.update = update;
+            addView(film, new LayoutParams(-1, -1));
+            drawFilmFrame();
+            update.run();
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN && sealed()) {
+                float y = event.getY();
+                boolean grip = event.getX() >= film.faceWidth() - dp(24) && Math.abs(y - getHeight() / 2f) <= dp(24);
+                // The account name remains a normal link to its wallet details.
+                if (grip || y >= readout.getTop() - dp(9)) return beginPeel(event, grip);
+            }
+            if (peelPointer != -1) return handlePeel(event, action);
+            return super.dispatchTouchEvent(event);
+        }
+
+        @Override void onPeelTap() { hint.performClick(); }
+
+        @Override void commitPeel(boolean remove) {
+            if (remove && sealed() && !ThemeColors.hidden(getContext())) {
+                peeled = true;
+                display.edit().putBoolean(filmKey, true).remove(balanceKey).apply();
+                updateGripExclusion(false, dp(8));
+                update.run();
+            }
+            settleFilm(peeled ? 1f : 0f, false);
+        }
+
+        void toggle() {
+            if (ThemeColors.hidden(getContext()) || sealed()) return;
+            boolean hidden = display.getBoolean(balanceKey, false);
+            if (filmEnabled && !hidden) {
+                peeled = false;
+                display.edit().remove(filmKey).apply();
+                updateGripExclusion(true, dp(8));
+                settleFilm(0f, true);
+            } else {
+                display.edit().putBoolean(balanceKey, !hidden).apply();
+            }
+            update.run();
+        }
+
+        @Override void drawFilmFrame() {
+            boolean covered = sealed();
+            boolean lifting = covered && peelProgress > .004f;
+            artwork.setReleasePhase(WalletArtwork.Film.highlightPhase(filmDeparture));
+            film.setVisibility(covered || filmDeparture >= 0f ? VISIBLE : INVISIBLE);
+            film.update(peelProgress, pullHeight, covered, filmDeparture);
+            artwork.refreshFilm();
+            hint.setVisibility(covered ? VISIBLE : INVISIBLE);
+            figures.setImportantForAccessibility(covered ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            int visible = !covered || lifting ? VISIBLE : INVISIBLE;
+            if (figures.getVisibility() != visible) {
+                figures.setVisibility(visible);
+                update.run();
+            }
+            if (lifting) {
+                float y = readout.getTop() + readout.getHeight() * .5f;
+                int split = Math.round(film.exposedFrom(y)) - readout.getLeft();
+                amountClip.set(Math.max(0, Math.min(figures.getWidth(), split)), 0, figures.getWidth(), figures.getHeight());
+                hintClip.set(0, 0, Math.max(0, Math.min(hint.getWidth(), split)), hint.getHeight());
+            }
+            figures.setClipBounds(lifting ? amountClip : null);
+            hint.setClipBounds(lifting ? hintClip : null);
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            super.onSizeChanged(w, h, oldW, oldH);
+            updateGripExclusion(sealed(), dp(8));
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            peelProgress = sealed() ? 0f : 1f;
+            drawFilmFrame();
+        }
     }
 
     private String highlightDetail(Ledger.Account account, long balance, LedgerPages.PendingBalance shortage,

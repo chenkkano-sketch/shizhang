@@ -6,6 +6,7 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityManager;
@@ -25,6 +26,14 @@ final class AutoBookingPrompt extends LinearLayout {
     private boolean shown;
 
     AutoBookingPrompt(Context context, boolean test, Consumer<Boolean> onChoice) {
+        this(context, test, null, onChoice);
+    }
+
+    AutoBookingPrompt(Context context, PaymentPage page, Consumer<Boolean> onChoice) {
+        this(context, false, page, onChoice);
+    }
+
+    private AutoBookingPrompt(Context context, boolean test, PaymentPage page, Consumer<Boolean> onChoice) {
         super(context);
         this.onChoice = onChoice;
         windows = context.getSystemService(WindowManager.class);
@@ -40,20 +49,32 @@ final class AutoBookingPrompt extends LinearLayout {
         ImageView logo = new ImageView(context);
         logo.setImageResource(R.drawable.app_icon);
         header.addView(logo, new LayoutParams(dp(22), dp(22)));
-        TextView label = text(context.getString(R.string.app_name) + (test ? "  ·  提示测试" : "  ·  检测到截屏"),
-                13, ThemeColors.text(context, 0xff65666d));
+        String source = test ? "提示测试" : page == null ? "检测到截屏" : page.source;
+        int muted = ThemeColors.text(context, 0xff65666d);
+        TextView label = text(context.getString(R.string.app_name) + "  ·  " + source, 13, muted);
         label.setPadding(dp(8), 0, 0, 0);
         header.addView(label);
         addView(header);
-        TextView title = text(test ? "右侧提示显示正常" : "使用自动记账吗？", 18, ink);
+        String heading = test ? "右侧提示显示正常" : "使用自动记账吗？";
+        String subtitle = test ? "记账前可以核对和修改" : "在本机识别金额和备注";
+        if (page != null) {
+            String amount = ThemeColors.mask(context, ExchangeRates.format(page.bill.cents, "CNY"));
+            heading = (page.bill.income ? "收入 " : "支出 ") + amount;
+            subtitle = page.bill.merchant.isEmpty() ? "请核对这笔账单" : page.bill.merchant;
+        }
+        TextView title = text(heading, 18, ink);
         title.setPadding(0, dp(12), 0, dp(4));
         addView(title);
-        addView(text(test ? "现在可以在本页截屏试试" : "在本机识别金额和备注", 13, ThemeColors.text(context, 0xff65666d)));
+        TextView detail = text(subtitle, 13, muted);
+        detail.setSingleLine();
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        addView(detail);
 
         LinearLayout actions = new LinearLayout(context);
         actions.setPadding(0, dp(14), 0, 0);
-        if (!test) actions.addView(button("否", ink, ThemeColors.surface(context, 0xffefeff2), this::dismiss));
-        TextView yes = button(test ? "知道了" : "是", paper, ink, () -> choose(true));
+        if (!test) actions.addView(button(page == null ? "否" : "忽略", ink,
+                ThemeColors.surface(context, 0xffefeff2), this::dismiss));
+        TextView yes = button(test ? "知道了" : page == null ? "是" : "记账", paper, ink, () -> choose(true));
         if (!test) ((LayoutParams) yes.getLayoutParams()).leftMargin = dp(10);
         actions.addView(yes);
         addView(actions);

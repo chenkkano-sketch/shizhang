@@ -6,6 +6,7 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Collections;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertEquals;
@@ -47,12 +48,96 @@ public final class LedgerBackupTest {
         assertEquals(4201L, restored.accounts.get(0).opening);
         assertEquals(2, restored.entries.size());
         Ledger.Entry expense = restored.entries.get(0);
+        assertEquals("", expense.appName);
+        assertEquals("", expense.appIcon);
         assertEquals(restored.accounts.get(0).id, expense.account);
         assertEquals("早餐", expense.category);
         assertEquals("豆浆和面", expense.note);
         assertEquals(-1230L, expense.cents);
         assertEquals(-1230L, expense.accountCents);
         assertEquals(506L, restored.entries.get(1).cents);
+    }
+
+    @Test public void platformIconIsIndependentOfMerchantCategoryAndNote() throws Exception {
+        JSONObject backup = new JSONObject(BACKUP);
+        JSONObject metadata = backup.getJSONObject("_shizhang").getJSONObject("txns").getJSONObject("shizhang-txn-1");
+        metadata.put("appName", "美团").put("appIcon", "meituan");
+        backup.getJSONArray("txns").getJSONObject(0).put("note", "豆浆和面");
+        LedgerBackup.Snapshot copy = read(write(read(backup.toString())));
+        Ledger.Entry order = copy.entries.get(0);
+        assertEquals("美团", order.appName);
+        assertEquals("meituan", order.appIcon);
+        assertEquals("早餐", order.category);
+        assertEquals("豆浆和面", order.note);
+        JSONObject raw = ReceiptPresentation.retained(order, LedgerBackup.retainedTransactions(copy.extras));
+        assertEquals("面馆", raw.getString("merchant"));
+        assertEquals("豆浆和面", raw.getString("note"));
+        assertEquals("", copy.entries.get(1).appName);
+        assertEquals("", copy.entries.get(1).appIcon);
+
+        metadata.put("appIcon", "content://invalid/photo");
+        assertThrows(IOException.class, () -> read(backup.toString()));
+        metadata.remove("appIcon");
+        assertThrows(IOException.class, () -> read(backup.toString()));
+    }
+
+    @Test public void platformAloneDoesNotTurnARemarkIntoAMerchant() throws Exception {
+        JSONObject backup = new JSONObject(BACKUP);
+        JSONObject metadata = backup.getJSONObject("_shizhang").getJSONObject("txns").getJSONObject("shizhang-txn-1");
+        metadata.put("appName", "美团").put("appIcon", "meituan").put("note", "淘宝");
+        JSONObject row = backup.getJSONArray("txns").getJSONObject(0);
+        row.remove("merchant");
+        row.put("note", "淘宝");
+        LedgerBackup.Snapshot copy = read(write(read(backup.toString())));
+        Ledger.Entry entry = copy.entries.get(0);
+        for (JSONObject rows : new JSONObject[]{null, LedgerBackup.retainedTransactions(copy.extras)}) {
+            ReceiptPresentation receipt = ReceiptPresentation.from(null, entry, rows);
+            assertEquals("", receipt.merchant);
+            assertEquals("淘宝", receipt.remark);
+        }
+        Ledger.Entry cleared = new Ledger.Entry(entry.id, entry.cents, entry.account, entry.rule, entry.date,
+                entry.category, entry.note, entry.time);
+        JSONObject extras = new JSONObject();
+        LedgerBackup.saveReceiptMetadata(extras, entry.id, entry, cleared, "", entry.note);
+        ReceiptPresentation receipt = ReceiptPresentation.from(null, cleared, LedgerBackup.retainedTransactions(extras));
+        assertEquals("", receipt.merchant);
+        assertEquals("淘宝", receipt.remark);
+        metadata.put("note", "");
+        row.remove("note");
+        Ledger.Entry empty = read(backup.toString()).entries.get(0);
+        assertEquals("美团", ReceiptPresentation.from(null, empty, null).title);
+    }
+
+    @Test public void preservesWalletOrderAndAccountLinksAfterReordering() throws Exception {
+        JSONObject original = new JSONObject(BACKUP);
+        original.getJSONArray("methods").put(new JSONObject().put("id", "travel").put("name", "旅行"));
+        original.getJSONArray("subs").put(new JSONObject().put("id", "train").put("name", "通勤")
+                .put("methodId", "travel").put("amount", 60).put("anchor", "2026-01-02")
+                .put("cycle", new JSONObject().put("unit", "month")));
+        original.getJSONArray("txns").put(new JSONObject().put("id", "move").put("type", "transfer")
+                .put("accountId", "shizhang-method-1").put("toAccountId", "travel")
+                .put("amount", 20).put("time", "2026-01-02T10:00:00"));
+        LedgerBackup.Snapshot snapshot = read(original.toString());
+        Collections.swap(snapshot.accounts, 0, 1);
+
+        String exported = write(snapshot);
+        JSONObject root = new JSONObject(exported);
+        assertEquals("travel", root.getJSONArray("methods").getJSONObject(0).getString("id"));
+        assertEquals("shizhang-method-1", root.getJSONArray("methods").getJSONObject(1).getString("id"));
+        LedgerBackup.Snapshot restored = read(exported);
+        Ledger.Account travel = restored.accounts.get(0);
+        Ledger.Account daily = restored.accounts.get(1);
+        assertEquals("旅行", travel.name);
+        assertFalse(travel.trackBalance);
+        assertEquals("日常", daily.name);
+        assertEquals(4201L, daily.opening);
+        assertEquals(travel.id, restored.rules.get(0).account);
+        assertEquals(daily.id, restored.entries.get(0).account);
+        assertEquals(daily.id, restored.entries.get(2).account);
+        assertEquals(-2000L, restored.entries.get(2).accountCents);
+        assertEquals(travel.id, restored.entries.get(3).account);
+        assertEquals(2000L, restored.entries.get(3).accountCents);
+        assertEquals(restored.entries.get(2).transfer, restored.entries.get(3).transfer);
     }
 
     @Test public void readsEarlierVersionsWithoutExtension() throws Exception {

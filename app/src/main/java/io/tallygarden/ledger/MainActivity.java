@@ -2,7 +2,10 @@ package io.tallygarden.ledger;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.database.sqlite.SQLiteConstraintException;
@@ -102,6 +105,12 @@ public final class MainActivity extends Activity {
     private boolean switchingPrimaryTab;
     private LocalDate selectedDay;
     private LocalDate overviewDay;
+    private LocalDate overviewToday;
+    private final BroadcastReceiver dateChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (advanceOverviewToday()) render();
+        }
+    };
     private YearMonth month, reportMonth, previousReportMonth;
     private int calendarYear;
     private boolean previousAnnualReport;
@@ -151,6 +160,7 @@ public final class MainActivity extends Activity {
         boolean newDemoWorkbook = ledger.initializeDemo(LocalDate.now());
         selectedDay = LocalDate.now();
         overviewDay = selectedDay;
+        overviewToday = selectedDay;
         month = YearMonth.from(selectedDay);
         reportMonth = month;
         if (saved != null) {
@@ -158,6 +168,7 @@ public final class MainActivity extends Activity {
             selectedDay = LocalDate.parse(saved.getString("day"));
             month = YearMonth.parse(saved.getString("month"));
             overviewDay = LocalDate.parse(saved.getString("overview", selectedDay.toString()));
+            if (overviewDay.toString().equals(saved.getString("overviewToday"))) overviewDay = overviewToday;
             reportMonth = YearMonth.parse(saved.getString("report", month.toString()));
             annualReport = saved.getBoolean("annual");
             overviewScrollPosition = saved.getInt("overviewScroll", saved.getBoolean("drawer") ? -1 : 0);
@@ -191,6 +202,7 @@ public final class MainActivity extends Activity {
         out.putString("day", selectedDay.toString());
         out.putString("month", month.toString());
         out.putString("overview", overviewDay.toString());
+        out.putString("overviewToday", overviewToday.toString());
         out.putString("report", reportMonth.toString());
         out.putBoolean("annual", annualReport);
         out.putInt("overviewScroll", overviewScrollPosition);
@@ -226,6 +238,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        IntentFilter changes = new IntentFilter(Intent.ACTION_DATE_CHANGED);
+        changes.addAction(Intent.ACTION_TIME_CHANGED);
+        changes.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(dateChanges, changes, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(dateChanges, changes);
         AutoBookingService.refreshPermissions();
         boolean refreshBooking = resumed && (autoBookingRevision != AutoBooking.revision
                 || screen == Screen.SETTINGS && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
@@ -235,7 +252,7 @@ public final class MainActivity extends Activity {
         if (resumed) primaryArchive = null;
         resumed = true;
         boolean posted = prefs().getBoolean(ReplicaSettings.AUTO_POST, true) && ledger.postDue(LocalDate.now()) > 0;
-        if (posted || refreshBooking) render();
+        if (advanceOverviewToday() || posted || refreshBooking) render();
         LedgerReminders.reschedule(this);
         if (openedReminderPermission) {
             openedReminderPermission = false;
@@ -258,6 +275,21 @@ public final class MainActivity extends Activity {
             attributes.preferredDisplayModeId = preferred.getModeId();
             getWindow().setAttributes(attributes);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        unregisterReceiver(dateChanges);
+        super.onPause();
+    }
+
+    private boolean advanceOverviewToday() {
+        LocalDate today = LocalDate.now();
+        if (today.equals(overviewToday)) return false;
+        // Follow today across midnight, but keep a date the user was browsing.
+        if (overviewDay.equals(overviewToday)) overviewDay = today;
+        overviewToday = today;
+        return screen == Screen.PRIMARY && tab == 0;
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -328,6 +360,14 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        render(false);
+    }
+
+    private boolean merchantMemoryPage() {
+        return screen == Screen.SETTINGS && settingsPage == ReplicaSettings.Page.MERCHANT_MEMORY;
+    }
+
+    private void render(boolean readOnlyNavigation) {
         if (drawerAnimator != null && drawerAnimator.isRunning()) {
             overviewScrollPosition = drawerSettleTarget;
             drawerAnimator.cancel();
@@ -344,19 +384,20 @@ public final class MainActivity extends Activity {
         int walletOffset = wallet ? walletScrollPosition : 0;
         boolean mainOverview = withNav && tab == 0;
         boolean openingFromOverview = direction > 0 && overviewHeader != null
-                && (screen == Screen.SEARCH || screen == Screen.ASSISTANT
-                || screen == Screen.BILLS || screen == Screen.QUICK);
+                && (screen == Screen.BILLS || screen == Screen.QUICK);
         boolean returningToOverview = direction < 0 && mainOverview;
         // Only navigation can keep the displayed book. Edits and lifecycle refreshes reload it.
-        boolean reuseBook = reuseNav || openingFromOverview || (returningToOverview && retainedDrawer != null);
-        if (primaryArchive == null || !reuseBook) {
+        boolean reuseBook = readOnlyNavigation || reuseNav || openingFromOverview
+                || (returningToOverview && retainedDrawer != null);
+        if (!merchantMemoryPage() && (primaryArchive == null || !reuseBook)) {
             retainedDrawer = null;
             overviewDisplay = null;
             entries = ledger.entries();
             accounts = ledger.accounts();
             rules = ledger.rules();
-            primaryArchive = withNav ? ledger.extras() : null;
-            primaryDemo = withNav && ledger.hasDemoData();
+            boolean needsArchive = withNav || screen == Screen.SEARCH || screen == Screen.ASSISTANT;
+            primaryArchive = needsArchive ? ledger.extras() : null;
+            primaryDemo = needsArchive && ledger.hasDemoData();
         } else if (overviewDrawer != null) {
             retainedDrawer = overviewDrawer;
             overviewDisplay = getSharedPreferences("ledger-display", MODE_PRIVATE).getAll();
@@ -382,11 +423,16 @@ public final class MainActivity extends Activity {
 
         LinearLayout content = column();
         View insetTarget;
-        if (screen == Screen.SEARCH || screen == Screen.ASSISTANT) {
+        if (merchantMemoryPage()) {
+            // Keep the toolbar and search fixed. Only the merchant list owns vertical scrolling.
             scroll = null;
             scene.addView(content, new FrameLayout.LayoutParams(-1, -1));
-            JSONObject originalTransactions = LedgerBackup.retainedTransactions(
-                    primaryArchive == null ? ledger.extras() : primaryArchive);
+            buildSettings(content);
+            insetTarget = content;
+        } else if (screen == Screen.SEARCH || screen == Screen.ASSISTANT) {
+            scroll = null;
+            scene.addView(content, new FrameLayout.LayoutParams(-1, -1));
+            JSONObject originalTransactions = LedgerBackup.retainedTransactions(primaryArchive);
             if (screen == Screen.SEARCH) {
                 new SearchPage(this, entries, accounts, rules, originalTransactions, searchState, new SearchPage.Actions() {
                     @Override public void close() { closeScreen(); }
@@ -584,13 +630,17 @@ public final class MainActivity extends Activity {
                     List<DebtPages.Debt> debtRows = walletExtras.debts();
                     JSONObject walletTransactions = LedgerBackup.retainedTransactions(archive);
                     LinearLayout debts = column();
-                    pages.wallet(content, () -> editAccount(null), this::editAccount, this::openSettings,
+                    pages.wallet(content, () -> editAccount(null), this::editAccount, this::saveWalletOrder, this::openSettings,
                             selectedWalletAccountId, id -> {
                                 selectedWalletAccountId = id;
                                 debts.setVisibility(id == 0 ? View.VISIBLE : View.GONE);
                             }, new AccountDetails.Actions() {
-                                @Override public void addEntry(Ledger.Account account) { editNew(0, account.id); }
-                                @Override public void transfer(Ledger.Account account) { editNew(2, account.id); }
+                                @Override public void recurring(Ledger.Account account) {
+                                    BillEditor.showForAccount(MainActivity.this, accounts, account.id, MainActivity.this::saveRule);
+                                }
+                                @Override public void sortAccounts() {
+                                    WalletReorder.show(MainActivity.this, accounts, MainActivity.this::saveWalletOrder);
+                                }
                                 @Override public void repay(Ledger.Account account) { repayCredit(account); }
                                 @Override public void adjustBalance(Ledger.Account account) { adjustAccountBalance(account); }
                                 @Override public void editAccount(Ledger.Account account) { MainActivity.this.editAccount(account); }
@@ -613,7 +663,7 @@ public final class MainActivity extends Activity {
             case YEAR:
                 pages.calendarYear(content, calendarYear, month, this::closeScreen, change -> {
                     calendarYear += change;
-                    render();
+                    render(true);
                 }, period -> {
                     month = period;
                     selectedDay = calendarLandingDay(period);
@@ -655,7 +705,7 @@ public final class MainActivity extends Activity {
                             edgeContent.getPaddingRight(), edgeContent.getPaddingBottom());
                 }
             }
-            int bottomMargin = screen == Screen.ASSISTANT || screen == Screen.SEARCH
+            int bottomMargin = screen == Screen.ASSISTANT || screen == Screen.SEARCH || merchantMemoryPage()
                     ? Math.max(bottom, keyboard) : bottom;
             if (content.topMargin != topMargin || content.bottomMargin != bottomMargin) {
                 content.topMargin = topMargin;
@@ -784,30 +834,13 @@ public final class MainActivity extends Activity {
     }
 
     private int overviewDrawerTint() {
-        if (overviewPalette == PageBackdrop.OVERVIEW_BLUE) return 0xffd8e7f8;
-        if (overviewPalette == PageBackdrop.OVERVIEW_INDIGO) return 0xffd8e2f8;
-        if (overviewPalette == PageBackdrop.OVERVIEW_SLATE) return 0xffe6e8eb;
-        if (overviewPalette == PageBackdrop.DARK_OVERVIEW_BLUE) return 0xff151c21;
-        if (overviewPalette == PageBackdrop.DARK_OVERVIEW_INDIGO) return 0xff151a21;
-        if (overviewPalette == PageBackdrop.DARK_OVERVIEW_SLATE) return 0xff191a1e;
-        boolean cool = PageBackdrop.isCoolOverview(overviewPalette);
-        if (ThemeColors.dark(this)) return cool ? 0xff242d37 : 0xff262020;
-        return cool ? 0xffdfedf5 : 0xfff7e5dc;
+        return ThemeColors.dark(this) ? OverviewPalette.shade(overviewPalette[1], 24, 39)
+                : OverviewPalette.shade(overviewPalette[1], 220, 247);
     }
 
     private int overviewGlassTint() {
         if (ThemeColors.dark(this)) return 0x16ffffff;
-        if (overviewPalette == PageBackdrop.OVERVIEW_BLUE) return 0x4596bde3;
-        if (overviewPalette == PageBackdrop.OVERVIEW_INDIGO) return 0x459aace3;
-        if (overviewPalette == PageBackdrop.OVERVIEW_SLATE) return 0x44ccd1dc;
-        if (PageBackdrop.isCoolOverview(overviewPalette)) return 0x458dcae6;
-        if (overviewPalette == PageBackdrop.OVERVIEW_IDLE || overviewPalette == PageBackdrop.DARK_OVERVIEW_IDLE) {
-            return 0x44d8e3eb;
-        }
-        if (overviewPalette == PageBackdrop.OVERVIEW_GOLD || overviewPalette == PageBackdrop.DARK_GOLD) {
-            return 0x43f9d1a5;
-        }
-        return 0x43fcd3c0;
+        return 0x44000000 | (OverviewPalette.shade(overviewPalette[1], 170, 247) & 0x00ffffff);
     }
 
     private void updateOverviewTitle(boolean animated) {
@@ -840,9 +873,10 @@ public final class MainActivity extends Activity {
         overviewDay = date;
         if (changed) updateOverviewTitle(true);
         int[] nextPalette = hero.backdropPalette(date);
-        if (overviewPalette == nextPalette) return;
+        if (java.util.Arrays.equals(overviewPalette, nextPalette)) return;
         overviewPalette = nextPalette;
         backdrop.moveTo(overviewPalette);
+        if (Build.VERSION.SDK_INT < 30) getWindow().setStatusBarColor(overviewPalette[0]);
         if (overviewDrawer != null) overviewDrawer.setDrawerTint(overviewDrawerTint());
         if (overviewHeader instanceof LinearLayout) {
             LinearLayout header = (LinearLayout) overviewHeader;
@@ -1559,18 +1593,19 @@ public final class MainActivity extends Activity {
             if (page == Screen.YEAR) calendarYear = month.getYear();
         }
         screen = page;
-        render();
+        render(page == Screen.SEARCH || page == Screen.ASSISTANT || page == Screen.YEAR);
     }
 
     private void closeScreen() {
         boolean leavingSearch = screen == Screen.SEARCH;
+        boolean readOnlyNavigation = leavingSearch || screen == Screen.ASSISTANT || screen == Screen.YEAR;
         if (leavingSearch) {
             InputMethodManager keyboard = getSystemService(InputMethodManager.class);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
         }
         screen = screenHistory.isEmpty() ? Screen.PRIMARY : screenHistory.pop();
         pageMotion = -1;
-        render();
+        render(readOnlyNavigation);
         // Overview and wallet already keep their scroll positions across renders.
         if (leavingSearch && screen == Screen.PRIMARY && (tab == 1 || tab == 2)) {
             ScrollView target = scroll;
@@ -1642,7 +1677,7 @@ public final class MainActivity extends Activity {
         }
         retainedDrawer = null;
         overviewDisplay = null;
-        backdrop.apply(overviewPalette);
+        backdrop.apply(overviewPalette, true);
         add(parent, overviewHero.scrollSpace(scroll), 0);
         add(parent, overviewDrawer, 17);
     }
@@ -1686,16 +1721,6 @@ public final class MainActivity extends Activity {
                 if (accountId != 0) selectedWalletAccountId = accountId;
                 selectTab(3);
             }
-            @Override public void toggleAccountAmount(long accountId) {
-                SharedPreferences display = getSharedPreferences("ledger-display", MODE_PRIVATE);
-                if (ThemeColors.hidden(MainActivity.this)) return;
-                if (WalletArtwork.Film.enabled(MainActivity.this)) {
-                    display.edit().remove("wallet-peeled-" + accountId).apply();
-                    return;
-                }
-                String key = "wallet-balance-hidden-" + accountId;
-                display.edit().putBoolean(key, !display.getBoolean(key, false)).apply();
-            }
             @Override public void report() { selectTab(2); }
             @Override public void bills() { open(Screen.BILLS); }
             @Override public void calendar() { selectTab(1); }
@@ -1734,7 +1759,7 @@ public final class MainActivity extends Activity {
         month = month.plusMonths(shift);
         selectedDay = calendarLandingDay(month);
         pageMotion = shift;
-        render();
+        render(true);
     }
 
     private void changeReport(YearMonth period, boolean annual) {
@@ -1742,7 +1767,7 @@ public final class MainActivity extends Activity {
         previousAnnualReport = annualReport;
         reportMonth = period;
         annualReport = annual;
-        render();
+        render(true);
     }
 
     private LocalDate calendarLandingDay(YearMonth period) {
@@ -1980,9 +2005,9 @@ public final class MainActivity extends Activity {
                     quickPages().edit(template);
                     return;
                 }
-                String note = template.merchant.isEmpty() ? template.name : template.merchant;
+                String remark = template.merchant.isEmpty() ? template.name : "";
                 ledger.bookInCurrency(template.currency, -template.cents, template.accountId,
-                        LocalDate.now(), template.category, note);
+                        LocalDate.now(), template.category, template.merchant, remark, template.appName, template.appIcon);
                 render();
                 Toast.makeText(MainActivity.this, "已记一笔", Toast.LENGTH_SHORT).show();
             }
@@ -2013,19 +2038,26 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void saveWalletOrder(List<Long> order) {
+        try {
+            ledger.reorderAccounts(order);
+            selectedWalletAccountId = 0;
+        } catch (IllegalArgumentException error) {
+            Toast.makeText(this, error.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+        render();
+    }
+
     private void buildWalletDebts(LinearLayout parent, List<DebtPages.Debt> rows) {
         debtPages(rows).preview(parent);
         LinearLayout panel = row();
         panel.setGravity(Gravity.TOP);
-        panel.setBackground(shape(ThemeColors.dark(this) ? 0xff242427 : 0x85ffffff, 24));
-        padding(panel, 17, 17, 17, 18);
-        WalletArtwork.shadow(panel, dp(24), 0, dp(5), 0xff838693);
+        padding(panel, 5, 0, 5, 12);
         WalletArtwork.Icon information = new WalletArtwork.Icon(this, "info", ThemeColors.text(this, MUTED), 1f, false);
         panel.addView(information, new LinearLayout.LayoutParams(dp(18), dp(18)));
-        TextView caption = label("点一张卡看这个账户的流水，也可以直接从这里记一笔或转账。"
-                + "余额会跟着记账自动变，和实际对不上时用「调余额」改一下。"
-                + "信用卡显示的是欠款，还款就是从别的账户转进来。"
-                + "绑卡自动扣的账户（比如 Apple Store 区服）不计余额，只统计支出。", 14, MUTED, false);
+        TextView caption = label("长按账户名称可上下拖动排序。点开卡片可查看流水、添加周期账单，或点「排序」调整所有账户的顺序。"
+                + "余额不符时可用「调余额」校正。信用卡显示欠款，从其他账户转入即可还款。"
+                + "不跟踪余额的账户只记录流水。", 14, MUTED, false);
         caption.setLineSpacing(dp(5), 1);
         LinearLayout.LayoutParams copy = new LinearLayout.LayoutParams(0, -2, 1);
         copy.setMarginStart(dp(11));
@@ -2173,8 +2205,14 @@ public final class MainActivity extends Activity {
     }
 
     private void backFromSettings() {
-        if (settingsPage == ReplicaSettings.Page.STABILITY) {
+        if (merchantMemoryPage()) {
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
+        }
+        if (settingsPage == ReplicaSettings.Page.STABILITY || merchantMemoryPage()) {
             settingsPage = ReplicaSettings.Page.AUTO_BOOKING;
+        } else if (settingsPage == ReplicaSettings.Page.CHANGELOG || settingsPage == ReplicaSettings.Page.LICENSES) {
+            settingsPage = ReplicaSettings.Page.ABOUT;
         } else if (settingsPage == ReplicaSettings.Page.ROOT || screenHistory.peek() == Screen.SEARCH) {
             closeScreen();
             return;
@@ -2209,7 +2247,7 @@ public final class MainActivity extends Activity {
             }
             case "category_count": return Integer.toString(categoryCount());
             case "rules_count": return Long.toString(rules.stream().filter(rule -> rule.active).count());
-            case "bill_start": return ledgerStart().format(DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA));
+            case "bill_start": return ledgerStart().format(DateTimeFormatter.ofPattern("yyyy/MM/dd", Locale.CHINA));
             case "reminder_time": return LedgerReminders.timeLabel(this);
             case "reminder_default_days": return LedgerReminders.daysLabel(LedgerReminders.defaultDays(this));
             case "reminder_allowed": return Boolean.toString(LedgerReminders.notificationsAllowed(this));
@@ -2481,7 +2519,7 @@ public final class MainActivity extends Activity {
             return;
         }
         Toast.makeText(this, "正在测试连接…", Toast.LENGTH_SHORT).show();
-        AiGateway.answer(this, "请只回答：连接成功。", "", response -> {
+        AiGateway.testConnection(this, response -> {
             if (!isDestroyed()) Toast.makeText(this, "AI 服务连接成功", Toast.LENGTH_SHORT).show();
         }, message -> {
             if (!isDestroyed()) Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -2531,6 +2569,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (AccountEditor.handleActivityResult(this, request, result, data)) return;
+        if (FrequentAppSettings.onActivityResult(this, request, result, data)) return;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == EXPORT_BACKUP) exportBackup(data.getData());
         if (request == IMPORT_BACKUP) readBackup(data.getData());
@@ -2598,6 +2637,8 @@ public final class MainActivity extends Activity {
     }
 
     private LedgerBackup.Snapshot currentBackup() throws org.json.JSONException {
+        List<Ledger.Account> wallet = ledger.accounts();
+        List<FrequentApps.Item> apps = new FrequentApps(this).items();
         JSONObject settings = new JSONObject()
                 .put("network", networkEnabled())
                 .put("fxAuto", prefs().getBoolean(ReplicaSettings.AUTO_UPDATE_RATES, false))
@@ -2610,14 +2651,19 @@ public final class MainActivity extends Activity {
                 .put("hideAmounts", ThemeColors.hidden(this))
                 .put("cardFilm", prefs().getBoolean(ReplicaSettings.FILM_ENABLED, true))
                 .put("weatherEnabled", prefs().getBoolean(ReplicaSettings.WEATHER_ENABLED, true))
+                .put("frequentAppsMode", FrequentApps.mode(this))
+                .put("frequentApps", FrequentApps.encode(apps))
+                .put(MerchantCorrections.BACKUP, MerchantCorrections.backup(MerchantCorrections.list(ledger), wallet))
                 .put("theme", prefs().getString(ReplicaSettings.THEME, "system"));
         storedBudget().toBackup(settings);
         AiGateway.writeBackupSettings(this, settings);
         JSONObject extras = bookExtras().exportExtras();
         extras.put("replicaCategories", new CategoryCatalog(this).backup());
         extras.put("since", ledgerStart().atStartOfDay().toString());
-        return new LedgerBackup.Snapshot(ledger.accounts(), ledger.entries(), ledger.rules(),
+        LedgerBackup.Snapshot snapshot = new LedgerBackup.Snapshot(wallet, ledger.entries(), ledger.rules(),
                 extras, settings, rates.archive(baseCurrency()), ledger.hasDemoData());
+        ReceiptIcons.backup(ledger, snapshot, apps);
+        return snapshot;
     }
 
     private void exportBackup(Uri destination) {
@@ -2684,6 +2730,10 @@ public final class MainActivity extends Activity {
                 LedgerBackup.Snapshot snapshot = LedgerBackup.read(input, rates);
                 JSONObject categories = snapshot.extras.optJSONObject("replicaCategories");
                 if (categories != null) CategoryCatalog.validateSnapshot(categories);
+                if (snapshot.settings.has("frequentApps")) {
+                    FrequentApps.validateBackup(snapshot.settings.getJSONArray("frequentApps"));
+                }
+                ReceiptIcons.validate(snapshot);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     confirmDataChange("导入数据？", "当前的流水、账户、周期账单、欠款和设置会被这个文件里的数据替换。"
@@ -2777,6 +2827,10 @@ public final class MainActivity extends Activity {
             restoreBoolean(edit, settings, "hideAmounts", ReplicaSettings.HIDE_AMOUNTS);
             restoreBoolean(edit, settings, "cardFilm", ReplicaSettings.FILM_ENABLED);
             restoreBoolean(edit, settings, "weatherEnabled", ReplicaSettings.WEATHER_ENABLED);
+            if (settings.has("frequentApps")) {
+                new FrequentApps(this).save(FrequentApps.decode(settings.getJSONArray("frequentApps")));
+                edit.putString(FrequentApps.MODE, FrequentApps.normalizeMode(settings.optString("frequentAppsMode")));
+            }
             String theme = settings.optString("theme", "");
             if ("system".equals(theme) || "light".equals(theme) || "dark".equals(theme)) {
                 edit.putString(ReplicaSettings.THEME, theme);
@@ -2862,8 +2916,7 @@ public final class MainActivity extends Activity {
             if (payment != null && openRepaymentReceipt(book, payment)) return;
         }
         JSONObject original = LedgerBackup.retainedTransactions(archive);
-        int[] colors = receiptPalette(entry, original);
-        OverviewEntryDetail.show(this, entry, () -> entries, accounts, rules, original, this::receiptSource, colors, this::repeatEntry,
+        OverviewEntryDetail.show(this, entry, () -> entries, accounts, rules, original, this::receiptSource, this::receiptPalette, this::repeatEntry,
                 this::editEntry, this::deleteEntry, this::openReceipt, this::openLinkedBill, source);
     }
 
@@ -2888,6 +2941,8 @@ public final class MainActivity extends Activity {
 
     private int[] receiptPalette(Ledger.Entry entry, JSONObject original) {
         boolean dark = ThemeColors.dark(this);
+        Bitmap icon = ReferenceAssets.appIcon(this, entry.appName, entry.appIcon);
+        if (icon != null) return OverviewPalette.backdrop(ReferenceAssets.iconColor(icon, 0xff818389), dark);
         ReceiptPresentation presentation = ReceiptPresentation.from(this, entry, original);
         int categoryColor = presentation.categoryBackdropColor(this, entry);
         if (categoryColor != 0) return PageBackdrop.categoryReceiptColors(categoryColor, dark);
@@ -2984,7 +3039,7 @@ public final class MainActivity extends Activity {
         boolean repayment = OverviewEntryDetail.isCreditRepayment(source, target, accounts, original);
         Ledger.Entry draft = new Ledger.Entry(0, source.cents, source.account, 0, today,
                 source.category, receipt.merchant, LocalTime.now().withSecond(0).withNano(0), entry.transfer,
-                source.nativeCents, source.currency, source.accountCents);
+                source.nativeCents, source.currency, source.accountCents, source.appName, source.appIcon);
         TransactionEditor.show(this, accounts, draft, today, source.transfer == 0 ? receipt.withoutRemark() : null,
                 this::saveEditedEntry, null,
                 transfer -> saveTransfer(0, transfer, repayment && transfer.destinationAccount == linkedAccount),
@@ -3037,11 +3092,7 @@ public final class MainActivity extends Activity {
     }
 
     private void editNew(int mode) {
-        editNew(mode, 0);
-    }
-
-    private void editNew(int mode, long accountId) {
-        TransactionEditor.showNew(this, accounts, () -> entries, editorDay(), mode, accountId, this::saveEditedEntry,
+        TransactionEditor.showNew(this, accounts, () -> entries, editorDay(), mode, 0, this::saveEditedEntry,
                 draft -> saveTransfer(0, draft), this::accountBalance);
     }
 

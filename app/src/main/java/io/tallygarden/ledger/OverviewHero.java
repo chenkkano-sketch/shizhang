@@ -12,6 +12,8 @@ import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -92,6 +94,8 @@ final class OverviewHero extends View {
             PAPER_LEFT + PAPER_WIDTH, PAPER_TOP + PAPER_HEIGHT);
     private final Bitmap[] papers = new Bitmap[Paper.values().length];
     private int paperWidth;
+    private final LruCache<String, TicketColors> badgeColors = new LruCache<>(64);
+    private final TicketColors emptyColors;
     private final LruCache<Long, Receipt> receipts = new LruCache<>(CACHED_DAYS);
     private final Map<Long, List<Ledger.Entry>> entriesByDay = new HashMap<>();
     // Ruler ticks only need the index. Resolve amounts and merchant badges for dates near the deck.
@@ -105,6 +109,14 @@ final class OverviewHero extends View {
         }
     };
     private final Map<Long, List<Ledger.Occurrence>> upcoming = new HashMap<>();
+    private final LruCache<Long, Badge> scheduledBadges = new LruCache<Long, Badge>(CACHED_DAYS) {
+        @Override protected Badge create(Long day) {
+            List<Ledger.Occurrence> due = upcoming.get(day);
+            if (due == null) return null;
+            Ledger.Rule first = due.get(0).rule;
+            return new Badge(first.name, first.category, first.nativeCents > 0, first.service, null);
+        }
+    };
     private final List<Long> receiptDays = new ArrayList<>();
     private final Map<String, CategoryCatalog.Item> expenseCategories = new HashMap<>();
     private final Map<String, CategoryCatalog.Item> incomeCategories = new HashMap<>();
@@ -149,6 +161,7 @@ final class OverviewHero extends View {
         this.originalTransactions = originalTransactions;
         this.onDateChanged = onDateChanged;
         dark = ThemeColors.dark(context);
+        emptyColors = new TicketColors(dark ? PageBackdrop.DARK_WARM : PageBackdrop.OVERVIEW_WARM, dark);
         hidden = ThemeColors.hidden(context);
         regular = ReferenceAssets.text(context, 400);
         medium = ReferenceAssets.text(context, 500);
@@ -229,47 +242,34 @@ final class OverviewHero extends View {
             }
             id = nearby;
         }
-        if (id == today && !entriesByDay.containsKey(id) && !upcoming.containsKey(id)) {
-            return dark ? PageBackdrop.DARK_WARM : PageBackdrop.OVERVIEW_WARM;
-        }
-        Day payments = summaries.get(id);
-        if (payments == null) {
-            String service = ruleIdentity(upcoming.get(id).get(0).rule);
-            if (service.startsWith("icloud")) {
-                return dark ? PageBackdrop.DARK_OVERVIEW_BLUE : PageBackdrop.OVERVIEW_BLUE;
-            }
-            if (service.startsWith("gemini") || service.startsWith("google ai pro")) {
-                return dark ? PageBackdrop.DARK_OVERVIEW_INDIGO : PageBackdrop.OVERVIEW_INDIGO;
-            }
-            if (service.equals("x") || service.startsWith("x 订阅")) {
-                return dark ? PageBackdrop.DARK_OVERVIEW_SLATE : PageBackdrop.OVERVIEW_SLATE;
-            }
-            if (coolService(service)) return dark ? PageBackdrop.DARK_COOL : PageBackdrop.OVERVIEW_COOL;
-            if (service.startsWith("cloudflare") || service.startsWith("workers")) {
-                return dark ? PageBackdrop.DARK_GOLD : PageBackdrop.OVERVIEW_GOLD;
-            }
-            return dark ? PageBackdrop.DARK_WARM : PageBackdrop.OVERVIEW_WARM;
-        }
-        String merchant = payments.merchant();
-        if (merchant.contains("滴滴")) return dark ? PageBackdrop.DARK_GOLD : PageBackdrop.OVERVIEW_GOLD;
-        if (coolMerchant(merchant)) {
-            return dark ? PageBackdrop.DARK_COOL : PageBackdrop.OVERVIEW_COOL;
-        }
-        return dark ? PageBackdrop.DARK_WARM : PageBackdrop.OVERVIEW_WARM;
+        return colorsFor(id).backdrop;
     }
 
-    private static boolean coolMerchant(String merchant) {
-        return merchant.contains("盒马") || merchant.contains("山姆")
-                || coolService(merchant.toLowerCase(Locale.ROOT));
+    private TicketColors colorsFor(long day) {
+        Day summary = summaries.get(day);
+        Badge badge = summary == null ? scheduledBadges.get(day) : summary.featured.get(0).badge;
+        if (badge == null) return emptyColors;
+        TicketColors cached = badgeColors.get(badge.identity);
+        if (cached != null) return cached;
+        Bitmap icon = badge.icon();
+        int accent = icon == null ? badge.color : ReferenceAssets.iconColor(icon, badge.color);
+        TicketColors result = new TicketColors(OverviewPalette.backdrop(accent, dark), dark);
+        badgeColors.put(badge.identity, result);
+        return result;
     }
 
-    private static String ruleIdentity(Ledger.Rule rule) {
-        return (rule.service.isEmpty() ? rule.name : rule.service).toLowerCase(Locale.ROOT);
-    }
+    private static final class TicketColors {
+        final int[] backdrop;
+        final PorterDuffColorFilter front, back;
 
-    private static boolean coolService(String service) {
-        return service.startsWith("telegram") || service.startsWith("icloud")
-                || service.startsWith("gemini") || service.startsWith("google ai pro");
+        TicketColors(int[] backdrop, boolean dark) {
+            this.backdrop = backdrop;
+            // Reuse the two neutral paper textures, including their shadow and perforations.
+            front = new PorterDuffColorFilter(OverviewPalette.shade(backdrop[1], dark ? 209 : 240, 255),
+                    PorterDuff.Mode.MULTIPLY);
+            back = new PorterDuffColorFilter(OverviewPalette.shade(backdrop[1], dark ? 155 : 201, 255),
+                    PorterDuff.Mode.MULTIPLY);
+        }
     }
 
     @Override
@@ -367,24 +367,20 @@ final class OverviewHero extends View {
                 1 - rear * .051f - ticketPress * follow * .029f, CENTER, DECK_PIVOT);
 
         float strength = 1 - smoothstep(distance * 1.57f);
+        long day = receiptDays.get(slot);
+        TicketColors colors = colorsFor(day);
         if (strength < .996f) {
-            long day = receiptDays.get(slot);
-            Day summary = summaries.get(day);
-            List<Ledger.Occurrence> schedule = upcoming.get(day);
-            Paper tint = tintOf(summary, schedule);
-            boolean subduedPaper = summary != null && (tint == Paper.SKY || tint == Paper.AQUA || tint == Paper.LILAC);
-            float subdued = subduedPaper ? smoothstep((distance - 3.15f) / .95f) : 0;
             paint.setAlpha(Math.round(255 * opacity));
-            if (subdued < 1) canvas.drawBitmap(paper(tint), null, paperBounds, paint);
-            if (subdued > 0) {
-                paint.setAlpha(Math.round(255 * opacity * subdued));
-                canvas.drawBitmap(paper(offset < 0 ? Paper.MIST : Paper.SAGE), null, paperBounds, paint);
-            }
+            paint.setColorFilter(colors.back);
+            canvas.drawBitmap(paper(Paper.BACK), null, paperBounds, paint);
+            paint.setColorFilter(null);
         }
         if (strength > 0) {
-            Receipt receipt = receipt(receiptDays.get(slot));
+            Receipt receipt = receipt(day);
             paint.setAlpha(Math.round(255 * strength));
-            canvas.drawBitmap(paper(receipt.cool ? Paper.FRONT_COOL : Paper.FRONT), null, paperBounds, paint);
+            paint.setColorFilter(colors.front);
+            canvas.drawBitmap(paper(Paper.FRONT), null, paperBounds, paint);
+            paint.setColorFilter(null);
             contentOpacity = strength;
             if (receipt.badge == null) drawEmptyBadge(canvas);
             else {
@@ -416,7 +412,7 @@ final class OverviewHero extends View {
         int start = dark ? tone.darkTop : tone.top;
         int end = dark ? tone.darkBottom : tone.bottom;
         ink.setShader(new LinearGradient(295, TICKET_TOP, 705, TICKET_BOTTOM, start, end, Shader.TileMode.CLAMP));
-        boolean front = tone == Paper.FRONT || tone == Paper.FRONT_COOL;
+        boolean front = tone == Paper.FRONT;
         Path outline = receiptPath(295, TICKET_TOP, 705, TICKET_BOTTOM, 73, PERFORATION, 22);
         ink.setShadowLayer(front ? 18 : 11, 1, front ? 13 : 8, dark ? 0x70201613 : 0x602b221e);
         surface.drawPath(outline, ink);
@@ -430,13 +426,6 @@ final class OverviewHero extends View {
         }
         papers[tone.ordinal()] = image;
         return image;
-    }
-
-    private static Paper tintOf(Day summary, List<Ledger.Occurrence> schedule) {
-        if (summary != null) return Paper.forMerchant(summary.merchant(), summary.category());
-        if (schedule == null) return Paper.PEACH;
-        Ledger.Rule rule = schedule.get(0).rule;
-        return Paper.forService(ruleIdentity(rule), rule.category);
     }
 
     private void drawEmptyBadge(Canvas canvas) {
@@ -456,7 +445,7 @@ final class OverviewHero extends View {
 
     private void drawReceiptText(Canvas canvas, Receipt receipt) {
         setText(42, receipt.empty || receipt.pending ? medium : semibold, INK);
-        drawTrackedTitle(canvas, receipt.title, receipt.pending);
+        drawTrackedTitle(canvas, receipt);
         setText(34, regular, MUTED);
         drawCondensed(canvas, receipt.date, CENTER, 371, 344);
 
@@ -590,7 +579,7 @@ final class OverviewHero extends View {
                     : count > 1 ? count + " 笔" : "";
             receipt = new Receipt(title, date.format(TICKET_DATE),
                     rates.displayCents(summary.totals.expense, baseCurrency), caption,
-                    renderMerchant(summary.badges()), false, coolMerchant(merchant));
+                    renderMerchant(summary.badges()), false);
         } else if (due != null) {
             Ledger.Rule first = due.get(0).rule;
             String title = first.name + (due.size() > 1 ? " 等 " + due.size() + " 笔" : "");
@@ -602,11 +591,9 @@ final class OverviewHero extends View {
             String caption = due.size() == 1 && !first.currency.equals(baseCurrency)
                     ? (hidden ? "••••" : ExchangeRates.format(Math.abs(first.nativeCents), first.currency)) : "";
             receipt = new Receipt(title, date.format(TICKET_DATE) + " · 待扣", rates.displayCents(amount, baseCurrency), caption,
-                    renderMerchant(Collections.singletonList(new Badge(first.name, first.category,
-                            first.nativeCents > 0, first.service))),
-                    true, coolService(ruleIdentity(first)));
+                    renderMerchant(Collections.singletonList(scheduledBadges.get(day))), true);
         } else {
-            receipt = new Receipt("今天还没记账", date.format(TICKET_DATE), 0, "点一下，记一笔", null, false, false);
+            receipt = new Receipt("今天还没记账", date.format(TICKET_DATE), 0, "点一下，记一笔", null, false);
         }
         receipts.put(day, receipt);
         return receipt;
@@ -626,7 +613,7 @@ final class OverviewHero extends View {
     }
 
     private void ink(int color) {
-        paint.setColor(ThemeColors.text(getContext(), color));
+        paint.setColor(ThemeColors.text(dark, color));
         paint.setAlpha(Math.round(paint.getAlpha() * contentOpacity));
     }
 
@@ -638,21 +625,41 @@ final class OverviewHero extends View {
         canvas.restoreToCount(save);
     }
 
-    private void drawTrackedTitle(Canvas canvas, String title, boolean pending) {
-        float tracking = pending ? 1f : 2.4f;
-        String trimmed = TextUtils.ellipsize(title, paint, pending ? 382f : 343f, TextUtils.TruncateAt.END).toString();
-        float textWidth = paint.measureText(trimmed) + (trimmed.codePointCount(0, trimmed.length()) - 1) * tracking;
+    private void drawTrackedTitle(Canvas canvas, Receipt receipt) {
+        // The deck uses a fixed drawing coordinate system. Measure each cached title once
+        // with the active typeface, even when the card rotates or scales during a swipe.
+        if (receipt.titleLayout == null) receipt.titleLayout = new TitleLayout(receipt.title, receipt.pending, paint);
+        TitleLayout title = receipt.titleLayout;
         int save = canvas.save();
-        canvas.scale(Math.min(1, (pending ? 356f : 345f) / textWidth), 1, CENTER, 315);
+        canvas.scale(title.scale, 1, CENTER, 315);
         paint.setTextAlign(Paint.Align.LEFT);
-        float left = CENTER - textWidth / 2;
-        for (int start = 0; start < trimmed.length();) {
-            int end = start + Character.charCount(trimmed.codePointAt(start));
-            canvas.drawText(trimmed, start, end, left, 315, paint);
-            left += paint.measureText(trimmed, start, end) + tracking;
+        for (int start = 0; start < title.text.length();) {
+            int end = start + Character.charCount(title.text.codePointAt(start));
+            canvas.drawText(title.text, start, end, title.left[start], 315, paint);
             start = end;
         }
         canvas.restoreToCount(save);
+    }
+
+    private static final class TitleLayout {
+        final String text;
+        final float scale;
+        final float[] left;
+
+        TitleLayout(String title, boolean pending, TextPaint paint) {
+            float tracking = pending ? 1f : 2.4f;
+            text = TextUtils.ellipsize(title, paint, pending ? 382f : 343f, TextUtils.TruncateAt.END).toString();
+            float width = paint.measureText(text) + (text.codePointCount(0, text.length()) - 1) * tracking;
+            scale = width > 0 ? Math.min(1, (pending ? 356f : 345f) / width) : 1;
+            left = new float[text.length()];
+            float x = CENTER - width / 2;
+            for (int start = 0; start < text.length();) {
+                int end = start + Character.charCount(text.codePointAt(start));
+                left[start] = x;
+                x += paint.measureText(text, start, end) + tracking;
+                start = end;
+            }
+        }
     }
 
     private static Path receiptPath(float left, float top, float right, float bottom, float corner,
@@ -705,7 +712,7 @@ final class OverviewHero extends View {
         ink.clearShadowLayer();
 
         RectF inside = new RectF(left + 11, top + 11, right - 11, bottom - 11);
-        Bitmap brand = ReferenceAssets.brand(getContext(), badge.service, badge.title);
+        Bitmap brand = badge.icon();
         if (brand != null) {
             int save = canvas.save();
             Path clip = new Path();
@@ -717,14 +724,13 @@ final class OverviewHero extends View {
             return;
         }
 
-        CategoryCatalog.Item category = (badge.income ? incomeCategories : expenseCategories).get(badge.category);
-        int color = category == null ? 0xff818389 : category.color;
+        int color = badge.color;
         ink.setShader(new LinearGradient(inside.left, inside.top, inside.right, inside.bottom,
                 color, colorWithShade(color), Shader.TileMode.CLAMP));
         canvas.drawRoundRect(inside, 32, 32, ink);
         ink.setShader(null);
         float glyphSize = inside.width() * .54f;
-        TransactionEditor.drawGlyph(canvas, category == null ? "other" : category.icon, ink, Color.WHITE,
+        TransactionEditor.drawGlyph(canvas, badge.glyph, ink, Color.WHITE,
                 inside.centerX() - glyphSize * .5f, inside.centerY() - glyphSize * .5f, glyphSize);
     }
 
@@ -1126,10 +1132,11 @@ final class OverviewHero extends View {
 
     private final class Receipt {
         final String title, date, integer, decimal, caption;
+        TitleLayout titleLayout;
         final Bitmap badge;
-        final boolean empty, pending, cool;
+        final boolean empty, pending;
 
-        Receipt(String title, String date, long amount, String caption, Bitmap badge, boolean pending, boolean cool) {
+        Receipt(String title, String date, long amount, String caption, Bitmap badge, boolean pending) {
             this.title = title;
             this.date = date;
             integer = integerFormat.format(amount / 100);
@@ -1138,7 +1145,6 @@ final class OverviewHero extends View {
             this.badge = badge;
             empty = badge == null;
             this.pending = pending;
-            this.cool = cool;
         }
     }
 
@@ -1149,17 +1155,13 @@ final class OverviewHero extends View {
         void add(Ledger.Entry entry) {
             totals.accept(entry);
             ReceiptPresentation presentation = ReceiptPresentation.from(getContext(), entry, originalTransactions);
-            String brand = ReferenceAssets.brandKey(getContext(), presentation.merchant);
-            if (brand == null) brand = ReferenceAssets.brandKey(getContext(), presentation.title);
-            boolean income = entry.nativeCents > 0;
-            CategoryCatalog.Item category = (income ? incomeCategories : expenseCategories).get(entry.displayCategory());
-            String identity = brand != null ? "brand/" + brand
-                    : "category/" + (category == null ? "other" : category.icon + "/" + category.color);
-            FeaturedEntry candidate = new FeaturedEntry(entry, identity, presentation.title, brand == null ? "" : brand,
+            Badge badge = new Badge(presentation.title, entry.displayCategory(), entry.nativeCents > 0,
+                    presentation.merchant, entry);
+            FeaturedEntry candidate = new FeaturedEntry(entry, badge,
                     rates.exactCny(entry.nativeCents, entry.currency, entry.cents).abs());
             for (int index = 0; index < featured.size(); index++) {
                 FeaturedEntry existing = featured.get(index);
-                if (!identity.equals(existing.identity)) continue;
+                if (!badge.identity.equals(existing.badge.identity)) continue;
                 if (!comesBefore(candidate, existing)) return;
                 featured.remove(index);
                 break;
@@ -1184,19 +1186,13 @@ final class OverviewHero extends View {
             return totals.expenses == 0 ? totals.count : totals.expenses;
         }
 
-        String category() {
-            return featured.get(0).entry.displayCategory();
-        }
-
         String merchant() {
-            return featured.get(0).title;
+            return featured.get(0).badge.title;
         }
 
         List<Badge> badges() {
             List<Badge> result = new ArrayList<>(featured.size());
-            for (FeaturedEntry item : featured) {
-                result.add(new Badge(item.title, item.entry.displayCategory(), item.entry.nativeCents > 0, item.brand));
-            }
+            for (FeaturedEntry item : featured) result.add(item.badge);
             return result;
         }
 
@@ -1204,34 +1200,19 @@ final class OverviewHero extends View {
 
     private static final class FeaturedEntry {
         final Ledger.Entry entry;
-        final String identity, title, brand;
+        final Badge badge;
         final BigDecimal amount;
 
-        FeaturedEntry(Ledger.Entry entry, String identity, String title, String brand, BigDecimal amount) {
+        FeaturedEntry(Ledger.Entry entry, Badge badge, BigDecimal amount) {
             this.entry = entry;
-            this.identity = identity;
-            this.title = title;
-            this.brand = brand;
+            this.badge = badge;
             this.amount = amount;
         }
     }
 
     private enum Paper {
-        SAND(0xfff5e8cc, 0xffd9c6a5, 0xff62604b, 0xff423d32),
-        AQUA(0xffc4e6e8, 0xff9fc7cc, 0xff354e52, 0xff25363a),
-        MINT(0xffc3eadf, 0xffa1ccbf, 0xff375650, 0xff273d38),
-        PEACH(0xfff1d8c8, 0xffdcb9a9, 0xff604b46, 0xff43302e),
-        PETAL(0xfff3d9d0, 0xffdfbab1, 0xff634a48, 0xff432f31),
-        SKY(0xffc7e2ed, 0xffa5c7d7, 0xff40535c, 0xff2d3c4a),
-        LILAC(0xffcdd4ee, 0xffa7b4d7, 0xff414862, 0xff333647),
-        SEA_BLUE(0xffc0dbe8, 0xff95b9d1, 0xff3c5262, 0xff263a4d),
-        POWDER_BLUE(0xffd1e0f1, 0xffa6b8d5, 0xff414d69, 0xff2b384e),
-        SILVER(0xffe1e3e7, 0xffb7bbc3, 0xff4c505b, 0xff363a43),
-        SLATE_BLUE(0xffbbc9d9, 0xff8b9db4, 0xff414c5c, 0xff2c3642),
-        SAGE(0xffc9cec3, 0xffaab5ac, 0xff47544b, 0xff363e36),
-        MIST(0xffc9ceca, 0xffa9b5b6, 0xff465459, 0xff353e43),
-        FRONT(0xfffcf8f6, 0xfff7f0eb, 0xff3b3736, 0xff242020),
-        FRONT_COOL(0xfff6fafb, 0xffedf3f6, 0xff292d35, 0xff23272f);
+        FRONT(0xfffcfcfc, 0xfff7f7f7, 0xff393939, 0xff282828),
+        BACK(0xffefefef, 0xffd5d5d5, 0xff595959, 0xff424242);
 
         final int top, bottom, darkTop, darkBottom;
 
@@ -1241,44 +1222,29 @@ final class OverviewHero extends View {
             this.darkTop = darkTop;
             this.darkBottom = darkBottom;
         }
-
-        static Paper forMerchant(String merchant, String category) {
-            String label = merchant.toLowerCase(Locale.ROOT);
-            if (label.contains("gemini") || label.startsWith("google ai pro")) return LILAC;
-            if (coolMerchant(merchant)) return SKY;
-            if (label.startsWith("spotify") || label.startsWith("chatgpt")) return MINT;
-            if (label.contains("claude") || label.contains("淘宝")) return PETAL;
-            if (label.contains("滴滴") || label.contains("cloudflare")) return SAND;
-            switch (category) {
-                case "交通": case "出行": return SKY;
-                case "日用": case "运动": case "健康": return AQUA;
-                case "咖啡饮品": case "医疗": return LILAC;
-                case "办公": case "工资": return SAGE;
-                case "住宅": case "居住": return AQUA;
-                default: return PEACH;
-            }
-        }
-
-        static Paper forService(String service, String category) {
-            if (service.startsWith("telegram")) return SEA_BLUE;
-            if (service.equals("github") || service.startsWith("copilot")) return SILVER;
-            if (service.equals("chinamobile") || service.equals("chinatelecom") || service.equals("chinaunicom")) {
-                return POWDER_BLUE;
-            }
-            if (service.equals("x") || service.startsWith("x 订阅")) return SLATE_BLUE;
-            return forMerchant(service, category);
-        }
     }
 
-    private static final class Badge {
-        final String title, category, service;
-        final boolean income;
+    private final class Badge {
+        final String title, merchant, glyph, identity;
+        final Ledger.Entry entry;
+        final int color;
+        final boolean hasIcon;
 
-        Badge(String title, String category, boolean income, String service) {
+        Badge(String title, String category, boolean income, String merchant, Ledger.Entry entry) {
             this.title = title;
-            this.category = category;
-            this.income = income;
-            this.service = service;
+            this.merchant = merchant;
+            this.entry = entry;
+            CategoryCatalog.Item item = (income ? incomeCategories : expenseCategories).get(category);
+            color = item == null ? 0xff818389 : item.color;
+            glyph = item == null ? "other" : item.icon;
+            String key = entry != null && !entry.appIcon.isEmpty() ? entry.appIcon
+                    : ReferenceAssets.merchantIconKey(getContext(), merchant, title);
+            hasIcon = key != null;
+            identity = hasIcon ? "brand/" + key : "category/" + glyph + "/" + color;
+        }
+
+        Bitmap icon() {
+            return hasIcon ? ReferenceAssets.receiptIcon(getContext(), entry, merchant, title) : null;
         }
     }
 }

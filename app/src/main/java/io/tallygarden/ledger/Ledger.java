@@ -114,7 +114,7 @@ final class Ledger extends SQLiteOpenHelper {
         final long id, cents, account, rule, transfer, nativeCents, accountCents;
         final LocalDate date;
         final LocalTime time;
-        final String category, note, currency;
+        final String category, note, currency, appName, appIcon;
 
         Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note) {
             this(id, cents, account, rule, date, category, note, LocalTime.now(), 0);
@@ -131,6 +131,12 @@ final class Ledger extends SQLiteOpenHelper {
 
         Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note,
                 LocalTime time, long transfer, long nativeCents, String currency, long accountCents) {
+            this(id, cents, account, rule, date, category, note, time, transfer, nativeCents, currency, accountCents, "", "");
+        }
+
+        Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note,
+                LocalTime time, long transfer, long nativeCents, String currency, long accountCents,
+                String appName, String appIcon) {
             this.id = id;
             this.cents = cents;
             this.account = account;
@@ -143,6 +149,8 @@ final class Ledger extends SQLiteOpenHelper {
             this.nativeCents = nativeCents;
             this.currency = currency;
             this.accountCents = accountCents;
+            this.appName = appName;
+            this.appIcon = appIcon;
         }
 
         String displayCategory() {
@@ -259,7 +267,7 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     Ledger(Context context) {
-        super(context, "ledger.sqlite", null, 9);
+        super(context, "ledger.sqlite", null, 11);
         this.context = context.getApplicationContext();
         rates = new ExchangeRates(context);
     }
@@ -274,7 +282,8 @@ final class Ledger extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, opening INTEGER NOT NULL, " +
                 "type TEXT NOT NULL DEFAULT '', suffix TEXT NOT NULL DEFAULT '', currency TEXT NOT NULL DEFAULT 'CNY', " +
                 "icon TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0, track_balance INTEGER NOT NULL DEFAULT 1, " +
-                "color_end INTEGER, dark_text INTEGER, card_mark TEXT, card_region TEXT, credit_limit INTEGER, due_day INTEGER)");
+                "color_end INTEGER, dark_text INTEGER, card_mark TEXT, card_region TEXT, credit_limit INTEGER, due_day INTEGER, " +
+                "sort_order INTEGER)");
         db.execSQL("CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, cents INTEGER NOT NULL, " +
                 "account_id INTEGER NOT NULL REFERENCES accounts(id), start_day TEXT NOT NULL, " +
                 "name TEXT NOT NULL, category TEXT NOT NULL, frequency TEXT NOT NULL DEFAULT 'MONTHLY', " +
@@ -287,7 +296,8 @@ final class Ledger extends SQLiteOpenHelper {
                 "account_id INTEGER NOT NULL REFERENCES accounts(id), rule_id INTEGER REFERENCES rules(id) ON DELETE SET NULL, " +
                 "day TEXT NOT NULL, category TEXT NOT NULL, note TEXT NOT NULL, occur_time TEXT NOT NULL DEFAULT '00:00:00', " +
                 "transfer_id INTEGER REFERENCES transfers(id), native_cents INTEGER, " +
-                "native_currency TEXT NOT NULL DEFAULT 'CNY', account_cents INTEGER, UNIQUE(rule_id, day))");
+                "native_currency TEXT NOT NULL DEFAULT 'CNY', account_cents INTEGER, " +
+                "app_name TEXT NOT NULL DEFAULT '', app_icon TEXT NOT NULL DEFAULT '', UNIQUE(rule_id, day))");
         db.execSQL("CREATE INDEX entries_day ON entries(day DESC, occur_time DESC, id DESC)");
         db.execSQL("CREATE TABLE app_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
         createExtras(db);
@@ -329,7 +339,13 @@ final class Ledger extends SQLiteOpenHelper {
         if (oldVersion < 7) migrateCardFields(db, oldVersion < 6);
         if (oldVersion < 8) migrateRuleService(db);
         if (oldVersion < 9) migrateRuleStatus(db);
-        if (newVersion > 9) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
+        if (oldVersion < 10) db.execSQL("ALTER TABLE accounts ADD COLUMN sort_order INTEGER");
+        if (oldVersion < 11) {
+            // Older shortcuts only recorded the merchant. Its name is not proof of the app used.
+            db.execSQL("ALTER TABLE entries ADD COLUMN app_name TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE entries ADD COLUMN app_icon TEXT NOT NULL DEFAULT ''");
+        }
+        if (newVersion > 11) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
     }
 
     private static void createExtras(SQLiteDatabase db) {
@@ -343,7 +359,7 @@ final class Ledger extends SQLiteOpenHelper {
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT id, name, opening, type, suffix, currency, icon, color, track_balance, color_end, dark_text, " +
                         "card_mark, card_region, credit_limit, due_day " +
-                        "FROM accounts WHERE id > 0 ORDER BY id", null)) {
+                        "FROM accounts WHERE id > 0 ORDER BY sort_order IS NULL, sort_order, id", null)) {
             while (cursor.moveToNext()) {
                 result.add(new Account(cursor.getLong(0), cursor.getString(1), cursor.getLong(2), cursor.getString(3),
                         cursor.getString(4), cursor.getString(5), cursor.getString(6), cursor.getInt(7), cursor.getInt(8) != 0,
@@ -355,11 +371,35 @@ final class Ledger extends SQLiteOpenHelper {
         return result;
     }
 
+    void reorderAccounts(List<Long> orderedIds) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Set<Long> remaining = new HashSet<>();
+            try (Cursor rows = db.rawQuery("SELECT id FROM accounts WHERE id > 0", null)) {
+                while (rows.moveToNext()) remaining.add(rows.getLong(0));
+            }
+            if (orderedIds == null || orderedIds.size() != remaining.size()) {
+                throw new IllegalArgumentException("账户列表已变化，请重新排序");
+            }
+            ContentValues values = new ContentValues(1);
+            int position = 0;
+            for (Long id : orderedIds) {
+                if (!remaining.remove(id)) throw new IllegalArgumentException("账户已变更或重复，请重新排序");
+                values.put("sort_order", position++);
+                db.update("accounts", values, "id = ?", idArgs(id));
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     List<Entry> entries() {
         List<Entry> result = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT id, cents, account_id, rule_id, day, category, note, occur_time, transfer_id, " +
-                        "native_cents, native_currency, account_cents " +
+                        "native_cents, native_currency, account_cents, app_name, app_icon " +
                         "FROM entries ORDER BY day DESC, occur_time DESC, id DESC", null)) {
             while (cursor.moveToNext()) {
                 long cents = cursor.getLong(1);
@@ -367,7 +407,7 @@ final class Ledger extends SQLiteOpenHelper {
                         LocalDate.parse(cursor.getString(4)), cursor.getString(5), cursor.getString(6),
                         LocalTime.parse(cursor.getString(7)), cursor.getLong(8),
                         cursor.isNull(9) ? cents : cursor.getLong(9), cursor.getString(10),
-                        cursor.isNull(11) ? cents : cursor.getLong(11)));
+                        cursor.isNull(11) ? cents : cursor.getLong(11), cursor.getString(12), cursor.getString(13)));
             }
         }
         return result;
@@ -461,6 +501,7 @@ final class Ledger extends SQLiteOpenHelper {
             db.update("entries", detached, "account_id = ?", selection);
             db.update("rules", detached, "account_id = ?", selection);
             db.delete("accounts", "id = ?", selection);
+            MerchantCorrections.detachAccount(db, id);
             if (BookExtras.detachAccount(archive, id) || savedDemoTemplates) storeExtras(db, archive);
             db.setTransactionSuccessful();
         } catch (JSONException error) {
@@ -528,6 +569,8 @@ final class Ledger extends SQLiteOpenHelper {
         values.put("native_cents", entry.nativeCents);
         values.put("native_currency", entry.currency);
         values.put("account_cents", entry.accountCents);
+        values.put("app_name", entry.appName);
+        values.put("app_icon", entry.appIcon);
         return values;
     }
 
@@ -541,6 +584,14 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     void saveTransaction(Entry draft, String merchant, String remark) {
+        saveTransaction(draft, merchant, remark, false);
+    }
+
+    void saveRecognizedTransaction(Entry draft, String merchant, String remark) {
+        saveTransaction(draft, merchant, remark, MerchantCorrections.enabled(context));
+    }
+
+    private void saveTransaction(Entry draft, String merchant, String remark, boolean learnMerchant) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -558,12 +609,18 @@ final class Ledger extends SQLiteOpenHelper {
                     : rates.convert(draft.nativeCents, currency, account.currency);
             long rule = old == null ? draft.rule : old.rule;
             Entry saved = new Entry(draft.id, base, draft.account, rule, draft.date, draft.category, draft.note,
-                    draft.time, 0, draft.nativeCents, currency, accountAmount);
+                    draft.time, 0, draft.nativeCents, currency, accountAmount, draft.appName, draft.appIcon);
             if (account.id == UNASSIGNED_ACCOUNT) ensureUnassignedAccount(db);
             long id = saveEntry(saved);
+            ReceiptIcons.remember(db, context, saved.appName, saved.appIcon);
             if (old != null || !merchant.isEmpty()) {
                 JSONObject extras = readExtras(db);
                 if (LedgerBackup.saveReceiptMetadata(extras, id, old, saved, merchant, remark)) storeExtras(db, extras);
+            }
+            if (learnMerchant && !merchant.isEmpty()) {
+                MerchantCorrections.Rule defaults = MerchantCorrections.expense(saved, merchant,
+                        new CategoryCatalog(context).visible(false));
+                if (defaults != null) MerchantCorrections.put(db, defaults);
             }
             db.setTransactionSuccessful();
         } catch (JSONException error) {
@@ -641,12 +698,12 @@ final class Ledger extends SQLiteOpenHelper {
         }
     }
 
-    void bookInCurrency(String currency, long signedAmount, long accountId, LocalDate day, String category, String note) {
-        Account account = account(accountId);
-        long base = rates.convert(signedAmount, currency, "CNY");
-        long applied = rates.convert(signedAmount, currency, account.currency);
-        saveEntry(new Entry(0, base, accountId, 0, day, category, note, LocalTime.now().withNano(0),
-                0, signedAmount, currency, applied));
+    void bookInCurrency(String currency, long signedAmount, long accountId, LocalDate day, String category,
+                        String merchant, String remark, String appName, String appIcon) {
+        String note = ReferenceAssets.merchantNote(merchant, remark);
+        // Use the editor's transaction so currency conversion and merchant metadata commit together.
+        saveTransaction(new Entry(0, signedAmount, accountId, 0, day, category, note, LocalTime.now().withNano(0),
+                0, signedAmount, currency, signedAmount, appName, appIcon), merchant, remark);
     }
 
     void renameCategory(boolean income, String from, String to) {
@@ -1056,7 +1113,15 @@ final class Ledger extends SQLiteOpenHelper {
             for (Account account : accounts()) accountById.put(account.id, account);
             int inserted = 0;
             LocalDate oldestDeferred = today;
-            for (Occurrence due : upcoming(rules(), entries(), start, today)) {
+            // On resume only the scheduled (rule, day) keys in the due window matter.
+            // The existing unique index covers both columns, even for a large imported book.
+            Set<String> posted = new HashSet<>();
+            try (Cursor rows = db.rawQuery("SELECT rule_id, day FROM entries "
+                    + "WHERE rule_id IS NOT NULL AND day BETWEEN ? AND ?",
+                    new String[]{start.toString(), today.toString()})) {
+                while (rows.moveToNext()) posted.add(rows.getLong(0) + "/" + rows.getString(1));
+            }
+            for (Occurrence due : upcoming(rules(), posted, start, today)) {
                 if (due.rule.account == UNASSIGNED_ACCOUNT) continue;
                 Account account = accountById.get(due.rule.account);
                 if (account == null || !rates.hasRate(due.rule.currency) || !rates.hasRate(account.currency)) {
@@ -1215,6 +1280,7 @@ final class Ledger extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             JSONObject next = extras().put(key, value);
+            if ("quick".equals(key)) ReceiptIcons.rememberTemplates(db, context, next.optJSONArray(key));
             storeExtras(db, next);
             db.setTransactionSuccessful();
         } catch (JSONException error) {
@@ -1385,9 +1451,12 @@ final class Ledger extends SQLiteOpenHelper {
 
     private void replaceWorkbook(SQLiteDatabase db, LedgerBackup.Snapshot snapshot, LocalDate today) {
         eraseWorkbook(db);
+        // The methods array in a backup carries the wallet order independently of account IDs.
+        int position = 0;
         for (Account account : snapshot.accounts) {
             ContentValues values = accountValues(account, account.opening);
             values.put("id", account.id);
+            values.put("sort_order", position++);
             db.insertOrThrow("accounts", null, values);
         }
         if (snapshot.rules.stream().anyMatch(rule -> rule.account == UNASSIGNED_ACCOUNT)
@@ -1412,6 +1481,13 @@ final class Ledger extends SQLiteOpenHelper {
             db.insertOrThrow("entries", null, values);
         }
         storeExtras(db, snapshot.extras);
+        if (snapshot.settings != null) {
+            ReceiptIcons.restore(db, snapshot);
+            for (MerchantCorrections.Rule rule : MerchantCorrections.restore(
+                    snapshot.settings.optJSONArray(MerchantCorrections.BACKUP), snapshot.accounts)) {
+                MerchantCorrections.put(db, rule);
+            }
+        }
         writeDemoFlag(db, snapshot.demo);
         putState(db, "auto_record_since", today.toEpochDay());
     }
@@ -1479,8 +1555,14 @@ final class Ledger extends SQLiteOpenHelper {
     static List<Occurrence> upcoming(List<Rule> rules, List<Entry> entries, LocalDate from, LocalDate to) {
         Set<String> posted = new HashSet<>();
         for (Entry entry : entries) {
-            if (entry.rule != 0) posted.add(entry.rule + "/" + entry.date);
+            if (entry.rule != 0 && !entry.date.isBefore(from) && !entry.date.isAfter(to)) {
+                posted.add(entry.rule + "/" + entry.date);
+            }
         }
+        return upcoming(rules, posted, from, to);
+    }
+
+    private static List<Occurrence> upcoming(List<Rule> rules, Set<String> posted, LocalDate from, LocalDate to) {
         List<Occurrence> result = new ArrayList<>();
         for (Rule rule : rules) {
             if (!rule.active || rule.start.isAfter(to)) continue;

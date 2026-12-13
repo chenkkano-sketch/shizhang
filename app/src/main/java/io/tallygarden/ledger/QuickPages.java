@@ -56,19 +56,15 @@ final class QuickPages {
         final String categoryId;
         final long accountId;
         final String merchant;
+        final String appName, appIcon;
         final String originalRow;
 
         Template(String id, String name, long cents, String currency, String category, long accountId, String merchant) {
-            this(id, name, cents, currency, category, accountId, merchant, LedgerBackup.categoryId(category));
+            this(id, name, cents, currency, category, accountId, merchant, LedgerBackup.categoryId(category), "", "", null);
         }
 
         Template(String id, String name, long cents, String currency, String category, long accountId, String merchant,
-                 String categoryId) {
-            this(id, name, cents, currency, category, accountId, merchant, categoryId, null);
-        }
-
-        Template(String id, String name, long cents, String currency, String category, long accountId, String merchant,
-                 String categoryId, String originalRow) {
+                 String categoryId, String appName, String appIcon, String originalRow) {
             this.id = id;
             this.name = name;
             this.cents = cents;
@@ -77,6 +73,8 @@ final class QuickPages {
             this.categoryId = categoryId;
             this.accountId = accountId;
             this.merchant = merchant;
+            this.appName = appName;
+            this.appIcon = appIcon;
             this.originalRow = originalRow;
         }
     }
@@ -111,7 +109,7 @@ final class QuickPages {
         CategoryCatalog.Item category = findCategory(template.categoryId, template.category);
         if (category == null || (category.id.equals(template.categoryId) && category.name.equals(template.category))) return template;
         return new Template(template.id, template.name, template.cents, template.currency, category.name,
-                template.accountId, template.merchant, category.id, template.originalRow);
+                template.accountId, template.merchant, category.id, template.appName, template.appIcon, template.originalRow);
     }
 
     private CategoryCatalog.Item findCategory(String id, String name) {
@@ -413,13 +411,16 @@ final class QuickPages {
     private final class Editor {
         private final Template existing;
         private final Dialog dialog = new Dialog(host);
+        private final int accent = ThemeColors.dark(host) ? 0xff5b9dff : BLUE;
         private final EditText name;
         private FieldError nameError;
-        private final EditText merchant;
+        private String merchant, appName, appIcon;
+        private final List<CategoryCatalog.Item> visibleExpenses = new ArrayList<>();
         private LinearLayout preview;
         private TextView amountValue;
         private LinearLayout categories;
-        private LinearLayout sellers;
+        private TextView chosenSeller, chosenApp;
+        private FrequentAppStrip appStrip;
         private QuickFlow methods;
         private long accountId, cents;
         private String currency;
@@ -427,6 +428,7 @@ final class QuickPages {
 
         Editor(Template existing) {
             this.existing = existing;
+            for (CategoryCatalog.Item item : expenseCategories) if (!item.hidden) visibleExpenses.add(item);
             Ledger.Account defaultAccount = defaultAccount();
             accountId = existing != null ? existing.accountId : defaultAccount != null ? defaultAccount.id : 0;
             currency = existing != null ? existing.currency : defaultAccount != null ? defaultAccount.currency
@@ -438,9 +440,10 @@ final class QuickPages {
                 String label = existing == null ? "其他" : existing.category;
                 category = new CategoryCatalog.Item(id, label, "other", 0xff818389, false, false);
             }
-            name = field(existing == null ? "" : existing.name, "比如：咖啡、矿泉水（不填就用商户或分类）", InputType.TYPE_CLASS_TEXT, 40);
-            merchant = field(existing == null ? "" : existing.merchant, "选填",
-                    InputType.TYPE_CLASS_TEXT, 80);
+            name = field(existing == null ? "" : existing.name, "留空用商家或分类名", InputType.TYPE_CLASS_TEXT, 40);
+            merchant = existing == null ? "" : existing.merchant;
+            appName = existing == null ? "" : existing.appName;
+            appIcon = existing == null ? "" : existing.appIcon;
         }
 
         private Ledger.Account defaultAccount() {
@@ -461,7 +464,8 @@ final class QuickPages {
         }
 
         void show() {
-            LinearLayout sheet = column();
+            ScrollView scroll = new ScrollView(host);
+            QuickSheet sheet = new QuickSheet(scroll, dialog::cancel);
             padding(sheet, 0, 22, 0, 0);
             GradientDrawable background = shape(WHITE, 0);
             float radius = dp(28);
@@ -473,7 +477,6 @@ final class QuickPages {
             grip.gravity = Gravity.CENTER_HORIZONTAL;
             grip.bottomMargin = dp(10);
             sheet.addView(handle, grip);
-            ScrollView scroll = new ScrollView(host);
             scroll.setFillViewport(false);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setClipToPadding(false);
@@ -512,20 +515,23 @@ final class QuickPages {
             add(fields, amountButton, 9, 52);
             addLabel(fields, "分类");
             categories = horizontalChoices(fields);
-            addLabel(fields, "在哪买（可不选，选了用它的图标）");
-            sellers = horizontalChoices(fields);
+            addPlatforms(fields);
+            chosenSeller = selectionRow(fields, "商家", () -> chooseSeller(""), this::showCustomSeller,
+                    () -> AppIconPicker.forMerchant(host, merchant, item -> chooseSeller(item.name)));
+            showSelection(chosenSeller, "商家", merchant);
             addLabel(fields, "用什么付");
             methods = new QuickFlow();
             add(fields, methods, 8, -2);
-            bindChoices();
+            bindChoices(true);
             updatePreview();
             name.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence value, int start, int before, int count) { updatePreview(); }
                 @Override public void afterTextChanged(android.text.Editable value) {}
             });
-            TextView save = button("保存", WHITE, INK, this::save);
-            save.setBackground(shape(INK, 28));
+            int primary = ThemeColors.dark(host) ? BLUE : INK;
+            TextView save = button("保存", WHITE, primary, this::save);
+            save.setBackground(shape(primary, 28));
             if (existing == null) {
                 add(fields, save, 22, 54);
             } else {
@@ -615,31 +621,80 @@ final class QuickPages {
             return options;
         }
 
-        private void bindChoices() {
+        private TextView selectionRow(LinearLayout fields, String label, Runnable clear, Runnable input, Runnable pick) {
+            LinearLayout header = row();
+            padding(header, 4, 0, 0, 0);
+            header.addView(text(label, 14, MUTED, true));
+            gap(header, 8);
+            TextView selected = text("", 13, INK, true);
+            selected.setSingleLine();
+            selected.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            selected.setGravity(Gravity.CENTER_VERTICAL);
+            selected.setOnClickListener(v -> clear.run());
+            header.addView(selected, new LinearLayout.LayoutParams(0, -1, 1));
+            if (input != null) {
+                header.addView(button("手动输入", accent, Color.TRANSPARENT, input),
+                        new LinearLayout.LayoutParams(-2, -1));
+            }
+            TextView all = button("全部 ›", accent, Color.TRANSPARENT, pick);
+            all.setContentDescription("选择" + label);
+            header.addView(all, new LinearLayout.LayoutParams(-2, -1));
+            add(fields, header, 6, 44);
+            return selected;
+        }
+
+        private void showSelection(TextView view, String label, String value) {
+            view.setText(value.isEmpty() ? "" : value + "  ×");
+            view.setContentDescription(value.isEmpty() ? null : "清除" + label + value);
+            view.setVisibility(value.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        }
+
+        private void addPlatforms(LinearLayout fields) {
+            chosenApp = selectionRow(fields, "消费平台", () -> choosePlatform(null), null,
+                    () -> AppIconPicker.forApp(host, appName, this::choosePlatform));
+            showSelection(chosenApp, "消费平台", appName);
+
+            if (FrequentApps.OFF.equals(FrequentApps.mode(host))) return;
+            List<FrequentApps.Item> apps = new FrequentApps(host).items();
+            if (apps.isEmpty()) return;
+            int inset = fields.getPaddingLeft();
+            appStrip = new FrequentAppStrip(host, apps, host.getResources().getDisplayMetrics().density / 3f,
+                    inset, ThemeColors.dark(host),
+                    app -> choosePlatform(app.name.equals(appName) && app.iconKey.equals(appIcon) ? null : app));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(76));
+            size.leftMargin = size.rightMargin = -inset;
+            fields.addView(appStrip, size);
+            appStrip.highlight(appName, accent);
+        }
+
+        private void choosePlatform(FrequentApps.Item app) {
+            appName = app == null ? "" : app.name;
+            appIcon = app == null ? "" : app.iconKey;
+            showSelection(chosenApp, "消费平台", appName);
+            if (appStrip != null) appStrip.highlight(appName, accent);
+            updatePreview();
+        }
+
+        private void bindChoices(boolean revealCategory) {
             categories.removeAllViews();
-            sellers.removeAllViews();
             methods.removeAllViews();
-            for (CategoryCatalog.Item kind : expenseCategories) {
-                if (kind.hidden) continue;
+            for (CategoryCatalog.Item kind : visibleExpenses) {
                 boolean active = kind.id.equals(category.id);
                 int iconColor = active ? WHITE : MUTED;
-                addChip(categories, choice(kind.name, categoryMark(kind.icon, iconColor, 17), active, () -> {
+                View chip = choice(kind.name, categoryMark(kind.icon, iconColor, 17), active, () -> {
                     category = kind;
-                    bindChoices();
+                    bindChoices(false);
                     updatePreview();
-                }));
+                });
+                addChip(categories, chip);
+                if (active && revealCategory) chip.addOnLayoutChangeListener((v, left, top, right, bottom,
+                        oldLeft, oldTop, oldRight, oldBottom) -> {
+                    HorizontalScrollView scroll = (HorizontalScrollView) categories.getParent();
+                    if (left < scroll.getScrollX() || right > scroll.getScrollX() + scroll.getWidth()) {
+                        scroll.scrollTo((left + right - scroll.getWidth()) / 2, 0);
+                    }
+                });
             }
-            String selectedMerchant = merchant.getText().toString().trim();
-            addChip(sellers, choice("不选", null, selectedMerchant.isEmpty(), () -> chooseSeller("")));
-            List<String> available = merchants(category.id);
-            if (!selectedMerchant.isEmpty() && !available.contains(selectedMerchant)) available.add(selectedMerchant);
-            for (String vendor : available) {
-                Bitmap logo = ReferenceAssets.brand(host, vendor);
-                View mark = logo == null ? icon(new Template("", vendor, 0, currency, category.name, accountId, vendor, category.id))
-                        : brandIcon(logo, true);
-                addChip(sellers, choice(vendor, mark, vendor.equals(selectedMerchant), () -> chooseSeller(vendor)));
-            }
-            addChip(sellers, choice("更多商户", null, false, this::showCustomSeller));
             List<Ledger.Account> ordered = new ArrayList<>(accounts);
             if (ordered.isEmpty()) {
                 methods.addView(firstPaymentAccount(), new ViewGroup.LayoutParams(-1, dp(86)));
@@ -688,18 +743,18 @@ final class QuickPages {
         private void selectPayment(Ledger.Account account) {
             accountId = account.id;
             currency = account.currency;
-            bindChoices();
+            bindChoices(false);
             updatePreview();
         }
 
         private void chooseSeller(String vendor) {
-            merchant.setText(vendor);
-            bindChoices();
+            merchant = vendor;
+            showSelection(chosenSeller, "商家", merchant);
             updatePreview();
         }
 
         private void showCustomSeller() {
-            LedgerModal.edit(host, "商户", "输入商户名称", merchant.getText().toString(), 80, "确定",
+            LedgerModal.edit(host, "商家", "输入商家名称", merchant, 80, "确定",
                     value -> chooseSeller(value.trim()));
         }
 
@@ -713,7 +768,7 @@ final class QuickPages {
             String title = displayName();
             preview.removeAllViews();
             preview.addView(icon(new Template("", title, cents, currency, category.name, accountId,
-                    merchant.getText().toString(), category.id)), new LinearLayout.LayoutParams(dp(33), dp(33)));
+                    merchant, category.id, appName, appIcon, null)), new LinearLayout.LayoutParams(dp(33), dp(33)));
             gap(preview, 11);
             LinearLayout info = column();
             TextView primary = text(title, 15, INK, true);
@@ -744,8 +799,7 @@ final class QuickPages {
         private String displayName() {
             String label = name.getText().toString().trim();
             if (!label.isEmpty()) return label;
-            String vendor = merchant.getText().toString().trim();
-            return vendor.isEmpty() ? category.name : vendor;
+            return merchant.isEmpty() ? category.name : merchant;
         }
 
         private void showAmount() {
@@ -773,7 +827,7 @@ final class QuickPages {
             }
             try {
                 actions.save(new Template(existing == null ? UUID.randomUUID().toString() : existing.id, label,
-                        cents, currency, category.name, accountId, merchant.getText().toString().trim(), category.id,
+                        cents, currency, category.name, accountId, merchant, category.id, appName, appIcon,
                         existing == null ? null : existing.originalRow));
                 dialog.dismiss();
             } catch (IllegalArgumentException error) {
@@ -785,7 +839,8 @@ final class QuickPages {
     private LinearLayout choice(String value, View mark, boolean selected, Runnable tap) {
         LinearLayout chip = row();
         padding(chip, mark == null ? 15 : 8, 0, 14, 0);
-        chip.setBackground(shape(selected ? INK : PANEL, 23));
+        int active = ThemeColors.dark(host) ? 0xff364b68 : INK;
+        chip.setBackground(shape(selected ? active : PANEL, 23));
         if (mark != null) {
             chip.addView(mark, new LinearLayout.LayoutParams(dp(26), dp(26)));
             gap(chip, 6);
@@ -807,23 +862,6 @@ final class QuickPages {
         TextView label = (TextView) chip.getChildAt(chip.getChildCount() - 1);
         label.setTypeface(ReferenceAssets.text(host, 500));
         return chip;
-    }
-
-    private static List<String> merchants(String category) {
-        switch (category) {
-            case "drink":
-                return new ArrayList<>(java.util.Arrays.asList("瑞幸咖啡", "星巴克", "喜茶", "奈雪的茶", "蜜雪冰城"));
-            case "food":
-                return new ArrayList<>(java.util.Arrays.asList("美团", "饿了么", "麦当劳", "肯德基"));
-            case "shopping":
-                return new ArrayList<>(java.util.Arrays.asList("淘宝", "京东", "拼多多", "闲鱼"));
-            case "daily":
-                return new ArrayList<>(java.util.Arrays.asList("盒马", "便利店", "淘宝", "京东"));
-            case "transport":
-                return new ArrayList<>(java.util.Arrays.asList("地铁", "滴滴出行", "高德打车"));
-            default:
-                return new ArrayList<>();
-        }
     }
 
     private View categoryMark(String glyph, int color, int symbolSize) {
@@ -998,8 +1036,15 @@ final class QuickPages {
 
     private View icon(Template template) {
         String brand = template.merchant + template.name;
-        Bitmap logo = ReferenceAssets.brand(host, template.merchant);
-        if (logo != null) return brandIcon(logo, false);
+        Bitmap logo = ReferenceAssets.appIcon(host, template.appName, template.appIcon);
+        if (logo == null) logo = ReferenceAssets.merchantIcon(host, template.merchant);
+        if (logo != null) {
+            FrequentAppIcon image = new FrequentAppIcon(host);
+            image.bindBitmap(logo);
+            if (template.appName.isEmpty()) image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            else image.setContentDescription("消费平台" + template.appName);
+            return image;
+        }
         if (brand.contains("瑞幸") || (template.name.equals("咖啡") && template.categoryId.equals("drink"))) {
             return new QuickIcon(host, "coffee", 0xff233681);
         }
@@ -1019,16 +1064,6 @@ final class QuickPages {
             return mark;
         }
         return new QuickIcon(host, "bolt", 0xff528984);
-    }
-
-    private ImageView brandIcon(Bitmap logo, boolean circle) {
-        ImageView view = new ImageView(host);
-        view.setImageBitmap(logo);
-        view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        view.setBackground(shape(WHITE, circle ? 40 : 8));
-        view.setClipToOutline(true);
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return view;
     }
 
     private void withAmount(TextView view, String before, long cents, String currency, String after, int weight) {
