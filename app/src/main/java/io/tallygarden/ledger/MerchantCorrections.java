@@ -2,6 +2,7 @@ package io.tallygarden.ledger;
 
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 
@@ -17,9 +18,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-/** Per-ledger defaults for confirmed screenshot expenses. No image, amount or note is retained here. */
+/** Per-ledger defaults for recognized expenses. No image, amount or note is retained here. */
 final class MerchantCorrections {
     private static final String ENABLED = "merchant-corrections";
+    private static final String QUICK = "quick-merchant-expense";
     static final String BACKUP = "merchantCorrections";
     // Separate rows keep a single lookup independent of the size of the receipt archive.
     private static final String PREFIX = "merchant.";
@@ -34,7 +36,34 @@ final class MerchantCorrections {
     }
 
     static void setEnabled(Context host, boolean enabled) {
-        AutoBooking.preferences(host).edit().putBoolean(ENABLED, enabled).apply();
+        SharedPreferences.Editor edit = AutoBooking.preferences(host).edit().putBoolean(ENABLED, enabled);
+        if (!enabled) edit.remove(QUICK);
+        edit.apply();
+    }
+
+    static boolean quickEnabled(Context host) {
+        return enabled(host) && AutoBooking.preferences(host).getBoolean(QUICK, false);
+    }
+
+    static void setQuickEnabled(Context host, boolean value) {
+        AutoBooking.preferences(host).edit().putBoolean(QUICK, value && enabled(host)).apply();
+    }
+
+    // Old ledgers have explicit merchant fields but no manual/automatic source flag.
+    // Match live entries, so deleted rows and a merchant's name in a free-form note never count.
+    static boolean hasHistory(List<Ledger.Entry> entries, JSONObject transactions, String merchant) {
+        String target = key(merchant);
+        if (target.isEmpty() || transactions == null) return false;
+        long first = 0;
+        for (Ledger.Entry entry : entries) {
+            if (entry.id <= 0 || entry.nativeCents >= 0 || entry.transfer != 0 || entry.rule != 0) continue;
+            JSONObject raw = ReceiptPresentation.retained(entry, transactions);
+            if (raw == null || !(raw.opt("merchant") instanceof String)
+                    || !target.equals(key(raw.optString("merchant")))) continue;
+            if (first != 0 && first != entry.id) return true;
+            first = entry.id;
+        }
+        return false;
     }
 
     // Retain branch names and punctuation. OCR often inserts spaces around Han characters.
@@ -75,11 +104,15 @@ final class MerchantCorrections {
     }
 
     static Rule lookup(Context host, String merchant) {
-        String key = key(merchant);
-        if (key.isEmpty() || !enabled(host)) return null;
-        try (Ledger ledger = new Ledger(host);
-             Cursor cursor = ledger.getReadableDatabase().rawQuery(
-                     "SELECT value FROM ledger_extras WHERE key = ?", new String[]{PREFIX + key})) {
+        if (key(merchant).isEmpty() || !enabled(host)) return null;
+        try (Ledger ledger = new Ledger(host)) {
+            return lookup(ledger.getReadableDatabase(), merchant);
+        }
+    }
+
+    static Rule lookup(SQLiteDatabase db, String merchant) {
+        try (Cursor cursor = db.rawQuery("SELECT value FROM ledger_extras WHERE key = ?",
+                new String[]{PREFIX + key(merchant)})) {
             return cursor.moveToFirst() ? read(cursor) : null;
         }
     }

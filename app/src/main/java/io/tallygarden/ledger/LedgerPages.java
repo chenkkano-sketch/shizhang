@@ -300,7 +300,7 @@ final class LedgerPages {
         }
         if (dateEntries != null) {
             for (Ledger.Entry entry : dateEntries) {
-                CategoryCatalog.Item category = catalog.find(entry.nativeCents > 0, entry.displayCategory());
+                CategoryCatalog.Item category = catalog.forEntry(entry);
                 if (entry.transfer == 0) {
                     addReceiptRow(sheet, new ReceiptRow(context, entry, category, accountName(entry.account), accountImage(entry.account),
                             () -> editEntry.accept(entry), false, originalTransactions));

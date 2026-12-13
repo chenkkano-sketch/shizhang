@@ -52,10 +52,48 @@ public final class LedgerBackupTest {
         assertEquals("", expense.appIcon);
         assertEquals(restored.accounts.get(0).id, expense.account);
         assertEquals("早餐", expense.category);
+        assertEquals("", expense.subcategory);
+        assertEquals("早餐", expense.categoryPath());
         assertEquals("豆浆和面", expense.note);
         assertEquals(-1230L, expense.cents);
         assertEquals(-1230L, expense.accountCents);
         assertEquals(506L, restored.entries.get(1).cents);
+    }
+
+    @Test public void subcategoryRoundTripsSeparatelyFromParentMerchantAndRecurringLinks() throws Exception {
+        JSONObject backup = new JSONObject(BACKUP);
+        JSONObject txns = backup.getJSONObject("_shizhang").getJSONObject("txns");
+        txns.getJSONObject("shizhang-txn-1").put("category", "餐饮").put("subcategory", "早餐 · 外卖");
+        txns.put("shizhang-txn-2", new JSONObject().put("category", "工资").put("subcategory", "基本工资"));
+
+        String exported = write(read(backup.toString()));
+        JSONObject ordinary = new JSONObject(exported).getJSONArray("txns").getJSONObject(0);
+        assertEquals("food", ordinary.getString("category"));
+        assertFalse(ordinary.has("subId"));
+        assertEquals("面馆", ordinary.getString("merchant"));
+        LedgerBackup.Snapshot copy = read(exported);
+        Ledger.Entry expense = copy.entries.get(0);
+        assertEquals("餐饮", expense.displayCategory());
+        assertEquals("早餐 · 外卖", expense.subcategory);
+        assertEquals("餐饮 · 早餐 · 外卖", expense.categoryPath());
+        assertEquals("豆浆和面", expense.note);
+        assertEquals("工资 · 基本工资", copy.entries.get(1).categoryPath());
+
+        copy.entries.set(0, new Ledger.Entry(expense.id, expense.cents, expense.account, expense.rule, expense.date,
+                expense.category, expense.note, expense.time));
+        LedgerBackup.Snapshot cleared = read(write(copy));
+        assertEquals("餐饮", cleared.entries.get(0).categoryPath());
+        assertEquals("", cleared.entries.get(0).subcategory);
+        assertEquals("工资 · 基本工资", cleared.entries.get(1).categoryPath());
+    }
+
+    @Test public void rejectsInvalidSubcategoryLabels() throws Exception {
+        JSONObject backup = new JSONObject(BACKUP);
+        JSONObject metadata = backup.getJSONObject("_shizhang").getJSONObject("txns").getJSONObject("shizhang-txn-1");
+        for (Object value : new Object[]{42, "  ", "早\n餐", "1234567890123456789012345"}) {
+            metadata.put("subcategory", value);
+            assertThrows(IOException.class, () -> read(backup.toString()));
+        }
     }
 
     @Test public void platformIconIsIndependentOfMerchantCategoryAndNote() throws Exception {
@@ -117,6 +155,8 @@ public final class LedgerBackupTest {
         original.getJSONArray("txns").put(new JSONObject().put("id", "move").put("type", "transfer")
                 .put("accountId", "shizhang-method-1").put("toAccountId", "travel")
                 .put("amount", 20).put("time", "2026-01-02T10:00:00"));
+        original.getJSONObject("_shizhang").getJSONObject("txns").put("move",
+                new JSONObject().put("subcategory", "早餐"));
         LedgerBackup.Snapshot snapshot = read(original.toString());
         Collections.swap(snapshot.accounts, 0, 1);
 
@@ -138,6 +178,8 @@ public final class LedgerBackupTest {
         assertEquals(travel.id, restored.entries.get(3).account);
         assertEquals(2000L, restored.entries.get(3).accountCents);
         assertEquals(restored.entries.get(2).transfer, restored.entries.get(3).transfer);
+        assertEquals("", restored.entries.get(2).subcategory);
+        assertEquals("", restored.entries.get(3).subcategory);
     }
 
     @Test public void readsEarlierVersionsWithoutExtension() throws Exception {
@@ -148,6 +190,8 @@ public final class LedgerBackupTest {
             LedgerBackup.Snapshot restored = read(write(read(legacy.toString())));
             assertEquals(-1230L, restored.entries.get(0).cents);
             assertEquals(506L, restored.entries.get(1).cents);
+            assertEquals("", restored.entries.get(0).subcategory);
+            assertEquals("", restored.entries.get(1).subcategory);
         }
     }
 

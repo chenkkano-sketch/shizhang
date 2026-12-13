@@ -4,11 +4,9 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 
@@ -18,18 +16,19 @@ final class ReceiptBadge extends View {
     private final Path logoClip = new Path();
     private final Bitmap logo;
     private final String glyph;
-    private final int color;
-    private Shader fill;
+    private final int color, background;
 
     ReceiptBadge(Context context, String title, String glyph, int color, float unit, String merchant) {
-        this(context, title, glyph, color, unit, merchant, null);
+        this(context, title, glyph, color, unit, merchant, null, null);
     }
 
-    ReceiptBadge(Context context, String title, String glyph, int color, float unit, String merchant, Ledger.Entry entry) {
+    ReceiptBadge(Context context, String title, String glyph, int color, float unit, String merchant,
+                 Ledger.Entry entry, CategoryCatalog.Item category) {
         super(context);
         logo = ReferenceAssets.receiptIcon(context, entry, merchant, title);
         this.glyph = glyph;
         this.color = color;
+        background = category == null ? Color.WHITE : category.background;
         setElevation(unit * 5);
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
@@ -39,10 +38,6 @@ final class ReceiptBadge extends View {
         frame.setCornerRadius(width * .26f);
         frame.setColor(ThemeColors.dark(getContext()) ? 0xff36363c : Color.WHITE);
         setBackground(frame);
-        int lighter = Color.rgb(Color.red(color) + (255 - Color.red(color)) / 8,
-                Color.green(color) + (255 - Color.green(color)) / 8,
-                Color.blue(color) + (255 - Color.blue(color)) / 8);
-        fill = new LinearGradient(0, 0, Math.max(1, width), Math.max(1, height), lighter, color, Shader.TileMode.CLAMP);
         float inset = width / 15f;
         logoBounds.set(inset, inset, width - inset, height - inset);
         logoClip.rewind();
@@ -60,12 +55,11 @@ final class ReceiptBadge extends View {
             canvas.restore();
             return;
         }
-        brush.setShader(fill);
+        brush.setColor(background);
         brush.setStyle(Paint.Style.FILL);
         canvas.drawRoundRect(inset, inset, inset + side, inset + side, side * .22f, side * .22f, brush);
-        brush.setShader(null);
-        float glyphSize = side * .5f;
+        float glyphSize = side * .74f;
         float glyphInset = (getWidth() - glyphSize) * .5f;
-        TransactionEditor.drawGlyph(canvas, glyph, brush, Color.WHITE, glyphInset, glyphInset, glyphSize);
+        TransactionEditor.drawGlyph(canvas, glyph, brush, color, glyphInset, glyphInset, glyphSize);
     }
 }

@@ -10,6 +10,17 @@ import static org.junit.Assert.*;
 public final class PaymentPageTest {
     // Sanitized, in accessibility reading order. Do not put phone numbers or real order IDs in fixtures.
     private static final String STORE = "南城烧鹅(春风路店)";
+    @Test public void spokenWalletDirectionIsNotAListOrAnIncome() {
+        String page = "青禾商店\n支出21.79元\n支付成功\n支付时间\n2025-03-06 12:30:01\n付款方式\n余额\n"
+                + "支付奖励\n交易详情\n账单管理\n账单分类\n账单详情\n全部账单";
+        check(ALIPAY, page, 2179, "青禾商店");
+        check(ALIPAY, page.replace("支出21.79元", "支出：￥21.79 元"), 2179, "青禾商店");
+        assertNull(parse(ALIPAY, page.replace("支出", "收入")));
+        assertNull(parse(ALIPAY, page + "\n收入 20.00元"));
+        assertNull(parse(ALIPAY, page + "\n支出1.00元"));
+        assertNull(parse(ALIPAY, page + "\n交易金额 ¥199"));
+        assertNull(parse(ALIPAY, "账单详情\n支出21.79元"));
+    }
     private static final String TOLL = "全部账单\n东城高速\n−3.80\n当前状态\n支付成功\n支付时间\n2025年03月02日 09:10:11\n"
             + "商品\nETC通行费代扣\n商户全称\n东城高速信联支付有限公司电子收费中心\n支付方式\n零钱\n交易单号\n1234567890";
     private static final String ALI = "账单详情\n全部账单\n淘宝闪购\n-18.78\n交易成功\n支付时间\n2025-03-06 12:30:01\n"

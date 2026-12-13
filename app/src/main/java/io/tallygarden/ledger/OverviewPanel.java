@@ -136,11 +136,11 @@ final class OverviewPanel extends LinearLayout {
             ReceiptPresentation receipt = ReceiptPresentation.from(context, entry, originalTransactions);
             String metadata = recentDate(entry.date, today) + " " + entry.time.format(TIME);
             if (!receipt.remark.isEmpty() && !receipt.remark.equals(receipt.title)) metadata += " · " + receipt.remark;
-            else if (!receipt.title.equals(entry.displayCategory())) metadata += " · " + entry.displayCategory();
-            CategoryCatalog.Item category = catalog.find(entry.nativeCents > 0, entry.displayCategory());
+            else if (!receipt.title.equals(entry.categoryPath())) metadata += " · " + entry.categoryPath();
+            CategoryCatalog.Item category = catalog.forEntry(entry);
             long value = rates.displayCents(rates.exactCny(entry.nativeCents, entry.currency, entry.cents), baseCurrency);
             String amount = (entry.nativeCents > 0 ? "+" : "") + ExchangeRates.format(value, baseCurrency).replace('−', '-');
-            String detail = baseCurrency.equals(entry.currency) ? entry.displayCategory()
+            String detail = baseCurrency.equals(entry.currency) ? entry.categoryPath()
                     : ExchangeRates.format(Math.abs(entry.nativeCents), entry.currency);
             ReceiptRow row = ReceiptRow.overviewRecent(context, entry, category, receipt.title, metadata, amount, detail,
                     account == null ? null : account.name, WalletArtwork.accountImage(context, account), receipt.merchant,

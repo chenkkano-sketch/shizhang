@@ -19,7 +19,7 @@ final class ReceiptPresentation {
 
     int categoryBackdropColor(Context context, Ledger.Entry entry) {
         if (entry.transfer != 0 || entry.rule != 0 || !entry.appName.isEmpty() || !merchant.isEmpty()) return 0;
-        CategoryCatalog.Item item = new CategoryCatalog(context).find(entry.nativeCents > 0, entry.displayCategory());
+        CategoryCatalog.Item item = new CategoryCatalog(context).forEntry(entry);
         return item == null ? 0 : item.color;
     }
 
@@ -29,7 +29,7 @@ final class ReceiptPresentation {
     }
 
     static ReceiptPresentation from(Context context, Ledger.Entry entry, JSONObject transactions) {
-        String category = entry.transfer == 0 ? entry.displayCategory() : "转账";
+        String category = entry.transfer == 0 ? entry.categoryPath() : "转账";
         String fallback = entry.appName.isEmpty() ? category : entry.appName;
         JSONObject saved = retained(entry, transactions);
         if (saved != null) {

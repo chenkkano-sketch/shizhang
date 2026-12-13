@@ -21,6 +21,7 @@ final class AutoBooking {
     static final int IMAGES_REQUEST = 415;
     static final String ENABLED = "enabled";
     static final String ACTIVE = "recognize_payment_pages";
+    static final String WINDOW_OCR = "payment_window_ocr";
     // Main-thread only. An overlay can save while the ledger activity remains resumed.
     static int revision;
 
@@ -34,6 +35,11 @@ final class AutoBooking {
 
     static boolean active(Context context) {
         return preferences(context).getBoolean(ACTIVE, false);
+    }
+
+    static boolean windowOcr(Context context) {
+        return Build.VERSION.SDK_INT >= 34 && active(context)
+                && preferences(context).getBoolean(WINDOW_OCR, false);
     }
 
     static boolean anyEnabled(Context context) {

@@ -69,16 +69,16 @@ final class ReceiptRow extends FrameLayout {
 
     private ReceiptRow(Context context, Ledger.Entry entry, CategoryCatalog.Item category, String account, Bitmap accountIcon, Runnable open,
                        boolean showDate, ReceiptPresentation presentation) {
-        this(context, presentation.title, entry.transfer != 0 ? "转账" : entry.displayCategory(),
+        this(context, presentation.title, entry.transfer != 0 ? "转账" : entry.categoryPath(),
                 entryMetadata(entry, showDate, presentation), category, account, accountIcon, signed(entry.nativeCents, entry.currency),
-                entry.transfer != 0 ? "转账" : entry.displayCategory(), entry.nativeCents > 0 && entry.transfer == 0,
+                entry.transfer != 0 ? "转账" : entry.categoryPath(), entry.nativeCents > 0 && entry.transfer == 0,
                 open, presentation.merchant, false, false, false, false, entry);
     }
 
     private static String entryMetadata(Ledger.Entry entry, boolean showDate, ReceiptPresentation presentation) {
         String time = (showDate ? entry.date.getMonthValue() + "月" + entry.date.getDayOfMonth() + "日 " : "")
                 + entry.time.format(TIME);
-        String category = entry.transfer != 0 ? "转账" : entry.displayCategory();
+        String category = entry.transfer != 0 ? "转账" : entry.categoryPath();
         if (!presentation.remark.isEmpty() && !presentation.remark.equals(presentation.title)) {
             return time + " · " + presentation.remark;
         }
@@ -140,7 +140,7 @@ final class ReceiptRow extends FrameLayout {
                                       String title, String metadata, String amount, String detail, String account,
                                       Bitmap accountIcon, String merchant, boolean showAccountName, boolean overview, Runnable open) {
         boolean transfer = entry.transfer != 0;
-        ReceiptRow row = new ReceiptRow(context, title, transfer ? detail : entry.displayCategory(), metadata,
+        ReceiptRow row = new ReceiptRow(context, title, transfer ? detail : entry.categoryPath(), metadata,
                 category, account, accountIcon, amount, detail, !transfer && entry.nativeCents > 0, open,
                 merchant, showAccountName, transfer, transfer && "还款".equals(detail), overview, entry);
         if (!transfer && entry.rule != 0) {
@@ -192,7 +192,7 @@ final class ReceiptRow extends FrameLayout {
         left.setPadding(px(14), 0, px(overview ? 19 : 11), 0);
         left.setClipChildren(false);
         left.setClipToPadding(false);
-        View badge = debtStyle ? repaymentBadge(context, unit) : new ReceiptBadge(context, title, glyph, color, unit, service, entry);
+        View badge = debtStyle ? repaymentBadge(context, unit) : new ReceiptBadge(context, title, glyph, color, unit, service, entry, category);
         left.addView(badge, new LinearLayout.LayoutParams(px(48), px(48)));
         LinearLayout caption = new LinearLayout(context);
         caption.setOrientation(LinearLayout.VERTICAL);

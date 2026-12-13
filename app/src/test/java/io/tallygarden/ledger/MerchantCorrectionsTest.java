@@ -16,6 +16,7 @@ import io.tallygarden.ledger.MerchantCorrections.Rule;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -34,6 +35,30 @@ public final class MerchantCorrectionsTest {
 
     private static Ledger.Entry entry(long cents, long rule, long transfer) {
         return new Ledger.Entry(5, cents, 1, rule, DAY, DRINK.name, "少冰", LocalTime.NOON, transfer);
+    }
+
+    @Test public void quickExpenseNeedsTwoDistinctPreviousPurchasesInThisLedger() throws Exception {
+        Ledger.Entry first = new Ledger.Entry(1, -320, 1, 0, DAY, DRINK.name, "旧备注");
+        Ledger.Entry second = entry(-1500, 0, 0);
+        JSONObject extras = new JSONObject();
+        LedgerBackup.saveReceiptMetadata(extras, first.id, null, first, "茶 语（北门店）", "旧备注");
+        LedgerBackup.saveReceiptMetadata(extras, second.id, null, second, SHOP, "少冰");
+        JSONObject rows = LedgerBackup.retainedTransactions(extras);
+        List<Ledger.Entry> both = Arrays.asList(first, second);
+        assertTrue(MerchantCorrections.hasHistory(both, rows, SHOP));
+        assertFalse(MerchantCorrections.hasHistory(both, rows, "茶语(南门店)"));
+        assertFalse(MerchantCorrections.hasHistory(both, rows, ""));
+        assertFalse(MerchantCorrections.hasHistory(both, null, SHOP));
+        assertFalse(MerchantCorrections.hasHistory(singletonList(first), rows, SHOP));
+        assertFalse(MerchantCorrections.hasHistory(Arrays.asList(first, first), rows, SHOP));
+        for (Ledger.Entry other : Arrays.asList(entry(100, 0, 0), entry(0, 0, 0),
+                entry(-100, 1, 0), entry(-100, 0, 1),
+                new Ledger.Entry(5, -100, 1, 0, DAY, DRINK.name, "改过的流水"),
+                new Ledger.Entry(6, -100, 1, 0, DAY, DRINK.name, SHOP))) {
+            assertFalse(MerchantCorrections.hasHistory(Arrays.asList(first, other), rows, SHOP));
+        }
+        LedgerBackup.saveReceiptMetadata(extras, second.id, second, second, "茶语(南门店)", "少冰");
+        assertFalse(MerchantCorrections.hasHistory(both, rows, SHOP));
     }
 
     @Test public void normalizesOcrSpacingAndFullWidthTextButKeepsBranchesAndPunctuation() {

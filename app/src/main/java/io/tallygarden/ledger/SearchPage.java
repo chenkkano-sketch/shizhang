@@ -81,7 +81,7 @@ final class SearchPage {
             new Shortcut(Action.WALLET, "钱包与余额", "", "wallet", BLUE, 0xffe5edf9, true, "账户 wallet"),
             new Shortcut(Action.DEBTS, "欠款", "还欠多少、什么时候还、还一笔", "receipt", ORANGE, 0xfff4e9e3, true, "债务 负债"),
             new Shortcut(Action.BUDGET, "设每月预算", "", "target", INDIGO, 0xffebebfa, true, "预算 budget"),
-            new Shortcut(Action.CATEGORIES, "分类设置", "设置 › 记账", "list", 0xff525861, 0xffe8e9e9, false, "类别 分类"),
+            new Shortcut(Action.CATEGORIES, "分类设置", "设置 › 记账", "list", 0xff525861, 0xffe8e9e9, false, "类别 分类 分类管理 二级分类 图标 排序"),
             new Shortcut(Action.ASSISTANT, "问助手", "", "assistant", ORANGE, 0xfff4e9e3, true, "查账"),
             new Shortcut(Action.SETTINGS, "设置", "记账、提醒、联网、汇率、数据、外观", "settings", 0xff525861, 0xffe8e9e9, true, "settings"),
             new Shortcut(Action.AI_SETTINGS, "AI 助手设置", "设置 › AI 助手 · DeepSeek、Gemini、OpenAI 兼容",
@@ -90,7 +90,8 @@ final class SearchPage {
             new Shortcut(Action.NETWORK, "联网设置", "设置 › 联网", "world", BLUE, 0xffe5edf9, false, "网络 更新"),
             new Shortcut(Action.REMINDERS, "账单提醒", "设置 › 账单提醒", "bell", ORANGE, 0xfff4e9e3, false, "通知"),
             new Shortcut(Action.AUTO_BOOKING, "自动记账", "设置 › 自动记账", "receipt", BLUE, 0xffdfeaf8, false,
-                    "主动识别 自动识别 支付成功 微信支付 支付宝支付 美团外卖 淘宝闪购 饿了么 淘宝购物 订单详情 弹窗 "
+                    "主动识别 自动识别 画面辅助识别 画面识别 窗口识别 支付成功 微信支付 支付宝支付 美团外卖 淘宝闪购 饿了么 淘宝购物 淘宝订单 自动截屏 订单详情 弹窗 "
+                    + "常用商家一键记账 快捷记账 快速保存 直接保存 两笔支出 "
                     + "截图 截屏 识别 全部应用 OCR 自动修正 管理商家记忆 商户 分类 资产账户 无障碍 记账后自动删除截图 稳定运行设置 允许后台运行 允许自启动 应用后台锁定 关闭省电模式 无限制"),
             new Shortcut(Action.DATA, "导入和导出数据", "设置 › 数据 · 微信和支付宝账单", "export", 0xff525861, 0xffe8e9e9, false,
                     "备份 恢复 微信账单导入 支付宝账单导入 导入微信账单 导入支付宝账单 CSV XLSX"),
@@ -301,7 +302,7 @@ final class SearchPage {
             ReceiptPresentation identity = presentation(entry);
             String account = accountNames.getOrDefault(entry.account, Ledger.UNASSIGNED_ACCOUNT_NAME);
             String haystack = identity.title + " " + identity.merchant + " " + entry.appName + " " + identity.remark + " "
-                    + entry.displayCategory() + " " + account + " " + entry.date + " "
+                    + entry.categoryPath() + " " + account + " " + entry.date + " "
                     + entry.date.format(SHORT_DAY) + " " + entry.time.format(TIME) + " " + entry.currency + " "
                     + ExchangeRates.format(entry.nativeCents, entry.currency) + " " + entry.note;
             if (!recent && !matchesNativeAmount(query, entry.nativeCents, haystack)) continue;
@@ -311,9 +312,9 @@ final class SearchPage {
             totals.accept(item);
             boolean transfer = item.transfer != 0;
             boolean income = item.nativeCents > 0 && !transfer;
-            String category = transfer ? "转账" : item.displayCategory();
-            CategoryCatalog.Item model = catalog.find(income, category);
-            int fill = model == null ? 0xff7285a7 : model.color;
+            String category = transfer ? "转账" : item.categoryPath();
+            CategoryCatalog.Item model = transfer ? null : catalog.forEntry(item);
+            int ink = model == null ? 0xff7285a7 : model.color;
             String glyph = transfer ? "return" : model == null ? "other" : model.icon;
             String day = recent && item.date.equals(today) ? "今天"
                     : recent && item.date.equals(today.minusDays(1)) ? "昨天"
@@ -326,7 +327,8 @@ final class SearchPage {
             if (!transfer) value = (income ? "+" : "-") + value;
             value = ThemeColors.mask(host, value);
             String brand = identity.merchant.isEmpty() ? identity.title : identity.merchant;
-            result.add(new ResultRow(identity.title, subtitle, value, brand, glyph, Color.WHITE, fill,
+            result.add(new ResultRow(identity.title, subtitle, value, brand, glyph, transfer ? Color.WHITE : ink,
+                    transfer ? ink : model == null ? Color.WHITE : model.background,
                     () -> actions.entry(item), income ? GREEN : INK, item));
             if (recent && result.size() == 8) break;
         }
@@ -472,8 +474,9 @@ final class SearchPage {
             item.addView(iconFrame, new LinearLayout.LayoutParams(dp(44), dp(44)));
             FrameLayout.LayoutParams iconSize = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER);
             if (logo == null) {
-                View mark = new Mark(row.glyph, ThemeColors.text(host, row.color), 21);
-                mark.setBackground(round(ThemeColors.surface(host, row.fill), 10));
+                boolean category = row.entry != null && row.entry.transfer == 0;
+                View mark = new Mark(row.glyph, category ? row.color : ThemeColors.text(host, row.color), category ? 26 : 21);
+                mark.setBackground(round(category ? row.fill : ThemeColors.surface(host, row.fill), 10));
                 iconFrame.addView(mark, iconSize);
             } else {
                 ImageView icon = new ImageView(host);

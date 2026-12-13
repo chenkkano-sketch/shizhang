@@ -232,7 +232,7 @@ final class LedgerAssistant {
     }
 
     private boolean matches(Ledger.Entry entry, String subject, String brand) {
-        if (entry.displayCategory().contains(subject) || entry.category.contains(subject)
+        if (entry.categoryPath().contains(subject) || entry.category.contains(subject)
                 || compact(entry.note).contains(subject) || compact(entry.appName).contains(subject)) return true;
         JSONObject saved = ReceiptPresentation.retained(entry, transactions);
         if (saved != null && (compact(saved.optString("title")).contains(subject)
@@ -246,7 +246,7 @@ final class LedgerAssistant {
 
     private String detail(Ledger.Entry entry) {
         JSONObject saved = ReceiptPresentation.retained(entry, transactions);
-        String fallback = entry.appName.isEmpty() ? entry.displayCategory() : entry.appName;
+        String fallback = entry.appName.isEmpty() ? entry.categoryPath() : entry.appName;
         String title = saved == null ? ReferenceAssets.entryTitle(entry.note, fallback)
                 : saved.optString("title", "");
         if (title.isEmpty() && saved != null) title = ReferenceAssets.brandTitle(saved.optString("merchant", ""));

@@ -372,7 +372,7 @@ final class OverviewDaySheet extends Dialog {
                 String route = accountName(accountsById, entry.account) + " → " + accountName(accountsById, target.account);
                 receipt = ReceiptRow.calendarTransfer(host, entry, route, open);
             } else {
-                CategoryCatalog.Item category = catalog.find(entry.nativeCents > 0, entry.displayCategory());
+                CategoryCatalog.Item category = catalog.forEntry(entry);
                 Ledger.Account account = accountsById.get(entry.account);
                 if (!accountImages.containsKey(entry.account)) {
                     accountImages.put(entry.account, WalletArtwork.accountImage(host, account));

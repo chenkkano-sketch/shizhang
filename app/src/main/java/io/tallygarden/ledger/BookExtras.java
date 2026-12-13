@@ -20,6 +20,7 @@ import java.util.Set;
 
 /** Reads and edits the original-format quick templates and debts retained by a backup. */
 final class BookExtras {
+    private static final String QUICK_SUBCATEGORY = "replicaSubcategoryId";
     private final Ledger ledger;
     private final ExchangeRates rates;
     private final List<Ledger.Account> accounts;
@@ -100,7 +101,8 @@ final class BookExtras {
                     row.has("methodId") && row.isNull("methodId") ? Ledger.UNASSIGNED_ACCOUNT
                             : localAccount(row.optString("methodId")), merchantLabel(row),
                     categoryId, row.isNull("appName") ? "" : row.optString("appName"),
-                    row.isNull("appIcon") ? "" : row.optString("appIcon"), row.toString()));
+                    row.isNull("appIcon") ? "" : row.optString("appIcon"), row.toString(),
+                    row.isNull(QUICK_SUBCATEGORY) ? "" : row.optString(QUICK_SUBCATEGORY), ""));
         }
         return result;
     }
@@ -175,9 +177,23 @@ final class BookExtras {
             else row.remove("replicaMerchantName");
             if (item.category.equals(LedgerBackup.categoryLabel(item.categoryId))) row.remove("replicaCategoryName");
             else row.put("replicaCategoryName", item.category);
+            if (item.subcategoryId.isEmpty()) row.remove(QUICK_SUBCATEGORY);
+            else row.put(QUICK_SUBCATEGORY, item.subcategoryId);
             values.put(row);
         }
         return values;
+    }
+
+    static boolean usesCategory(JSONObject archive, CategoryCatalog.Item item) {
+        JSONArray quick = archive.optJSONArray("quick");
+        for (int i = 0; quick != null && i < quick.length(); i++) {
+            JSONObject row = quick.optJSONObject(i);
+            if (row == null) continue;
+            String parent = quickCategoryId(row.optString("category"));
+            if (item.parentId.isEmpty() ? item.id.equals(parent) || item.name.equals(parent)
+                    : item.id.equals(row.optString(QUICK_SUBCATEGORY))) return true;
+        }
+        return false;
     }
 
     static boolean rebindQuickCategory(JSONObject archive, String legacyLabel, String name, String categoryId) throws JSONException {

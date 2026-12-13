@@ -56,7 +56,8 @@ final class AutoBookingPrompt extends LinearLayout {
         header.addView(label);
         addView(header);
         String heading = test ? "右侧提示显示正常" : "使用自动记账吗？";
-        String subtitle = test ? "记账前可以核对和修改" : "在本机识别金额和备注";
+        boolean quick = !test && MerchantCorrections.quickEnabled(context);
+        String subtitle = test ? "这条提示不会记账" : quick ? "符合条件的常用商家将直接保存" : "在本机识别金额和备注";
         if (page != null) {
             String amount = ThemeColors.mask(context, ExchangeRates.format(page.bill.cents, "CNY"));
             heading = (page.bill.income ? "收入 " : "支出 ") + amount;
@@ -69,6 +70,11 @@ final class AutoBookingPrompt extends LinearLayout {
         detail.setSingleLine();
         detail.setEllipsize(TextUtils.TruncateAt.END);
         addView(detail);
+        if (quick && page != null && !page.bill.merchant.isEmpty()) {
+            TextView hint = text("符合条件的常用商家将直接保存", 12, muted);
+            hint.setPadding(0, dp(4), 0, 0);
+            addView(hint);
+        }
 
         LinearLayout actions = new LinearLayout(context);
         actions.setPadding(0, dp(14), 0, 0);

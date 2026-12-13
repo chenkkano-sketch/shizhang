@@ -3,9 +3,8 @@ package io.tallygarden.ledger;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
-import android.content.ClipData;
-import android.database.sqlite.SQLiteException;
 import android.content.res.ColorStateList;
+import android.database.sqlite.SQLiteException;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -16,94 +15,88 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.text.InputFilter;
 import android.text.InputType;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
-import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.OvershootInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 final class CategoryPages {
-    interface Rename {
-        void apply(boolean income, String from, String to);
-    }
-
-    interface Count {
-        int get(boolean income, String name);
-    }
-
-    private static final int PAPER = 0xfff1f1f3, WHITE = 0xfffefefe, INK = 0xff1c1c1e;
-    private static final int GREY = 0xff6c6d73, LIGHT = 0xffefeff2, BLUE = 0xff0b63de, RED = 0xffbb3f12;
-    private static final String[][] ICONS = {
-            {"tag", "meal", "coffee", "drink", "pizza", "burger", "bag", "basket", "game", "paw", "phone", "health"},
-            {"bread", "soup", "popsicle", "cake", "candy", "wine", "home", "study", "gift", "bills", "award", "case"},
-            {"cookie", "bus", "car", "fuel", "train", "plane", "calendar", "trend", "return", "other"}
-    };
-    private static final String[][] ICON_NAMES = {
-            {"标签", "餐具", "咖啡", "饮品", "披萨", "汉堡", "购物袋", "菜篮", "游戏", "宠物", "手机", "医疗"},
-            {"面包", "碗", "冰棒", "蛋糕", "糖果", "红酒", "房屋", "学习", "礼物", "钞票", "奖杯", "公文包"},
-            {"饼干", "公交", "汽车", "加油站", "列车", "飞机", "日历", "折线", "退款", "更多"}
-    };
-    private static final int[] COLORS = {
+    private static final int WHITE = 0xfffefefe;
+    private final int paper, card, ink, grey, light, blue, red;
+    static final int[] COLORS = {
             0xffe66212, 0xffc28408, 0xffd87651, 0xff9c6a50, 0xffe94549, 0xffe0457b, 0xff8958fb, 0xff695acc, 0xff526af2,
             0xff2a7fec, 0xff0097cd, 0xff0b90ae, 0xff08a0a3, 0xff1ba16b, 0xff16a34a, 0xff609e17, 0xff64748b, 0xff929398
     };
 
     private final Activity host;
     private final CategoryCatalog catalog;
-    private final Rename onRename;
+    private final Ledger ledger;
+    private final CategoryCatalog.Item parent;
     private final Runnable afterChange;
-    private final Count counts;
-    private final Dialog page;
     private final float scale;
+    private final boolean dark;
+    private Dialog page;
     private boolean income;
     private FrameLayout surface;
     private LinearLayout undoBanner;
     private ScrollView scroll;
     private LinearLayout items;
-    private Segments modes;
 
-    static Dialog show(Activity host, CategoryCatalog catalog, Rename rename, Runnable afterChange) {
-        return show(host, catalog, rename, afterChange, (income, name) -> 0);
+    static Dialog show(Activity host, Ledger ledger, boolean income, Runnable afterChange) {
+        return new CategoryPages(host, ledger, income, null, afterChange).open();
     }
 
-    static Dialog show(Activity host, CategoryCatalog catalog, Rename rename, Runnable afterChange, Count counts) {
-        return new CategoryPages(host, catalog, rename, afterChange, counts).open();
+    static void create(Activity host, boolean income, CategoryCatalog.Item parent, Consumer<CategoryCatalog.Item> onSaved) {
+        CategoryPages categories = new CategoryPages(host, null, income, parent, null);
+        categories.new Editor(null, onSaved).open();
     }
 
-    private CategoryPages(Activity host, CategoryCatalog catalog, Rename onRename, Runnable afterChange, Count counts) {
+    private CategoryPages(Activity host, Ledger ledger, boolean income, CategoryCatalog.Item parent, Runnable afterChange) {
         this.host = host;
-        this.catalog = catalog;
-        this.onRename = onRename;
+        this.catalog = new CategoryCatalog(host);
+        this.ledger = ledger;
+        this.income = income;
+        this.parent = parent;
         this.afterChange = afterChange;
-        this.counts = counts;
-        this.page = new Dialog(host, android.R.style.Theme_Material_Light_NoActionBar);
-        int width = host.getWindow().getDecorView().getWidth();
-        scale = (width > 0 ? width : host.getResources().getDisplayMetrics().widthPixels) / 1080f;
+        dark = ThemeColors.dark(host);
+        paper = dark ? 0xff0d0d0f : 0xfff1f1f3;
+        card = dark ? 0xff1c1c1f : WHITE;
+        ink = dark ? 0xfff2f2f4 : 0xff1c1c1e;
+        grey = dark ? 0xffb4b4bc : 0xff6c6d73;
+        light = dark ? 0xff303035 : 0xffefeff2;
+        blue = dark ? 0xff70acff : 0xff0b63de;
+        red = dark ? 0xffff827a : 0xffbb3f12;
+        scale = Math.min(LedgerModal.hostWidth(host), host.getResources().getDisplayMetrics().heightPixels) / 1080f;
     }
 
     private Dialog open() {
+        page = new Dialog(host, dark ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
         ScrollView screen = new ScrollView(host);
-        screen.setBackgroundColor(PAPER);
+        screen.setBackgroundColor(paper);
         screen.setVerticalScrollBarEnabled(false);
         screen.setOverScrollMode(View.OVER_SCROLL_NEVER);
         screen.setClipToPadding(false);
@@ -113,19 +106,31 @@ final class CategoryPages {
         content.setClipToPadding(false);
         screen.addView(content, new ScrollView.LayoutParams(-1, -2));
         add(content, header(), 102, 54, 138);
-        TextView title = text("分类", 97, INK, true);
+        TextView title = text(parent == null ? "分类管理" : "二级分类", 90, ink, true);
         title.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
         title.setGravity(Gravity.CENTER_VERTICAL);
-        add(content, title, 58, 68, 124);
-        TextView intro = text("记一笔时选的分类。点一下改名字、图标和颜色，按住右边的把手拖动排顺序；用不上的可以藏起来，以前记的账照常显示。",
-                41, GREY, false);
+        add(content, title, 38, 68, 120);
+        String hint = parent == null ? "点分类编辑，点「二级」管理子分类。按住右侧把手拖动排序。"
+                : parent.hidden ? "一级分类已隐藏，恢复后才能在记账时选择这些二级分类。"
+                : "记账时可只选一级分类。点二级分类编辑，按住右侧把手拖动排序。";
+        TextView intro = text(hint, 41, grey, false);
         intro.setGravity(Gravity.TOP);
         intro.setLineSpacing(px(10), 1f);
-        add(content, intro, 25, 68, 185);
-        modes = new Segments();
-        LinearLayout.LayoutParams modeSize = new LinearLayout.LayoutParams(px(474), px(138));
-        modeSize.setMargins(px(48), px(45), 0, 0);
-        content.addView(modes, modeSize);
+        add(content, intro, 22, 68, -2);
+        if (parent == null) {
+            LinearLayout.LayoutParams modeSize = new LinearLayout.LayoutParams(px(474), px(138));
+            modeSize.setMargins(px(48), px(39), 0, 0);
+            content.addView(new Segments(), modeSize);
+        } else {
+            LinearLayout path = row();
+            path.addView(badge(parent), new LinearLayout.LayoutParams(px(88), px(88)));
+            TextView name = text((income ? "收入" : "支出") + "  /  " + parent.name, 46, ink, true);
+            name.setSingleLine();
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            pad(name, 26, 0, 0, 0);
+            path.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            add(content, path, 44, 68, 99);
+        }
         items = column();
         items.setClipChildren(false);
         items.setClipToPadding(false);
@@ -137,11 +142,12 @@ final class CategoryPages {
         page.setContentView(surface);
         Window window = page.getWindow();
         if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(PAPER));
+            window.setBackgroundDrawable(new ColorDrawable(paper));
             window.setStatusBarColor(Color.TRANSPARENT);
-            window.setNavigationBarColor(PAPER);
-            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            window.setNavigationBarColor(paper);
+            int icons = dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            window.getDecorView().setSystemUiVisibility(icons | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         }
         page.show();
@@ -161,17 +167,23 @@ final class CategoryPages {
         LinearLayout header = row();
         header.addView(roundGlass("back", "返回", page::dismiss), new LinearLayout.LayoutParams(px(138), px(138)));
         header.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1));
-        header.addView(roundGlass("add", "添加分类", () -> edit(null)), new LinearLayout.LayoutParams(px(138), px(138)));
+        header.addView(roundGlass("add", parent == null ? "新增一级分类" : "新增二级分类", () -> edit(null)),
+                new LinearLayout.LayoutParams(px(138), px(138)));
         return header;
+    }
+
+    private String newCategoryTitle() {
+        if (parent != null) return "新增二级分类";
+        return income ? "新增收入分类" : "新增支出分类";
     }
 
     private View roundGlass(String glyph, String description, Runnable action) {
         float density = host.getResources().getDisplayMetrics().density;
         GlassSurface surface = new GlassSurface(host, px(69) / density);
         surface.setTint(0xf6ffffff);
-        surface.setBackground(shape(WHITE, 70));
+        surface.setBackground(shape(card, 70));
         surface.setElevation(px(14));
-        surface.addView(new Symbol(glyph, INK), new FrameLayout.LayoutParams(px(62), px(62), Gravity.CENTER));
+        surface.addView(new Symbol(glyph, ink), new FrameLayout.LayoutParams(px(62), px(62), Gravity.CENTER));
         surface.setContentDescription(description);
         surface.setOnClickListener(view -> action.run());
         return surface;
@@ -180,17 +192,27 @@ final class CategoryPages {
     private void renderItems() {
         items.removeAllViews();
         List<CategoryCatalog.Item> visible = new ArrayList<>(), hidden = new ArrayList<>();
-        for (CategoryCatalog.Item item : catalog.items(income)) {
-            (item.hidden ? hidden : visible).add(item);
+        Map<String, Integer> childCounts = new HashMap<>();
+        String scope = parent == null ? "" : parent.id;
+        for (CategoryCatalog.Item item : catalog.all(income)) {
+            if (item.parentId.equals(scope)) (item.hidden ? hidden : visible).add(item);
+            if (parent == null && !item.parentId.isEmpty()) childCounts.merge(item.parentId, 1, Integer::sum);
         }
-        for (int index = 0; index < visible.size(); index++) {
-            add(items, categoryRow(visible.get(index), index, visible), index == 0 ? 0 : 30, 0, 192);
+        // The draggable container only holds visible siblings. The add button and hidden
+        // section must never affect the drop index, even when scrolling at the edges.
+        LinearLayout rows = column();
+        rows.setClipChildren(false);
+        add(items, rows, 0, 0, -2);
+        for (CategoryCatalog.Item item : visible) {
+            LinearLayout row = categoryRow(item, childCounts.getOrDefault(item.id, 0));
+            add(rows, row, rows.getChildCount() == 0 ? 0 : 30, 0, 192);
+            if (visible.size() > 1) attachDragHandle(rows, row, item, visible);
         }
-        add(items, addCategoryRow(), 30, 0, 192);
+        add(items, addCategoryRow(), visible.isEmpty() ? 0 : 30, 0, 192);
         if (!hidden.isEmpty()) {
-            add(items, text("藏起来的（记一笔时不出现）", 40, GREY, true), 70, 18, -2);
-            for (int index = 0; index < hidden.size(); index++) {
-                add(items, categoryRow(hidden.get(index), -1, visible), index == 0 ? 36 : 30, 0, 192);
+            add(items, text("已隐藏 · 记账时不显示", 40, grey, true), 70, 18, -2);
+            for (CategoryCatalog.Item item : hidden) {
+                add(items, categoryRow(item, childCounts.getOrDefault(item.id, 0)), 30, 0, 192);
             }
         }
     }
@@ -198,120 +220,117 @@ final class CategoryPages {
     private View addCategoryRow() {
         LinearLayout entry = row();
         pad(entry, 37, 0, 38, 0);
-        entry.setBackground(touch(WHITE, 72));
+        entry.setBackground(touch(card, 72));
         entry.setElevation(px(13));
         FrameLayout plus = new FrameLayout(host);
-        plus.setBackground(shape(LIGHT, 34));
-        plus.addView(new Symbol("add", GREY), new FrameLayout.LayoutParams(px(72), px(72), Gravity.CENTER));
+        plus.setBackground(shape(light, 34));
+        plus.addView(new Symbol("add", blue), new FrameLayout.LayoutParams(px(72), px(72), Gravity.CENTER));
         entry.addView(plus, new LinearLayout.LayoutParams(px(130), px(130)));
         LinearLayout names = column();
-        add(names, text(income ? "新加一个收入分类" : "新加一个支出分类", 48, INK, true), 0, 0, -2);
-        add(names, text("名字、图标、颜色自己定", 38, GREY, false), 14, 0, -2);
+        add(names, text(newCategoryTitle(), 48, ink, true), 0, 0, -2);
+        add(names, text("自定义名称、图标和颜色", 38, grey, false), 14, 0, -2);
         LinearLayout.LayoutParams nameSize = new LinearLayout.LayoutParams(0, -2, 1);
         nameSize.leftMargin = px(37);
         entry.addView(names, nameSize);
-        entry.addView(new Symbol("next", GREY), new LinearLayout.LayoutParams(px(67), px(68)));
+        entry.addView(new Symbol("next", grey), new LinearLayout.LayoutParams(px(67), px(68)));
         entry.setOnClickListener(view -> edit(null));
         return entry;
     }
 
-    private View categoryRow(CategoryCatalog.Item item, int index, List<CategoryCatalog.Item> visible) {
-        LinearLayout entry = row();
-        pad(entry, 45, 0, 29, 0);
-        entry.setBackground(touch(WHITE, 72));
-        entry.setElevation(px(13));
-        Symbol symbol = new Symbol(item.icon, WHITE);
-        GradientDrawable glyphSurface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{blendAgainstWhite(item.color, .88f), item.color});
-        glyphSurface.setCornerRadius(px(24));
+    private int usage(CategoryCatalog.Item item) {
+        return parent == null ? ledger.categoryUsage(income, item.name)
+                : ledger.subcategoryUsage(income, parent.name, item.name);
+    }
+
+    private Symbol badge(CategoryCatalog.Item item) {
+        Symbol symbol = new Symbol(item.icon, item.color);
+        GradientDrawable glyphSurface = shape(item.background, 29);
+        glyphSurface.setStroke(Math.max(1, px(2)), 0x22818187);
         symbol.setBackground(glyphSurface);
+        return symbol;
+    }
+
+    private LinearLayout categoryRow(CategoryCatalog.Item item, int childCount) {
+        LinearLayout entry = row();
+        pad(entry, 40, 0, 20, 0);
+        entry.setBackground(touch(card, 72));
+        entry.setElevation(px(13));
+        entry.setTag(item.id);
+        entry.setOnClickListener(view -> edit(item));
+        Symbol symbol = badge(item);
         entry.addView(symbol, new LinearLayout.LayoutParams(px(114), px(114)));
         LinearLayout names = column();
-        TextView label = text(item.name, 49, INK, true);
+        TextView label = text(item.name, 49, ink, true);
         label.setSingleLine();
         label.setEllipsize(TextUtils.TruncateAt.END);
         names.addView(label);
-        TextView usage = text("记过 " + counts.get(income, item.name) + " 笔", 38, GREY, false);
-        add(names, usage, 18, 0, -2);
+        add(names, text("记过 " + usage(item) + " 笔", 38, grey, false), 16, 0, -2);
         LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(0, -2, 1);
-        labelSize.leftMargin = px(46);
+        labelSize.setMargins(px(34), 0, px(16), 0);
         entry.addView(names, labelSize);
+        if (parent == null) {
+            LinearLayout children = row();
+            children.setGravity(Gravity.CENTER);
+            children.setBackground(touch(dark ? 0xff203657 : 0xffedf4ff, 55));
+            children.addView(text("二级 " + childCount, 39, blue, true));
+            children.addView(new Symbol("next", blue), new LinearLayout.LayoutParams(px(44), px(44)));
+            children.setContentDescription("管理" + item.name + "的二级分类，共" + childCount + "个");
+            children.setOnClickListener(view -> new CategoryPages(host, ledger, income, item, this::rerender).open());
+            entry.addView(children, new LinearLayout.LayoutParams(px(240), px(112)));
+        }
         if (item.hidden) {
             symbol.setAlpha(.52f);
             label.setAlpha(.65f);
-            TextView restore = text("恢复", 40, BLUE, true);
+            TextView restore = text("恢复", 40, blue, true);
             restore.setGravity(Gravity.CENTER);
-            restore.setBackground(touch(LIGHT, 55));
-            restore.setOnClickListener(view -> changeVisibility(income, item.id, false, null));
-            entry.addView(restore, new LinearLayout.LayoutParams(px(168), px(104)));
-            entry.setOnClickListener(view -> edit(item));
-            return entry;
+            restore.setBackground(touch(card, 55));
+            restore.setContentDescription("恢复" + item.name);
+            restore.setOnClickListener(view -> changeVisibility(item.id, false, null));
+            entry.addView(restore, new LinearLayout.LayoutParams(px(146), px(128)));
         }
-        Symbol drag = new Symbol("drag", 0xff929399);
-        drag.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        drag.setContentDescription("排序 " + item.name);
-        entry.addView(drag, new LinearLayout.LayoutParams(px(98), px(102)));
-        entry.setOnClickListener(view -> edit(item));
-        drag.setOnClickListener(view -> reorderMenu(item, index, visible));
-        drag.setOnLongClickListener(view -> beginDrag(entry, item));
-        drag.setOnTouchListener(new HandleTouch(entry, item));
-        entry.setOnDragListener((target, event) -> {
-            Object data = event.getLocalState();
-            if (!(data instanceof String) || item.id.equals(data)) return false;
-            switch (event.getAction()) {
-                case DragEvent.ACTION_DRAG_STARTED: return true;
-                case DragEvent.ACTION_DRAG_ENTERED:
-                    entry.setBackground(shape(LIGHT, 72));
-                    return true;
-                case DragEvent.ACTION_DRAG_EXITED:
-                case DragEvent.ACTION_DRAG_ENDED:
-                    entry.setBackground(touch(WHITE, 72));
-                    return true;
-                case DragEvent.ACTION_DROP:
-                    catalog.move(income, (String) data, item.id, event.getY() > entry.getHeight() / 2f);
-                    rerender();
-                    return true;
-                default: return true;
-            }
-        });
         return entry;
     }
 
-    private boolean beginDrag(View row, CategoryCatalog.Item item) {
-        row.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        return row.startDragAndDrop(ClipData.newPlainText("category", ""), new View.DragShadowBuilder(row), item.id, 0);
-    }
-
-    private final class HandleTouch implements View.OnTouchListener {
-        private final View row;
-        private final CategoryCatalog.Item item;
-        private float down;
-        private boolean started;
-
-        HandleTouch(View row, CategoryCatalog.Item item) {
-            this.row = row;
-            this.item = item;
-        }
-
-        @Override public boolean onTouch(View view, MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                down = event.getRawY();
-                started = false;
-                view.getParent().requestDisallowInterceptTouchEvent(true);
-            } else if (event.getActionMasked() == MotionEvent.ACTION_MOVE && !started && Math.abs(event.getRawY() - down) > px(23)) {
-                started = beginDrag(row, item);
-                return started;
-            } else if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                view.getParent().requestDisallowInterceptTouchEvent(false);
-            }
-            return false;
-        }
-    }
-
-    private void reorderMenu(CategoryCatalog.Item item, int index, List<CategoryCatalog.Item> visible) {
-        LedgerModal.reorder(host, item.name, index, visible.size(), target -> {
-            catalog.move(income, item.id, visible.get(target).id, target > index);
+    private void attachDragHandle(LinearLayout rows, LinearLayout row, CategoryCatalog.Item item,
+                                  List<CategoryCatalog.Item> visible) {
+        int source = rows.indexOfChild(row);
+        Symbol handle = new Symbol("drag", 0xff929399);
+        handle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        handle.setContentDescription("拖动排序 " + item.name);
+        row.addView(handle, new LinearLayout.LayoutParams(px(146), -1));
+        IntConsumer move = destination -> {
+            if (source == destination) return;
+            catalog.move(income, item.id, visible.get(destination).id, destination > source);
             rerender();
+        };
+        handle.setOnClickListener(view -> LedgerModal.reorder(host, item.name, source, visible.size(), move));
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            private float start;
+            private WalletReorder.Drag drag;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    start = event.getRawY();
+                    rows.requestDisallowInterceptTouchEvent(true);
+                } else if (action == MotionEvent.ACTION_MOVE && drag == null
+                        && Math.abs(event.getRawY() - start) > ViewConfiguration.get(host).getScaledTouchSlop()) {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    int step = rows.getChildAt(1).getTop() - rows.getChildAt(0).getTop();
+                    drag = new WalletReorder.Drag(rows, source, step, start, px(30));
+                }
+                if (drag != null) {
+                    if (drag.update(event)) {
+                        int destination = drag.finish();
+                        drag = null;
+                        move.accept(destination);
+                    }
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    rows.requestDisallowInterceptTouchEvent(false);
+                    if (action == MotionEvent.ACTION_UP) view.performClick();
+                }
+                return true;
+            }
         });
     }
 
@@ -326,7 +345,7 @@ final class CategoryPages {
         if (undoBanner != null) surface.removeView(undoBanner);
         LinearLayout banner = row();
         undoBanner = banner;
-        banner.setBackground(shape(WHITE, 100));
+        banner.setBackground(shape(card, 100));
         banner.setMinimumHeight(px(181));
         pad(banner, 44, 30, 22, 30);
         WalletArtwork.shadow(banner, px(100), 0, px(28), 0xff75757e);
@@ -342,13 +361,13 @@ final class CategoryPages {
         LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(px(64), px(64));
         badge.rightMargin = px(31);
         banner.addView(icon, badge);
-        TextView copy = text(message, 45, INK, true);
+        TextView copy = text(message, 45, ink, true);
         copy.setLineSpacing(px(8), 1f);
         banner.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         if (undo != null) {
-            TextView action = text("撤销", 44, BLUE, true);
+            TextView action = text("撤销", 44, blue, true);
             action.setGravity(Gravity.CENTER);
-            action.setBackground(touch(WHITE, 55));
+            action.setBackground(touch(card, 55));
             action.setOnClickListener(view -> undo.run());
             banner.addView(action, new LinearLayout.LayoutParams(px(153), px(111)));
         }
@@ -369,22 +388,20 @@ final class CategoryPages {
         undoBanner = null;
     }
 
-    private void changeVisibility(boolean wasIncome, String id, boolean hidden, Runnable onSaved) {
+    private void changeVisibility(String id, boolean hidden, Runnable onSaved) {
         try {
-            for (CategoryCatalog.Item current : catalog.items(wasIncome)) {
-                if (!current.id.equals(id) || current.hidden == hidden) continue;
-                catalog.setHidden(wasIncome, current, hidden);
-                if (onSaved != null) onSaved.run();
-                rerender();
-                if (hidden) {
-                    int usage = counts.get(wasIncome, current.name);
-                    String retention = usage > 0 ? "，以前记的 " + usage + " 笔账照常显示" : "";
-                    showCategoryNotice("「" + current.name + "」藏起来了" + retention,
-                            () -> changeVisibility(wasIncome, current.id, false, null));
-                } else {
-                    showCategoryNotice("「" + current.name + "」回来了，记一笔时又能选", null);
-                }
-                break;
+            CategoryCatalog.Item current = catalog.find(income, id);
+            if (current == null || current.hidden == hidden) return;
+            catalog.setHidden(income, current, hidden);
+            if (onSaved != null) onSaved.run();
+            rerender();
+            if (hidden) {
+                int usage = usage(current);
+                String retention = usage > 0 ? "，原有 " + usage + " 笔账照常显示" : "";
+                showCategoryNotice("已隐藏「" + current.name + "」" + retention,
+                        () -> changeVisibility(current.id, false, null));
+            } else {
+                showCategoryNotice("已恢复「" + current.name + "」", null);
             }
         } catch (IllegalArgumentException failure) {
             Toast.makeText(host, failure.getMessage(), Toast.LENGTH_SHORT).show();
@@ -392,42 +409,72 @@ final class CategoryPages {
     }
 
     private void edit(CategoryCatalog.Item existing) {
-        new Editor(existing).open();
+        new Editor(existing, saved -> {
+            rerender();
+            if (existing == null) {
+                View added = items.findViewWithTag(saved.id);
+                if (added != null) added.post(() -> {
+                    added.requestRectangleOnScreen(new android.graphics.Rect(0, 0, added.getWidth(), added.getHeight()));
+                    added.announceForAccessibility("已新增" + saved.name);
+                });
+            }
+        }).open();
     }
 
     private final class Editor {
         private final CategoryCatalog.Item old;
+        private final Consumer<CategoryCatalog.Item> onSaved;
         private final Dialog popup = new Dialog(host);
-        private final LinearLayout iconGrid = column(), colorGrid = column();
-        private HorizontalScrollView iconScroller;
+        private final LinearLayout colorGrid = column();
         private EditText name;
         private FieldError nameError;
         private FrameLayout sample;
-        private TextView sampleName;
+        private TextView sampleName, foregroundChoice, backgroundChoice;
         private String icon;
-        private int color;
+        private boolean pickedIcon;
+        private int color, background;
+        private final int initialColor;
 
-        Editor(CategoryCatalog.Item existing) {
+        Editor(CategoryCatalog.Item existing, Consumer<CategoryCatalog.Item> onSaved) {
             old = existing;
+            this.onSaved = onSaved;
             icon = existing == null ? "tag" : existing.icon;
-            color = existing == null ? 0xffc28408 : existing.color;
+            initialColor = existing != null ? existing.color : parent == null ? 0xff138a72 : parent.color;
+            color = initialColor;
+            background = existing == null ? Color.WHITE : existing.background;
+        }
+
+        private String title() {
+            if (old == null) return newCategoryTitle();
+            return parent == null ? "编辑一级分类" : "编辑二级分类";
         }
 
         void open() {
             LinearLayout panel = column();
-            panel.setBackground(shape(WHITE, 88));
+            panel.setBackground(shape(card, 88));
             panel.setClipToOutline(true);
-            pad(panel, 60, 66, 60, 0);
+            pad(panel, 60, 48, 60, 0);
             View handle = new View(host);
             handle.setBackground(shape(0xff64666b, 7));
             LinearLayout.LayoutParams handleSize = new LinearLayout.LayoutParams(px(96), px(12));
             handleSize.gravity = Gravity.CENTER_HORIZONTAL;
             panel.addView(handle, handleSize);
-            TextView title = text(old == null ? income ? "新加收入分类" : "新加支出分类" : "编辑分类", 54, INK, true);
+            TextView title = text(title(), 54, ink, true);
             title.setGravity(Gravity.CENTER);
-            add(panel, title, 55, 0, 103);
+            title.setSingleLine();
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            add(panel, title, 34, 0, 98);
+            if (parent != null) {
+                TextView path = text((income ? "收入" : "支出") + "  /  " + parent.name, 39, grey, false);
+                path.setGravity(Gravity.CENTER);
+                path.setSingleLine();
+                path.setEllipsize(TextUtils.TruncateAt.END);
+                add(panel, path, 0, 0, 62);
+            }
             ScrollView form = new ScrollView(host);
             form.setVerticalScrollBarEnabled(false);
+            form.setVerticalFadingEdgeEnabled(true);
+            form.setFadingEdgeLength(px(42));
             form.setOverScrollMode(View.OVER_SCROLL_NEVER);
             form.setClipToPadding(false);
             panel.addView(form, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -437,24 +484,31 @@ final class CategoryPages {
             form.addView(fields, new ScrollView.LayoutParams(-1, -2));
             sample = new FrameLayout(host);
             sample.setElevation(px(24));
-            LinearLayout.LayoutParams sampleSize = new LinearLayout.LayoutParams(px(192), px(192));
-            sampleSize.setMargins(0, px(34), 0, 0);
+            sample.setContentDescription("更换分类图标");
+            sample.setOnClickListener(view -> chooseIcon());
+            boolean compact = host.getWindow().getDecorView().getHeight() < px(1680);
+            int badgeSize = px(compact ? 132 : 192);
+            LinearLayout.LayoutParams sampleSize = new LinearLayout.LayoutParams(badgeSize, badgeSize);
+            sampleSize.setMargins(0, px(compact ? 15 : 34), 0, 0);
             sampleSize.gravity = Gravity.CENTER_HORIZONTAL;
             fields.addView(sample, sampleSize);
-            sampleName = text("", 45, INK, true);
+            sampleName = text("", 45, ink, true);
             sampleName.setGravity(Gravity.CENTER);
-            add(fields, sampleName, 25, 0, 68);
-            add(fields, text("名字", 40, GREY, true), 51, 13, 55);
+            sampleName.setSingleLine();
+            sampleName.setEllipsize(TextUtils.TruncateAt.END);
+            if (!compact) add(fields, sampleName, 25, 0, 68);
+            add(fields, text("分类名称", 40, grey, true), compact ? 16 : 36, 13, 55);
             name = new EditText(host);
+            name.setContentDescription("分类名称");
             name.setSingleLine(true);
             name.setInputType(InputType.TYPE_CLASS_TEXT);
-            name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(old == null ? 6 : Math.max(6, old.name.length()))});
             name.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(45));
-            name.setTextColor(INK);
+            name.setTextColor(ink);
             name.setHintTextColor(0xff92939a);
-            name.setHint(income ? "比如：稿费、红包（最多 6 个字）" : "比如：宠物、房贷、奶茶（最多 6 个字）");
+            name.setHint(parent != null ? "输入二级分类名称（最多 24 个字）" :
+                    income ? "例如稿费、红包（最多 24 个字）" : "例如宠物、房贷、奶茶（最多 24 个字）");
             name.setText(old == null ? "" : old.name);
-            name.setBackground(shape(LIGHT, 42));
+            name.setBackground(shape(light, 42));
             pad(name, 39, 0, 34, 0);
             name.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
@@ -467,43 +521,51 @@ final class CategoryPages {
             form.setOnScrollChangeListener((view, x, y, previousX, previousY) -> updateHeading(form, title));
             add(fields, name, 23, 0, 144);
             nameError = new FieldError(fields, name);
-            add(fields, text("颜色", 40, GREY, true), 48, 13, 61);
-            add(fields, colorGrid, 30, 0, -2);
-            add(fields, text("图标（左右滑看更多）", 40, GREY, true), 62, 13, 62);
-            iconScroller = new HorizontalScrollView(host);
-            iconScroller.setHorizontalScrollBarEnabled(false);
-            iconScroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            iconScroller.addView(iconGrid, new FrameLayout.LayoutParams(-2, -2));
-            add(fields, iconScroller, 18, 0, -2);
+            LinearLayout picker = row();
+            picker.setBackground(touch(light, 42));
+            pad(picker, 39, 0, 32, 0);
+            picker.addView(text("更换图标", 44, ink, true));
+            TextView sources = text("图标库、相册、文字", 38, grey, false);
+            sources.setGravity(Gravity.END);
+            pad(sources, 0, 0, 16, 0);
+            picker.addView(sources, new LinearLayout.LayoutParams(0, -2, 1));
+            picker.addView(new Symbol("next", grey), new LinearLayout.LayoutParams(px(48), px(48)));
+            picker.setOnClickListener(view -> chooseIcon());
+            add(fields, picker, 27, 0, 144);
+            foregroundChoice = colorRow(fields, "图标颜色", true);
+            add(fields, colorGrid, 8, 0, -2);
+            backgroundChoice = colorRow(fields, "图标底色", false);
             if (old != null) {
-                int usage = counts.get(income, old.name);
-                if (usage > 0 && !old.hidden) {
-                    TextView note = text("记过 " + usage + " 笔，不能删；不想再用就藏起来，以前的账照常显示。", 38, GREY, false);
+                int count = usage(old);
+                boolean hasChildren = parent == null && !catalog.children(income, old.id).isEmpty();
+                if (count > 0 || hasChildren || old.builtIn) {
+                    String message = count > 0 ? "已有 " + count + " 笔账使用这个分类，更名会同步更新这些账。"
+                            : hasChildren ? "还有二级分类，暂时无法删除。" : "内置分类可以隐藏，无法删除。";
+                    if (hasChildren && !old.hidden) message += "隐藏后，下属二级分类也会一起隐藏。";
+                    TextView note = text(message, 38, grey, false);
                     note.setLineSpacing(px(7), 1f);
-                    add(fields, note, 44, 0, -2);
+                    add(fields, note, 42, 13, -2);
+                } else {
+                    add(fields, option("删除分类", this::confirmRemoval, true), 36, 0, 124);
                 }
-                if (!old.builtIn && usage == 0) add(fields, option("删除分类", this::confirmRemoval, true), 19, 0, 116);
             }
+            add(fields, new View(host), 0, 0, 24);
             TextView save = option("保存", this::save, false);
-            save.setTextColor(WHITE);
+            save.setTextColor(card);
+            save.setBackground(touch(ink, 76));
+            LinearLayout footer = row();
             if (old != null) {
-                LinearLayout footer = row();
-                TextView visibility = option(old.hidden ? "恢复" : "藏起来",
-                        () -> changeVisibility(income, old.id, !old.hidden, popup::dismiss), !old.hidden);
-                visibility.setTextColor(old.hidden ? BLUE : 0xffce3528);
-                visibility.setBackground(touch(WHITE, 82));
-                save.setBackground(touch(INK, 82));
-                LinearLayout.LayoutParams visibilitySize = new LinearLayout.LayoutParams(px(old.hidden ? 192 : 216), -1);
-                visibilitySize.rightMargin = px(26);
-                footer.addView(visibility, visibilitySize);
-                footer.addView(save, new LinearLayout.LayoutParams(0, -1, 1));
-                add(fields, footer, 70, 0, 162);
-                add(fields, new View(host), 0, 0, 53);
+                TextView visibility = option(old.hidden ? "恢复" : "隐藏",
+                        () -> changeVisibility(old.id, !old.hidden, popup::dismiss), !old.hidden);
+                visibility.setTextColor(old.hidden ? blue : red);
+                footer.addView(visibility, new LinearLayout.LayoutParams(px(252), -1));
             } else {
-                save.setBackground(touch(INK, 65));
-                add(fields, save, 70, 0, 139);
-                add(fields, new View(host), 0, 0, 42);
+                footer.addView(option("取消", popup::dismiss, false), new LinearLayout.LayoutParams(px(252), -1));
             }
+            footer.addView(new View(host), new LinearLayout.LayoutParams(px(27), 1));
+            footer.addView(save, new LinearLayout.LayoutParams(0, -1, 1));
+            add(panel, footer, 28, 0, 150);
+            add(panel, new View(host), 0, 0, 48);
             preview();
             panel.setFocusableInTouchMode(true);
             popup.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -520,7 +582,8 @@ final class CategoryPages {
             popup.show();
             if (window != null) {
                 window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-                window.setLayout(-1, Math.min(px(1872), host.getWindow().getDecorView().getHeight() - px(48)));
+                window.setLayout(-1, Math.min(px(old == null ? 1800 : 1930),
+                        host.getWindow().getDecorView().getHeight() - px(48)));
                 WindowManager.LayoutParams attrs = window.getAttributes();
                 attrs.y = 0;
                 window.setAttributes(attrs);
@@ -529,54 +592,90 @@ final class CategoryPages {
         }
 
         private TextView option(String title, Runnable action, boolean warning) {
-            TextView view = text(title, 40, warning ? RED : INK, true);
+            TextView view = text(title, 44, warning ? red : ink, true);
             view.setGravity(Gravity.CENTER);
-            view.setBackground(touch(LIGHT, 65));
+            view.setBackground(touch(light, 76));
             view.setOnClickListener(clicked -> action.run());
             return view;
         }
 
+        private TextView colorRow(LinearLayout fields, String title, boolean foreground) {
+            LinearLayout line = row();
+            line.setBackground(touch(card, 34));
+            pad(line, 14, 0, 20, 0);
+            line.addView(text(title, 42, ink, true));
+            TextView value = text("", 38, blue, false);
+            value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            value.setCompoundDrawablePadding(px(16));
+            line.addView(value, new LinearLayout.LayoutParams(0, -1, 1));
+            line.addView(new Symbol("next", grey), new LinearLayout.LayoutParams(px(48), px(48)));
+            line.setOnClickListener(v -> CategoryColorPicker.show(host, title, CategoryIcons.base(icon),
+                    background, image() ? CategoryIcons.foreground(icon) : Integer.valueOf(color), foreground, chosen -> {
+                        if (foreground) chooseInk(chosen);
+                        else {
+                            background = chosen;
+                            preview();
+                        }
+                    }));
+            add(fields, line, foreground ? 18 : 0, 0, 115);
+            return value;
+        }
+
+        private void colorValue(TextView value, Integer chosen) {
+            value.setText(chosen == null ? "原色  ·  自定义" : CategoryIcons.hex(chosen) + "  ·  自定义");
+            GradientDrawable dot = chosen == null ? null : shape(chosen, 22);
+            if (dot != null) {
+                dot.setBounds(0, 0, px(43), px(43));
+                dot.setStroke(Math.max(1, px(2)), 0x55919198);
+            }
+            value.setCompoundDrawables(null, null, dot, null);
+        }
+
+        private boolean image() {
+            return CategoryIcons.base(icon).startsWith(FrequentApps.IMAGE);
+        }
+
+        private void chooseInk(Integer chosen) {
+            color = chosen == null ? initialColor : chosen;
+            if (image()) icon = CategoryIcons.tinted(icon, chosen);
+            preview();
+        }
+
+        private void chooseIcon() {
+            // A new category's placeholder tag should not open the picker halfway down in “其他”.
+            CategoryIcons.show(host, old == null && !pickedIcon ? null : CategoryIcons.base(icon), color, background, selected -> {
+                if (!popup.isShowing()) return;
+                icon = selected;
+                pickedIcon = true;
+                preview();
+            });
+        }
+
         private void preview() {
-            GradientDrawable badge = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    new int[]{blendAgainstWhite(color, .84f), color});
-            badge.setCornerRadius(px(49));
-            badge.setStroke(px(13), WHITE);
+            GradientDrawable badge = shape(background, 49);
+            badge.setStroke(Math.max(1, px(3)), 0x26818187);
             sample.setBackground(badge);
             sample.removeAllViews();
-            sample.addView(new Symbol(icon, WHITE), new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            sample.addView(new Symbol(icon, color), new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+            Integer current = image() ? CategoryIcons.foreground(icon) : Integer.valueOf(color);
+            colorValue(foregroundChoice, current);
+            colorValue(backgroundChoice, background);
             updatePreviewName();
-            int scrollX = iconScroller.getScrollX();
-            iconGrid.removeAllViews();
             colorGrid.removeAllViews();
-            for (int line = 0; line < ICONS.length; line++) {
-                LinearLayout row = row();
-                for (int index = 0; index < ICONS[line].length; index++) {
-                    String key = ICONS[line][index];
-                    Symbol choice = new Symbol(key, key.equals(icon) ? WHITE : GREY);
-                    choice.setContentDescription(ICON_NAMES[line][index]);
-                    choice.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                    choice.setBackground(touch(key.equals(icon) ? color : LIGHT, 43));
-                    choice.setOnClickListener(view -> { icon = key; preview(); });
-                    LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(px(132), px(132));
-                    slot.setMargins(px(14), 0, px(14), 0);
-                    row.addView(choice, slot);
-                }
-                add(iconGrid, row, line == 0 ? 0 : 30, 0, 132);
-            }
-            if (scrollX > 0) iconScroller.post(() -> iconScroller.scrollTo(scrollX, 0));
             for (int initial = 0; initial < COLORS.length; initial += 9) {
                 LinearLayout row = row();
                 for (int index = initial; index < initial + 9; index++) {
                     int value = COLORS[index];
-                    Symbol swatch = new Symbol(value == color ? "dotSelected" : "dot", value);
+                    boolean active = current != null && value == current;
+                    Symbol swatch = new Symbol(active ? "dotSelected" : "dot", value);
                     swatch.setContentDescription("颜色 " + (index + 1));
                     swatch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                    if (value == color) {
-                        GradientDrawable ring = shape(WHITE, 50);
-                        ring.setStroke(px(6), INK);
+                    if (active) {
+                        GradientDrawable ring = shape(card, 50);
+                        ring.setStroke(px(6), ink);
                         swatch.setBackground(ring);
                     }
-                    swatch.setOnClickListener(view -> { color = value; preview(); });
+                    swatch.setOnClickListener(view -> chooseInk(value));
                     addSquare(row, swatch, 95);
                 }
                 add(colorGrid, row, initial == 0 ? 0 : 21, 0, 98);
@@ -586,14 +685,14 @@ final class CategoryPages {
         private void updatePreviewName() {
             String value = name.getText().toString().trim();
             sampleName.setText(value.isEmpty() ? "起个名字" : value);
-            sampleName.setTextColor(value.isEmpty() ? 0xff92939a : INK);
+            sampleName.setTextColor(value.isEmpty() ? 0xff92939a : ink);
         }
 
         private void updateHeading(ScrollView form, TextView heading) {
             if (old == null) return;
             boolean compact = sampleName.getBottom() > 0 && form.getScrollY() >= sampleName.getBottom() - px(18);
             String label = name.getText().toString().trim();
-            heading.setText(compact && !label.isEmpty() ? label : "编辑分类");
+            heading.setText(compact && !label.isEmpty() ? label : title());
         }
 
         private void addSquare(LinearLayout row, View square, int size) {
@@ -604,23 +703,34 @@ final class CategoryPages {
 
         private void save() {
             String chosen = name.getText().toString().trim();
-            boolean mode = income;
+            String id = old == null ? null : old.id;
+            boolean hidden = old != null && old.hidden;
+            CategoryCatalog.Item saved;
             try {
-                catalog.save(mode, old == null ? null : old.id, chosen, icon, color, old != null && old.hidden,
-                        onRename == null ? null : (from, to) -> onRename.apply(mode, from, to));
-                popup.dismiss();
-                rerender();
+                saved = catalog.saveItem(income, parent == null ? "" : parent.id, id, chosen,
+                        icon, color, background, hidden, old == null ? null : (from, to) -> {
+                            if (parent == null) ledger.renameCategory(income, from, to);
+                            else ledger.renameSubcategory(income, parent.name, from, to);
+                        });
             } catch (IllegalArgumentException failure) {
                 nameError.show(failure.getMessage());
+                return;
             } catch (SQLiteException failure) {
                 Toast.makeText(host, "暂时无法更新已有流水，请重试", Toast.LENGTH_SHORT).show();
+                return;
             }
+            popup.dismiss();
+            onSaved.accept(saved);
         }
 
         private void confirmRemoval() {
-            LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这个分类？",
-                    "已有流水仍保留原来的分类名称。", "保留", "删除", () -> {
+            LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除「" + old.name + "」？",
+                    "删除后无法恢复。暂时不用的分类可以先隐藏。", "保留", "删除", () -> {
                         try {
+                            if (usage(old) > 0) throw new IllegalArgumentException("已有流水使用这个分类，可以先隐藏");
+                            if (!income && BookExtras.usesCategory(ledger.extras(), old)) {
+                                throw new IllegalArgumentException("随手记正在使用这个分类，请先修改模板");
+                            }
                             catalog.remove(income, old.id);
                             popup.dismiss();
                             rerender();
@@ -641,28 +751,31 @@ final class CategoryPages {
             super(host);
             setWillNotDraw(false);
             setGravity(Gravity.CENTER_VERTICAL);
-            GradientDrawable rim = shape(0xfff7f7f8, 72);
-            rim.setStroke(px(11), WHITE);
+            GradientDrawable rim = shape(dark ? card : 0xfff7f7f8, 72);
+            rim.setStroke(px(11), card);
             setBackground(rim);
             setElevation(px(15));
             pad(this, 12, 12, 12, 12);
-            expense = text("支出", 47, INK, true);
-            revenue = text("收入", 47, GREY, true);
+            expense = text("支出", 47, income ? grey : ink, true);
+            revenue = text("收入", 47, income ? ink : grey, true);
             for (TextView label : new TextView[]{expense, revenue}) {
                 label.setGravity(Gravity.CENTER);
                 addView(label, new LayoutParams(0, -1, 1));
             }
-            expense.setSelected(true);
+            position = income ? 1f : 0f;
+            expense.setSelected(!income);
+            revenue.setSelected(income);
             expense.setOnClickListener(view -> select(false));
             revenue.setOnClickListener(view -> select(true));
         }
 
         private void select(boolean next) {
             if (income == next) return;
+            if (undoBanner != null) clearUndoBanner(undoBanner);
             income = next;
-            expense.setTextColor(next ? GREY : INK);
+            expense.setTextColor(next ? grey : ink);
             expense.setSelected(!next);
-            revenue.setTextColor(next ? INK : GREY);
+            revenue.setTextColor(next ? ink : grey);
             revenue.setSelected(next);
             if (transition != null) transition.cancel();
             transition = ValueAnimator.ofFloat(position, next ? 1f : 0f);
@@ -681,7 +794,7 @@ final class CategoryPages {
             super.onDraw(canvas);
             float pad = px(12), width = (getWidth() - pad * 2) / 2f;
             float left = pad + width * position;
-            paint.setColor(WHITE);
+            paint.setColor(dark ? 0xff414146 : WHITE);
             canvas.drawRoundRect(left, pad, left + width, getHeight() - pad, px(58), px(58), paint);
         }
     }
@@ -720,11 +833,9 @@ final class CategoryPages {
                 return;
             }
             if (!glyph.equals("back") && !glyph.equals("next") && !glyph.equals("add") && !glyph.equals("drag")) {
-                if (!glyph.equals("confirmation")) size *= .57f;
+                if (!glyph.equals("confirmation")) size *= .69f;
                 float x = (getWidth() - size) / 2f, y = (getHeight() - size) / 2f;
-                if (!drawExtraGlyph(canvas, glyph, paint, color, x, y, size)) {
-                    TransactionEditor.drawGlyph(canvas, glyph, paint, color, x, y, size);
-                }
+                TransactionEditor.drawGlyph(canvas, glyph, paint, color, x, y, size);
                 return;
             }
             canvas.save();
@@ -758,6 +869,7 @@ final class CategoryPages {
     }
 
     static boolean drawExtraGlyph(Canvas canvas, String name, Paint paint, int color, float x, float y, float size) {
+        if (CategoryIcons.draw(canvas, name, paint, color, x, y, size)) return true;
         Path path = new Path();
         canvas.save();
         canvas.translate(x, y);
@@ -929,10 +1041,5 @@ final class CategoryPages {
 
     private int px(int original) {
         return Math.round(original * scale);
-    }
-
-    private static int blendAgainstWhite(int color, float saturation) {
-        return Color.rgb(255 - (int) ((255 - Color.red(color)) * saturation),
-                255 - (int) ((255 - Color.green(color)) * saturation), 255 - (int) ((255 - Color.blue(color)) * saturation));
     }
 }

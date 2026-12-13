@@ -118,8 +118,7 @@ final class OverviewHero extends View {
         }
     };
     private final List<Long> receiptDays = new ArrayList<>();
-    private final Map<String, CategoryCatalog.Item> expenseCategories = new HashMap<>();
-    private final Map<String, CategoryCatalog.Item> incomeCategories = new HashMap<>();
+    private final CategoryCatalog categories;
     private final NumberFormat integerFormat = NumberFormat.getIntegerInstance(Locale.US);
     private final BiConsumer<OverviewHero, LocalDate> onDateChanged;
     private final int touchSlop;
@@ -170,9 +169,7 @@ final class OverviewHero extends View {
         fraction = ReferenceAssets.numbers(context, 800);
         rulerRegular = ReferenceAssets.numbers(context, 600);
         rulerSelected = ReferenceAssets.numbers(context, 700);
-        CategoryCatalog categories = new CategoryCatalog(context);
-        for (CategoryCatalog.Item item : categories.items(false)) expenseCategories.put(item.name, item);
-        for (CategoryCatalog.Item item : categories.items(true)) incomeCategories.put(item.name, item);
+        categories = new CategoryCatalog(context);
         rates = new ExchangeRates(context);
         String suggested = ThemeColors.settings(context).getString(ReplicaSettings.BASE_CURRENCY, "CNY");
         baseCurrency = rates.hasRate(suggested) ? suggested : "CNY";
@@ -724,19 +721,11 @@ final class OverviewHero extends View {
             return;
         }
 
-        int color = badge.color;
-        ink.setShader(new LinearGradient(inside.left, inside.top, inside.right, inside.bottom,
-                color, colorWithShade(color), Shader.TileMode.CLAMP));
+        ink.setColor(badge.background);
         canvas.drawRoundRect(inside, 32, 32, ink);
-        ink.setShader(null);
-        float glyphSize = inside.width() * .54f;
-        TransactionEditor.drawGlyph(canvas, badge.glyph, ink, Color.WHITE,
+        float glyphSize = inside.width() * .74f;
+        TransactionEditor.drawGlyph(canvas, badge.glyph, ink, badge.color,
                 inside.centerX() - glyphSize * .5f, inside.centerY() - glyphSize * .5f, glyphSize);
-    }
-
-    private static int colorWithShade(int color) {
-        return Color.rgb((int) (Color.red(color) * .90f),
-                (int) (Color.green(color) * .90f), (int) (Color.blue(color) * .90f));
     }
 
     // Direct touches on the background (for example above a pinned panel) aren't card taps.
@@ -1227,20 +1216,21 @@ final class OverviewHero extends View {
     private final class Badge {
         final String title, merchant, glyph, identity;
         final Ledger.Entry entry;
-        final int color;
+        final int color, background;
         final boolean hasIcon;
 
         Badge(String title, String category, boolean income, String merchant, Ledger.Entry entry) {
             this.title = title;
             this.merchant = merchant;
             this.entry = entry;
-            CategoryCatalog.Item item = (income ? incomeCategories : expenseCategories).get(category);
+            CategoryCatalog.Item item = entry == null ? categories.find(income, category) : categories.forEntry(entry);
             color = item == null ? 0xff818389 : item.color;
+            background = item == null ? Color.WHITE : item.background;
             glyph = item == null ? "other" : item.icon;
             String key = entry != null && !entry.appIcon.isEmpty() ? entry.appIcon
                     : ReferenceAssets.merchantIconKey(getContext(), merchant, title);
             hasIcon = key != null;
-            identity = hasIcon ? "brand/" + key : "category/" + glyph + "/" + color;
+            identity = hasIcon ? "brand/" + key : "category/" + glyph + "/" + color + "/" + background;
         }
 
         Bitmap icon() {

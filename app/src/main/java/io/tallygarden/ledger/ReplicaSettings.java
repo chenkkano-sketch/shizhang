@@ -250,7 +250,7 @@ final class ReplicaSettings {
     private void showLedger() {
         LinearLayout group = card(20);
         link(group, "target", "每月预算", "", value("budget", "未设置"), action(Action.EDIT_BUDGET));
-        link(group, "categories", "收支分类", "", value("category_count", "0") + " 个", action(Action.OPEN_CATEGORIES));
+        link(group, "categories", "分类管理", "收支分类、二级分类与排序", value("category_count", "0") + " 个", action(Action.OPEN_CATEGORIES));
 
         LinearLayout apps = card(18);
         String mode = FrequentApps.mode(host);
@@ -295,19 +295,23 @@ final class ReplicaSettings {
         boolean images = AutoBooking.hasImages(host);
         boolean service = AutoBooking.serviceEnabled(host);
         LinearLayout group = card(20);
-        // Keep the switch off until the disclosure is accepted, including on back or outside taps.
-        LedgerSwitch pages = new LedgerSwitch(host, active, true);
-        pages.setContentDescription("主动识别");
-        pages.setOnClickListener(view -> {
-            if (active) setActiveRecognition(false);
-            else LedgerModal.confirm(host, LedgerModal.Mark.POST, "开启主动识别？",
-                    "手机解锁后，盔盔记账会通过无障碍服务读取微信、支付宝、美团、美团外卖、淘宝（含闪购）和饿了么的可见文字。"
-                            + "判断是否为账单时，也可能读到聊天等其他页面的内容。\n\n"
-                            + "仅在本机分析，不保存或上传页面原文，不主动截屏，也不操作这些应用。识别到支出后会先询问，等你核对并保存才记账。",
-                    "取消", "同意并开启", () -> setActiveRecognition(true));
-        });
-        line(group, "scan", "主动识别", "在微信支付、支付宝、美团外卖、淘宝闪购（饿了么）和淘宝购物中识别实付金额，询问是否记账。无需截屏或照片权限。",
-                "", pages, pages::performClick, false, ink, false);
+        recognitionOption(group, "scan", "主动识别", "读取微信支付、支付宝、美团外卖、淘宝闪购（饿了么）和淘宝购物的可见文字，识别实付金额。无需照片权限。",
+                active, true,
+                "手机解锁后，盔盔记账会通过无障碍服务读取微信、支付宝、美团、美团外卖、淘宝（含闪购）和饿了么的可见文字。"
+                        + "判断是否为账单时，也可能读到聊天等其他页面的内容。\n\n"
+                        + "仅在本机分析，不保存或上传页面原文，也不操作这些应用。识别到支出后先询问是否记账。读取窗口画面和常用商家一键记账都需要另行开启。",
+                checked -> setRecognition(AutoBooking.ACTIVE, checked));
+        boolean supportsWindowCapture = Build.VERSION.SDK_INT >= 34;
+        recognitionOption(group, "target", "画面辅助识别",
+                !supportsWindowCapture ? "需要 Android 14 或更高版本。"
+                        : !active ? "请先开启「主动识别」。此开关统一控制上述五种场景的画面识别。"
+                        : "适用于上述五种场景。检测到支付或订单线索，但无法从文字识别账单时，自动读取当前应用窗口画面。无需照片权限。",
+                AutoBooking.windowOcr(host), supportsWindowCapture && active,
+                "仅限微信、支付宝、美团、美团外卖、淘宝（含闪购）和饿了么。检测到支付或订单线索但无法从文字识别账单时，盔盔记账会通过无障碍服务自动截取当前应用窗口，无需逐次确认。\n\n"
+                        + "画面可能包含订单列表、收货信息、聊天等非账单内容。受安全保护的窗口可能无法截取。\n\n"
+                        + "画面和识别原文仅在本机内存中处理，不另存、不上传，无需相册权限。ML Kit 会向 Google 发送性能和使用统计。\n\n"
+                        + "识别后先询问是否记账。关闭此功能或「主动识别」即可撤销画面读取授权。",
+                checked -> setRecognition(AutoBooking.WINDOW_OCR, checked));
         toggle(group, "film", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
             AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
             build();
@@ -328,8 +332,24 @@ final class ReplicaSettings {
         }
 
         LinearLayout corrections = card(18);
-        toggle(corrections, "spark", "自动修正", "主动识别或截屏记支出时，沿用同一商家上次的分类和账户。关闭后保留记忆。",
-                MerchantCorrections.enabled(host), true, checked -> MerchantCorrections.setEnabled(host, checked));
+        boolean correcting = MerchantCorrections.enabled(host);
+        toggle(corrections, "spark", "自动修正", "沿用同一商家上次的支出分类和账户。关闭后保留记忆，同时关闭一键记账。",
+                correcting, true, checked -> {
+                    MerchantCorrections.setEnabled(host, checked);
+                    build();
+                });
+        recognitionOption(corrections, "book", "常用商家一键记账", correcting
+                        ? "已有商家记忆，且在这家店记过至少两笔支出，就能沿用分类和账户直接保存。旧记录也算，信息不全时仍需核对。"
+                        : "请先开启「自动修正」，再单独开启一键记账。",
+                MerchantCorrections.quickEnabled(host), correcting,
+                "如果账本中已有同一商家的至少两笔支出，且已记住这家店的分类和账户，就能一键记账。旧记录也计入，开启后立即生效。\n\n"
+                        + "点主动识别提示的「记账」或截屏提示的「是」，会按本次识别的金额和记忆中的分类、账户直接保存，跳过核对表单。保存成功后会显示简短提示。\n\n"
+                        + "如果无法确认商家、金额、分类或账户，仍会打开表单请你核对。\n\n"
+                        + "若已开启「记账后自动删除截图」，截屏一键记账成功后也会永久删除本次截图，不再询问。",
+                checked -> {
+                    MerchantCorrections.setQuickEnabled(host, checked);
+                    build();
+                });
         link(corrections, "app-order", "管理商家记忆", "查看、修改或删除，不影响已有流水。", "",
                 () -> open.accept(Page.MERCHANT_MEMORY));
 
@@ -368,18 +388,36 @@ final class ReplicaSettings {
                 () -> open.accept(Page.STABILITY));
 
         LinearLayout details = card(18);
-        line(details, "info", "主动识别范围", "仅在开启后读取上述应用的可见文字，可能包括非账单页面。页面原文只在本机分析，不上传、不另存。部分页面无法提供文字时，可改用截屏记账。",
+        line(details, "info", "主动识别范围", "开启后读取上述应用的可见文字，可能包括非账单页面。另行开启「画面辅助识别」后，疑似支付或订单页面才会触发窗口截取。受保护的窗口可能无法识别。画面和原文仅在本机内存中处理，不上传、不另存。",
                 "", null, null, false, ink, false);
-        line(details, "film", "截屏识别范围", "通过相册检测截屏，也支持小米系统的截屏预览信号。选择「是」后才在本机读取这张截图。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+        line(details, "film", "手动截屏识别范围", "通过相册检测你保存的截屏，也支持小米系统的截屏预览信号。选择「是」后才在本机读取这张截图。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
-        line(details, "book", "核对后再保存", "点金额上方的铅笔可补填或修改商家。核对金额、分类、账户和备注后，点「完成」保存。用系统返回手势或下拉顶部白条可关闭表单，未保存的内容会丢弃。",
+        line(details, "book", "确认与保存", "一键记账成功后会显示保存提示。打开核对表单时，可点金额上方的铅笔修改商家。核对金额、分类、账户和备注后，点「完成」保存。返回或下拉顶部白条可放弃未保存的修改。",
                 "", null, null, false, ink, false);
     }
 
-    private void setActiveRecognition(boolean active) {
-        AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ACTIVE, active).apply();
+    // Wait for explicit confirmation. Back and outside taps leave the switch off.
+    private void recognitionOption(LinearLayout group, String icon, String title, String detail,
+                                   boolean checked, boolean allowed, String disclosure, Consumer<Boolean> update) {
+        LedgerSwitch control = new LedgerSwitch(host, checked, allowed);
+        control.setContentDescription(title);
+        if (allowed) control.setOnClickListener(view -> {
+            if (checked) update.accept(false);
+            else LedgerModal.confirm(host, LedgerModal.Mark.POST, "开启" + title + "？", disclosure,
+                    "取消", "同意并开启", () -> update.accept(true));
+        });
+        line(group, icon, title, detail, "", control, allowed ? control::performClick : null,
+                false, allowed ? ink : faded, !allowed);
+    }
+
+    private void setRecognition(String key, boolean enabled) {
+        if (enabled && AutoBooking.WINDOW_OCR.equals(key)
+                && (Build.VERSION.SDK_INT < 34 || !AutoBooking.active(host))) return;
+        SharedPreferences.Editor edit = AutoBooking.preferences(host).edit().putBoolean(key, enabled);
+        if (!enabled && AutoBooking.ACTIVE.equals(key)) edit.remove(AutoBooking.WINDOW_OCR);
+        edit.apply();
         build();
-        if (active && !AutoBooking.serviceEnabled(host)) AutoBooking.openAccessibility(host);
+        if (enabled && !AutoBooking.serviceEnabled(host)) AutoBooking.openAccessibility(host);
     }
 
     private void showStability() {

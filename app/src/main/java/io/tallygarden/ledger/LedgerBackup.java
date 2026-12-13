@@ -375,6 +375,7 @@ final class LedgerBackup {
             JSONObject metadata = new JSONObject().put("base", source.cents).put("native", source.nativeCents)
                     .put("account", source.accountCents).put("note", source.note)
                     .put("category", source.category).put("date", source.date.toString());
+            if (!source.subcategory.isEmpty()) metadata.put("subcategory", source.subcategory);
             if (!source.appName.isEmpty()) {
                 metadata.put("appName", source.appName).put("appIcon", source.appIcon);
             }
@@ -683,6 +684,14 @@ final class LedgerBackup {
             String rawCategory = optional(row, "category", 120);
             String category = optional(nativeRow, "category", 120);
             if (category.isEmpty()) category = mapLabel(ENTRY_CATEGORIES, rawCategory.isEmpty() ? "other" : rawCategory);
+            String subcategory = transfer ? "" : optional(nativeRow, "subcategory", 120);
+            if (!subcategory.isEmpty()) {
+                try {
+                    subcategory = CategoryCatalog.cleanName(subcategory);
+                } catch (IllegalArgumentException invalidName) {
+                    throw invalid("流水中的二级分类名称无效");
+                }
+            }
             String debt = optional(row, "debtId", 160);
             if (!debt.isEmpty() && !debts.contains(debt)) throw invalid("还款流水引用了缺失负债");
             long id = index * 2L + 1L;
@@ -690,7 +699,8 @@ final class LedgerBackup {
             validateApp(nativeRow);
             entries.add(new Ledger.Entry(id, baseAmount, account.id, rule == null ? 0 : rule.id, entryDate,
                     category, memo, time.toLocalTime(), group, nativeAmount, nativeCurrency, effectiveAmount,
-                    transfer ? "" : receiptField(nativeRow, "appName"), transfer ? "" : receiptField(nativeRow, "appIcon")));
+                    transfer ? "" : receiptField(nativeRow, "appName"), transfer ? "" : receiptField(nativeRow, "appIcon"),
+                    subcategory));
             source.txns.put(Long.toString(id), retainedRow(row, memo, category));
 
             String target = optional(row, "toAccountId", 160);

@@ -36,7 +36,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -54,6 +57,7 @@ final class QuickPages {
         final String currency;
         final String category;
         final String categoryId;
+        final String subcategoryId, subcategory;
         final long accountId;
         final String merchant;
         final String appName, appIcon;
@@ -65,17 +69,77 @@ final class QuickPages {
 
         Template(String id, String name, long cents, String currency, String category, long accountId, String merchant,
                  String categoryId, String appName, String appIcon, String originalRow) {
+            this(id, name, cents, currency, category, accountId, merchant, categoryId, appName, appIcon, originalRow, "", "");
+        }
+
+        Template(String id, String name, long cents, String currency, String category, long accountId, String merchant,
+                 String categoryId, String appName, String appIcon, String originalRow, String subcategoryId, String subcategory) {
             this.id = id;
             this.name = name;
             this.cents = cents;
             this.currency = currency;
             this.category = category;
             this.categoryId = categoryId;
+            this.subcategoryId = subcategoryId;
+            this.subcategory = subcategory;
             this.accountId = accountId;
             this.merchant = merchant;
             this.appName = appName;
             this.appIcon = appIcon;
             this.originalRow = originalRow;
+        }
+
+        String categoryPath() {
+            return subcategory.isEmpty() ? category : category + " · " + subcategory;
+        }
+    }
+
+    // Templates refer to the catalogue by ID. Only copy the current labels when displaying or posting a template.
+    static final class TemplateCategories {
+        private final Map<String, CategoryCatalog.Item> byId = new HashMap<>(), rootsByName = new HashMap<>();
+        private final Map<String, List<CategoryCatalog.Item>> visible = new HashMap<>();
+
+        TemplateCategories(List<CategoryCatalog.Item> items) {
+            for (CategoryCatalog.Item item : items) {
+                byId.put(item.id, item);
+                if (item.parentId.isEmpty()) rootsByName.put(item.name, item);
+                if (!item.hidden) visible.computeIfAbsent(item.parentId, ignored -> new ArrayList<>()).add(item);
+            }
+        }
+
+        List<CategoryCatalog.Item> choices(String parentId) {
+            return visible.getOrDefault(parentId, Collections.emptyList());
+        }
+
+        CategoryCatalog.Item preferredCategory() {
+            CategoryCatalog.Item drink = byId.get("drink");
+            if (drink != null && !drink.hidden) return drink;
+            return choices("").isEmpty() ? null : choices("").get(0);
+        }
+
+        CategoryCatalog.Item parent(Template template) {
+            CategoryCatalog.Item item = byId.get(template.categoryId);
+            return item != null && item.parentId.isEmpty() ? item : rootsByName.get(template.category);
+        }
+
+        CategoryCatalog.Item child(CategoryCatalog.Item parent, String id) {
+            if (parent == null || parent.hidden || id.isEmpty()) return null;
+            CategoryCatalog.Item item = byId.get(id);
+            return item != null && !item.hidden && item.parentId.equals(parent.id) ? item : null;
+        }
+
+        Template resolve(Template template) {
+            CategoryCatalog.Item parent = parent(template);
+            CategoryCatalog.Item child = child(parent, template.subcategoryId);
+            String name = parent == null ? template.category : parent.name;
+            String id = parent == null ? template.categoryId : parent.id;
+            String childName = child == null ? "" : child.name;
+            if (name.equals(template.category) && id.equals(template.categoryId)
+                    && childName.equals(template.subcategory)) return template;
+            // Retain the ID on reordering so restoring a hidden category also restores its shortcut.
+            return new Template(template.id, template.name, template.cents, template.currency, name, template.accountId,
+                    template.merchant, id, template.appName, template.appIcon, template.originalRow,
+                    template.subcategoryId, childName);
         }
     }
 
@@ -91,31 +155,18 @@ final class QuickPages {
     private final Activity host;
     private final List<Template> templates;
     private final List<Ledger.Account> accounts;
-    private final List<CategoryCatalog.Item> expenseCategories;
+    private final TemplateCategories expenseCategories;
     private final Actions actions;
     private LinearLayout managementRows;
     private int dragPreviewTarget;
 
     QuickPages(Activity host, List<Template> templates, List<Ledger.Account> accounts, Actions actions) {
         this.host = host;
-        expenseCategories = new CategoryCatalog(host).items(false);
+        expenseCategories = new TemplateCategories(new CategoryCatalog(host).all(false));
         this.templates = new ArrayList<>(templates.size());
-        for (Template template : templates) this.templates.add(resolveCategory(template));
+        for (Template template : templates) this.templates.add(expenseCategories.resolve(template));
         this.accounts = new ArrayList<>(accounts);
         this.actions = actions;
-    }
-
-    private Template resolveCategory(Template template) {
-        CategoryCatalog.Item category = findCategory(template.categoryId, template.category);
-        if (category == null || (category.id.equals(template.categoryId) && category.name.equals(template.category))) return template;
-        return new Template(template.id, template.name, template.cents, template.currency, category.name,
-                template.accountId, template.merchant, category.id, template.appName, template.appIcon, template.originalRow);
-    }
-
-    private CategoryCatalog.Item findCategory(String id, String name) {
-        for (CategoryCatalog.Item item : expenseCategories) if (item.id.equals(id)) return item;
-        for (CategoryCatalog.Item item : expenseCategories) if (item.name.equals(name)) return item;
-        return null;
     }
 
     boolean hasTemplates() {
@@ -144,7 +195,8 @@ final class QuickPages {
             title.setEllipsize(TextUtils.TruncateAt.END);
             title.setMaxWidth(dp(115));
             add(label, title, 0, -2);
-            TextView detail = text(ExchangeRates.format(item.cents, item.currency)
+            String child = item.subcategory.isEmpty() || item.subcategory.equals(item.name) ? "" : " · " + item.subcategory;
+            TextView detail = text(ExchangeRates.format(item.cents, item.currency) + child
                     + " · " + accountName(item.accountId), 12, MUTED, false);
             detail.setSingleLine();
             detail.setEllipsize(TextUtils.TruncateAt.END);
@@ -167,9 +219,7 @@ final class QuickPages {
         tile.setBackground(shape(WHITE, 24));
         if (!dark) WalletArtwork.shadow(tile, dp(24), 0, dp(7), 0xffaaaab0);
         padding(tile, 16, 8, 16, 8);
-        View coffee = new QuickIcon(host, "cup", dark ? 0xff3a2923 : 0xfff5e8e1,
-                dark ? 0xffff9b6e : 0xffb74c2a);
-        tile.addView(coffee, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        tile.addView(categoryBadge(expenseCategories.preferredCategory()), new LinearLayout.LayoutParams(dp(44), dp(44)));
         gap(tile, 13);
         LinearLayout description = column();
         add(description, text("随手买的小东西？", 16, INK, true), 0, -2);
@@ -241,7 +291,7 @@ final class QuickPages {
         name.setSingleLine();
         name.setEllipsize(TextUtils.TruncateAt.END);
         add(info, name, 0, -2);
-        TextView detail = text(item.category + " · " + accountName(item.accountId), 13, MUTED, false);
+        TextView detail = text(item.categoryPath() + " · " + accountName(item.accountId), 13, MUTED, false);
         detail.setSingleLine();
         detail.setEllipsize(TextUtils.TruncateAt.END);
         add(info, detail, 4, -2);
@@ -415,31 +465,32 @@ final class QuickPages {
         private final EditText name;
         private FieldError nameError;
         private String merchant, appName, appIcon;
-        private final List<CategoryCatalog.Item> visibleExpenses = new ArrayList<>();
+        private final List<CategoryCatalog.Item> visibleExpenses = new ArrayList<>(expenseCategories.choices(""));
         private LinearLayout preview;
         private TextView amountValue;
-        private LinearLayout categories;
+        private LinearLayout categories, childGroup, subcategories;
         private TextView chosenSeller, chosenApp;
         private FrequentAppStrip appStrip;
         private QuickFlow methods;
         private long accountId, cents;
         private String currency;
-        private CategoryCatalog.Item category;
+        private CategoryCatalog.Item category, subcategory;
 
         Editor(Template existing) {
             this.existing = existing;
-            for (CategoryCatalog.Item item : expenseCategories) if (!item.hidden) visibleExpenses.add(item);
             Ledger.Account defaultAccount = defaultAccount();
             accountId = existing != null ? existing.accountId : defaultAccount != null ? defaultAccount.id : 0;
             currency = existing != null ? existing.currency : defaultAccount != null ? defaultAccount.currency
                     : ThemeColors.settings(host).getString(ReplicaSettings.BASE_CURRENCY, "CNY");
             cents = existing == null ? 0 : existing.cents;
-            category = existing == null ? preferredCategory() : findCategory(existing.categoryId, existing.category);
+            category = existing == null ? expenseCategories.preferredCategory() : expenseCategories.parent(existing);
+            subcategory = existing == null ? null : expenseCategories.child(category, existing.subcategoryId);
             if (category == null) {
                 String id = existing == null ? "other" : existing.categoryId;
                 String label = existing == null ? "其他" : existing.category;
                 category = new CategoryCatalog.Item(id, label, "other", 0xff818389, false, false);
             }
+            if (!visibleExpenses.contains(category)) visibleExpenses.add(category);
             name = field(existing == null ? "" : existing.name, "留空用商家或分类名", InputType.TYPE_CLASS_TEXT, 40);
             merchant = existing == null ? "" : existing.merchant;
             appName = existing == null ? "" : existing.appName;
@@ -451,16 +502,6 @@ final class QuickPages {
                 for (Ledger.Account account : accounts) if (account.id == templates.get(i).accountId) return account;
             }
             return accounts.isEmpty() ? null : accounts.get(0);
-        }
-
-        private CategoryCatalog.Item preferredCategory() {
-            CategoryCatalog.Item first = null;
-            for (CategoryCatalog.Item item : expenseCategories) {
-                if (item.hidden) continue;
-                if (item.id.equals("drink")) return item;
-                if (first == null) first = item;
-            }
-            return first;
         }
 
         void show() {
@@ -513,8 +554,12 @@ final class QuickPages {
                     new LinearLayout.LayoutParams(dp(28), -1));
             amountButton.setOnClickListener(view -> showAmount());
             add(fields, amountButton, 9, 52);
-            addLabel(fields, "分类");
+            addLabel(fields, "一级分类");
             categories = horizontalChoices(fields);
+            childGroup = column();
+            add(fields, childGroup, 0, -2);
+            addLabel(childGroup, "二级分类（选填）");
+            subcategories = horizontalChoices(childGroup);
             addPlatforms(fields);
             chosenSeller = selectionRow(fields, "商家", () -> chooseSeller(""), this::showCustomSeller,
                     () -> AppIconPicker.forMerchant(host, merchant, item -> chooseSeller(item.name)));
@@ -680,21 +725,17 @@ final class QuickPages {
             methods.removeAllViews();
             for (CategoryCatalog.Item kind : visibleExpenses) {
                 boolean active = kind.id.equals(category.id);
-                int iconColor = active ? WHITE : MUTED;
-                View chip = choice(kind.name, categoryMark(kind.icon, iconColor, 17), active, () -> {
+                View chip = choice(kind.name, categoryBadge(kind), active, () -> {
                     category = kind;
+                    subcategory = null;
+                    ((HorizontalScrollView) subcategories.getParent()).scrollTo(0, 0);
                     bindChoices(false);
                     updatePreview();
                 });
                 addChip(categories, chip);
-                if (active && revealCategory) chip.addOnLayoutChangeListener((v, left, top, right, bottom,
-                        oldLeft, oldTop, oldRight, oldBottom) -> {
-                    HorizontalScrollView scroll = (HorizontalScrollView) categories.getParent();
-                    if (left < scroll.getScrollX() || right > scroll.getScrollX() + scroll.getWidth()) {
-                        scroll.scrollTo((left + right - scroll.getWidth()) / 2, 0);
-                    }
-                });
+                if (active && revealCategory) revealChip(categories, chip);
             }
+            bindSubcategories(revealCategory);
             List<Ledger.Account> ordered = new ArrayList<>(accounts);
             if (ordered.isEmpty()) {
                 methods.addView(firstPaymentAccount(), new ViewGroup.LayoutParams(-1, dp(86)));
@@ -708,6 +749,39 @@ final class QuickPages {
             View add = new ToolIcon(host, "plus", ThemeColors.text(host, MUTED), 16);
             methods.addView(paymentChoice("新账户", add, false, this::addPaymentAccount),
                     new ViewGroup.LayoutParams(-2, dp(40)));
+        }
+
+        private void revealChip(LinearLayout choices, View chip) {
+            chip.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                HorizontalScrollView scroll = (HorizontalScrollView) choices.getParent();
+                if (left < scroll.getScrollX() || right > scroll.getScrollX() + scroll.getWidth()) {
+                    scroll.scrollTo((left + right - scroll.getWidth()) / 2, 0);
+                }
+            });
+        }
+
+        private void bindSubcategories(boolean reveal) {
+            subcategories.removeAllViews();
+            List<CategoryCatalog.Item> children = expenseCategories.choices(category.id);
+            boolean show = !category.hidden && !children.isEmpty();
+            childGroup.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (!show) return;
+            View parentOnly = choice("仅一级", null, subcategory == null, () -> selectChild(null));
+            addChip(subcategories, parentOnly);
+            if (subcategory == null && reveal) revealChip(subcategories, parentOnly);
+            for (CategoryCatalog.Item item : children) {
+                boolean active = item == subcategory;
+                View chip = choice(item.name, categoryBadge(item), active,
+                        () -> selectChild(active ? null : item));
+                addChip(subcategories, chip);
+                if (active && reveal) revealChip(subcategories, chip);
+            }
+        }
+
+        private void selectChild(CategoryCatalog.Item item) {
+            subcategory = item;
+            bindSubcategories(true);
+            updatePreview();
         }
 
         private View firstPaymentAccount() {
@@ -764,11 +838,16 @@ final class QuickPages {
             row.addView(chip, params);
         }
 
+        private Template draft(String id, String label) {
+            return new Template(id, label, cents, currency, category.name, accountId, merchant, category.id,
+                    appName, appIcon, existing == null ? null : existing.originalRow,
+                    subcategory == null ? "" : subcategory.id, subcategory == null ? "" : subcategory.name);
+        }
+
         private void updatePreview() {
             String title = displayName();
             preview.removeAllViews();
-            preview.addView(icon(new Template("", title, cents, currency, category.name, accountId,
-                    merchant, category.id, appName, appIcon, null)), new LinearLayout.LayoutParams(dp(33), dp(33)));
+            preview.addView(icon(draft("", title)), new LinearLayout.LayoutParams(dp(33), dp(33)));
             gap(preview, 11);
             LinearLayout info = column();
             TextView primary = text(title, 15, INK, true);
@@ -799,7 +878,8 @@ final class QuickPages {
         private String displayName() {
             String label = name.getText().toString().trim();
             if (!label.isEmpty()) return label;
-            return merchant.isEmpty() ? category.name : merchant;
+            if (!merchant.isEmpty()) return merchant;
+            return subcategory == null ? category.name : subcategory.name;
         }
 
         private void showAmount() {
@@ -826,9 +906,7 @@ final class QuickPages {
                 return;
             }
             try {
-                actions.save(new Template(existing == null ? UUID.randomUUID().toString() : existing.id, label,
-                        cents, currency, category.name, accountId, merchant, category.id, appName, appIcon,
-                        existing == null ? null : existing.originalRow));
+                actions.save(draft(existing == null ? UUID.randomUUID().toString() : existing.id, label));
                 dialog.dismiss();
             } catch (IllegalArgumentException error) {
                 Toast.makeText(host, error.getMessage(), Toast.LENGTH_SHORT).show();
@@ -864,18 +942,23 @@ final class QuickPages {
         return chip;
     }
 
-    private View categoryMark(String glyph, int color, int symbolSize) {
+    private View categoryBadge(CategoryCatalog.Item category) {
+        CategoryCatalog.Item item = category == null
+                ? new CategoryCatalog.Item("other", "其他", "other", 0xff818389, false, true) : category;
         View mark = new View(host) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
             @Override protected void onDraw(Canvas canvas) {
-                float size = Math.min(Math.min(getWidth(), getHeight()), dp(symbolSize));
+                float size = Math.min(getWidth(), getHeight()) * .69f;
                 float x = (getWidth() - size) / 2f, y = (getHeight() - size) / 2f;
-                if (!CategoryPages.drawExtraGlyph(canvas, glyph, paint, color, x, y, size)) {
-                    TransactionEditor.drawGlyph(canvas, glyph, paint, color, x, y, size);
-                }
+                TransactionEditor.drawGlyph(canvas, item.icon, paint, item.color, x, y, size);
             }
         };
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(item.background);
+        background.setCornerRadius(dp(8));
+        background.setStroke(Math.max(1, dp(.67f)), 0x22818187);
+        mark.setBackground(background);
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return mark;
     }
@@ -989,30 +1072,6 @@ final class QuickPages {
                     lines(canvas, 5, 19, 5, 15, 16, 4, 20, 8, 9, 19, 5, 19);
                     lines(canvas, 13, 7, 17, 11);
                     break;
-                case "meal":
-                    lines(canvas, 7, 4, 7, 10, 9, 12, 9, 20);
-                    lines(canvas, 9, 4, 9, 11, 11, 10, 11, 4);
-                    lines(canvas, 18, 20, 18, 4, 15, 7, 14, 13, 18, 13);
-                    break;
-                case "cup":
-                    canvas.drawRoundRect(4, 10, 16, 20, 4, 4, paint);
-                    canvas.drawArc(13, 11, 21, 18, -83, 168, false, paint);
-                    lines(canvas, 8, 7, 7, 5, 8, 3);
-                    lines(canvas, 12, 7, 11, 5, 12, 3);
-                    break;
-                case "bus":
-                    canvas.drawRoundRect(2, 6, 22, 17, 3, 3, paint);
-                    lines(canvas, 2, 12, 22, 12); lines(canvas, 9, 7, 9, 11); lines(canvas, 15, 7, 15, 11);
-                    canvas.drawCircle(7, 18, 2, paint); canvas.drawCircle(18, 18, 2, paint);
-                    break;
-                case "bag":
-                    canvas.drawRoundRect(5, 9, 19, 21, 3, 3, paint);
-                    canvas.drawArc(9, 3, 15, 14, 180, 180, false, paint);
-                    break;
-                case "basket":
-                    lines(canvas, 4, 10, 6, 19, 18, 19, 20, 10, 4, 10);
-                    lines(canvas, 8, 11, 10, 5); lines(canvas, 16, 11, 14, 5);
-                    break;
                 default:
                     canvas.drawRoundRect(5, 5, 19, 19, 4, 4, paint);
                     canvas.drawCircle(12, 12, 2.2f, paint);
@@ -1035,7 +1094,6 @@ final class QuickPages {
     }
 
     private View icon(Template template) {
-        String brand = template.merchant + template.name;
         Bitmap logo = ReferenceAssets.appIcon(host, template.appName, template.appIcon);
         if (logo == null) logo = ReferenceAssets.merchantIcon(host, template.merchant);
         if (logo != null) {
@@ -1045,25 +1103,9 @@ final class QuickPages {
             else image.setContentDescription("消费平台" + template.appName);
             return image;
         }
-        if (brand.contains("瑞幸") || (template.name.equals("咖啡") && template.categoryId.equals("drink"))) {
-            return new QuickIcon(host, "coffee", 0xff233681);
-        }
-        if (brand.contains("星巴克")) return new QuickIcon(host, "cup", 0xff008865);
-        switch (template.categoryId) {
-            case "drink": return new QuickIcon(host, "cup", 0xffa77960);
-            case "daily": return new QuickIcon(host, "basket", 0xff239d69);
-            case "transport": return new QuickIcon(host, "metro", 0xff3180df);
-            case "food": return new QuickIcon(host, "food", 0xffe57e39);
-            case "shopping": return new QuickIcon(host, "bag", 0xff8d70ba);
-            default: break;
-        }
-        CategoryCatalog.Item category = findCategory(template.categoryId, template.category);
-        if (category != null) {
-            View mark = categoryMark(category.icon, Color.WHITE, 19);
-            mark.setBackground(shape(category.color, 8));
-            return mark;
-        }
-        return new QuickIcon(host, "bolt", 0xff528984);
+        CategoryCatalog.Item category = expenseCategories.parent(template);
+        CategoryCatalog.Item child = expenseCategories.child(category, template.subcategoryId);
+        return categoryBadge(child == null ? category : child);
     }
 
     private void withAmount(TextView view, String before, long cents, String currency, String after, int weight) {
@@ -1128,125 +1170,5 @@ final class QuickPages {
         padding(button, 10, 5, 10, 5);
         button.setOnClickListener(view -> tap.run());
         return button;
-    }
-
-    private static final class QuickIcon extends View {
-        private final String symbol;
-        private final int color;
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint lines = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-
-        QuickIcon(Activity context, String symbol, int color) {
-            this(context, symbol, color, WHITE);
-        }
-
-        QuickIcon(Activity context, String symbol, int color, int ink) {
-            super(context);
-            this.symbol = symbol;
-            this.color = color;
-            lines.setColor(ink);
-            lines.setStrokeWidth(1.6f);
-            lines.setStrokeJoin(Paint.Join.ROUND);
-            lines.setStrokeCap(Paint.Cap.ROUND);
-            lines.setStyle(Paint.Style.STROKE);
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            int save = canvas.save();
-            canvas.scale(getWidth() / 32f, getHeight() / 32f);
-            fill.setColor(color);
-            canvas.drawRoundRect(0, 0, 32, 32, 7, 7, fill);
-            switch (symbol) {
-                case "coffee": coffee(canvas); break;
-                case "cup": cup(canvas); break;
-                case "food": food(canvas); break;
-                case "metro": metro(canvas); break;
-                case "bag": bag(canvas); break;
-                case "basket": basket(canvas); break;
-                default: bolt(canvas); break;
-            }
-            canvas.restoreToCount(save);
-        }
-
-        private void coffee(Canvas canvas) {
-            fill.setColor(0xff52a5ed);
-            canvas.drawRoundRect(0, 23, 32, 32, 7, 7, fill);
-            fill.setColor(WHITE);
-            path.reset();
-            path.moveTo(10, 24);
-            path.cubicTo(12, 17, 13, 14, 18, 12);
-            path.lineTo(22, 12);
-            path.quadTo(21, 17, 16, 17);
-            path.quadTo(14, 20, 17, 24);
-            path.close();
-            canvas.drawPath(path, fill);
-            path.reset();
-            path.moveTo(19, 12);
-            path.cubicTo(12, 10, 7, 7, 6, 2);
-            path.moveTo(18, 11);
-            path.cubicTo(11, 9, 3, 7, 3, 3);
-            path.moveTo(18, 11);
-            path.cubicTo(24, 10, 28, 7, 29, 3);
-            path.moveTo(19, 10);
-            path.cubicTo(24, 8, 25, 5, 25, 2);
-            canvas.drawPath(path, lines);
-        }
-
-        private void cup(Canvas canvas) {
-            path.reset();
-            path.moveTo(9, 14); path.lineTo(21, 14); path.lineTo(21, 18);
-            path.cubicTo(21, 25, 9, 25, 9, 18); path.close();
-            path.moveTo(21, 15); path.cubicTo(26, 14, 26, 21, 21, 21);
-            path.moveTo(13, 11); path.cubicTo(11, 9, 15, 9, 13, 7);
-            path.moveTo(18, 11); path.cubicTo(17, 9, 20, 9, 18, 7);
-            canvas.drawPath(path, lines);
-        }
-
-        private void food(Canvas canvas) {
-            canvas.drawOval(18, 6, 25, 18, lines);
-            canvas.drawLine(21.5f, 18, 21.5f, 26, lines);
-            canvas.drawLine(11, 6, 11, 26, lines);
-            path.reset();
-            path.moveTo(7, 6); path.lineTo(7, 12);
-            path.cubicTo(7, 16, 15, 16, 15, 12); path.lineTo(15, 6);
-            canvas.drawPath(path, lines);
-        }
-
-        private void metro(Canvas canvas) {
-            canvas.drawRoundRect(8, 5, 24, 23, 3, 3, lines);
-            canvas.drawLine(8, 14, 24, 14, lines);
-            canvas.drawCircle(12, 18.5f, 1, lines);
-            canvas.drawCircle(20, 18.5f, 1, lines);
-            canvas.drawLine(12, 23, 9, 27, lines);
-            canvas.drawLine(20, 23, 23, 27, lines);
-        }
-
-        private void bag(Canvas canvas) {
-            canvas.drawRoundRect(7, 11, 25, 26, 3, 3, lines);
-            canvas.drawArc(11, 5, 21, 15, 180, 180, false, lines);
-        }
-
-        private void basket(Canvas canvas) {
-            path.reset();
-            path.moveTo(8, 13); path.lineTo(10, 22);
-            path.quadTo(11, 24, 13, 24);
-            path.lineTo(19, 24);
-            path.quadTo(22, 24, 22, 21);
-            path.lineTo(24, 13);
-            path.close();
-            canvas.drawPath(path, lines);
-            canvas.drawLine(13, 14, 14, 9, lines);
-            canvas.drawLine(19, 14, 18, 9, lines);
-            canvas.drawCircle(16, 18.5f, 1.7f, lines);
-        }
-
-        private void bolt(Canvas canvas) {
-            path.reset();
-            path.moveTo(18, 5); path.lineTo(9, 17); path.lineTo(16, 17);
-            path.lineTo(13, 27); path.lineTo(23, 14); path.lineTo(16, 14); path.close();
-            canvas.drawPath(path, lines);
-        }
     }
 }

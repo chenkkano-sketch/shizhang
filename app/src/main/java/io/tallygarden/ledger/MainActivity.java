@@ -77,7 +77,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements TransactionEditor.CategoryHost {
     private static final int PAPER = 0xfff0f0f2, WHITE = 0xfffefefe, INK = 0xff1b1b1d;
     private static final int MUTED = 0xff65666d;
     private static final int GREEN = 0xff147b38, PALE = 0xffefeff2, BLUE = 0xff0966e9;
@@ -2007,7 +2007,7 @@ public final class MainActivity extends Activity {
                 }
                 String remark = template.merchant.isEmpty() ? template.name : "";
                 ledger.bookInCurrency(template.currency, -template.cents, template.accountId,
-                        LocalDate.now(), template.category, template.merchant, remark, template.appName, template.appIcon);
+                        LocalDate.now(), template.category, template.merchant, remark, template.appName, template.appIcon, template.subcategory);
                 render();
                 Toast.makeText(MainActivity.this, "已记一笔", Toast.LENGTH_SHORT).show();
             }
@@ -2183,12 +2183,20 @@ public final class MainActivity extends Activity {
     }
 
     private void openCategories() {
-        CategoryPages.show(this, new CategoryCatalog(this), ledger::renameCategory, this::render, ledger::categoryUsage);
+        CategoryPages.show(this, ledger, false, this::render);
+    }
+
+    @Override public void manageEntryCategories(boolean income, Runnable refresh) {
+        CategoryPages.show(this, ledger, income, () -> {
+            // A rename changes existing receipts even if the editor is later cancelled.
+            render();
+            refresh.run();
+        });
     }
 
     private int categoryCount() {
         CategoryCatalog catalog = new CategoryCatalog(this);
-        return catalog.items(false).size() + catalog.items(true).size();
+        return catalog.all(false).size() + catalog.all(true).size();
     }
 
     private void openSettings() {
@@ -2569,6 +2577,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (AccountEditor.handleActivityResult(this, request, result, data)) return;
+        if (CategoryIcons.onActivityResult(this, request, result, data)) return;
         if (FrequentAppSettings.onActivityResult(this, request, result, data)) return;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == EXPORT_BACKUP) exportBackup(data.getData());
@@ -3038,8 +3047,8 @@ public final class MainActivity extends Activity {
         ReceiptPresentation receipt = ReceiptPresentation.from(this, source, original);
         boolean repayment = OverviewEntryDetail.isCreditRepayment(source, target, accounts, original);
         Ledger.Entry draft = new Ledger.Entry(0, source.cents, source.account, 0, today,
-                source.category, receipt.merchant, LocalTime.now().withSecond(0).withNano(0), entry.transfer,
-                source.nativeCents, source.currency, source.accountCents, source.appName, source.appIcon);
+                source.displayCategory(), receipt.merchant, LocalTime.now().withSecond(0).withNano(0), entry.transfer,
+                source.nativeCents, source.currency, source.accountCents, source.appName, source.appIcon, source.subcategory);
         TransactionEditor.show(this, accounts, draft, today, source.transfer == 0 ? receipt.withoutRemark() : null,
                 this::saveEditedEntry, null,
                 transfer -> saveTransfer(0, transfer, repayment && transfer.destinationAccount == linkedAccount),

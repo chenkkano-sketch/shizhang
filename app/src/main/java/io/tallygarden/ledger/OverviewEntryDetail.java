@@ -256,7 +256,7 @@ final class OverviewEntryDetail {
                 prepareTransfer();
                 return;
             }
-            category = entry.displayCategory();
+            category = entry.categoryPath();
             ReceiptPresentation presentation = ReceiptPresentation.from(host, entry, originalTransactions);
             merchant = presentation.merchant;
             remark = presentation.remark;
@@ -1183,13 +1183,13 @@ final class OverviewEntryDetail {
         boolean current = item.id == entry.id;
         boolean credit = item.nativeCents > 0;
         ReceiptPresentation info = ReceiptPresentation.from(host, item, originalTransactions);
-        String category = item.displayCategory();
-        CategoryCatalog.Item style = new CategoryCatalog(host).find(credit, category);
+        String category = item.categoryPath();
+        CategoryCatalog.Item style = new CategoryCatalog(host).forEntry(item);
         LinearLayout row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(px(8), px(10), px(8), px(10));
         ReceiptBadge badge = new ReceiptBadge(host, info.title, style == null ? "other" : style.icon,
-                style == null ? 0xff75839b : style.color, unit * .45f, info.merchant, item);
+                style == null ? 0xff75839b : style.color, unit * .45f, info.merchant, item, style);
         row.addView(badge, new LinearLayout.LayoutParams(px(36), px(36)));
 
         boolean byPlatform = merchant.isEmpty();
@@ -1646,14 +1646,15 @@ final class OverviewEntryDetail {
             super(host);
             setWillNotDraw(false);
             setClipChildren(false);
-            CategoryCatalog.Item item = new CategoryCatalog(host).find(income, category);
+            CategoryCatalog catalog = new CategoryCatalog(host);
+            CategoryCatalog.Item item = entry == null ? catalog.find(income, category) : catalog.forEntry(entry);
             boolean transfer = entry != null && entry.transfer != 0;
             String glyph = transfer ? "return"
                     : item != null ? item.icon : occurrence != null ? "calendar" : "other";
             int color = transfer ? 0xff697894 : item == null ? 0xff75839b : item.color;
             String service = occurrence != null ? occurrence.rule.service : merchant;
             View badge = repaymentDebt != null || creditRepayment
-                    ? repaymentBadge() : new ReceiptBadge(host, title, glyph, color, unit, service, entry);
+                    ? repaymentBadge() : new ReceiptBadge(host, title, glyph, color, unit, service, entry, transfer ? null : item);
             addCentered(badge, 80, 80, 26);
             TextView name = label(title, 20, INK, MEDIUM);
             name.setAutoSizeTextTypeUniformWithConfiguration(px(13), px(20), 1, TypedValue.COMPLEX_UNIT_PX);

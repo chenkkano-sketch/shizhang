@@ -8,22 +8,29 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
 import java.lang.ref.WeakReference;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Two independent opt-ins share one prompt and one editable review at a time. */
+/** All enabled recognition paths share one prompt and one editable review at a time. */
 public final class AutoBookingService extends AccessibilityService
         implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static final String PREVIEW_PACKAGE = "com.miui.screenshot";
@@ -40,7 +47,20 @@ public final class AutoBookingService extends AccessibilityService
     private AutoBookingPrompt prompt;
     private ScreenshotRequest request;
     private AutoBookingOverlay booking;
+    private TextView expenseNotice;
+    private final Runnable hideNotice = this::dismissExpenseNotice;
     private String lastCapture = "";
+    private int pagePrompts;
+    private long receiptUntil;
+    private int clicks, receipts, webViews;
+
+    // Android service diagnostics only. No page content, package names or ledger data.
+    @Override protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
+        writer.println("Booking: active=" + (pages != null) + " assist=" + AutoBooking.windowOcr(this)
+                + " prompts=" + pagePrompts + " visible=" + (pageOverlay && prompt != null)
+                + " clicks=" + clicks + " receipts=" + receipts + " webViews=" + webViews);
+        if (pages != null) pages.dump(writer);
+    }
 
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -114,7 +134,12 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences preferences, String key) {
-        if (!AutoBooking.ENABLED.equals(key) && !AutoBooking.ACTIVE.equals(key)) return;
+        if (!AutoBooking.ENABLED.equals(key) && !AutoBooking.ACTIVE.equals(key)
+                && !AutoBooking.WINDOW_OCR.equals(key)) return;
+        if (AutoBooking.WINDOW_OCR.equals(key) && pages != null) {
+            receiptUntil = 0;
+            pages.cancel();
+        }
         configureEvents();
         updateWatcher();
         if (!AutoBooking.anyEnabled(this)) disableSelf();
@@ -132,6 +157,7 @@ public final class AutoBookingService extends AccessibilityService
         if (AutoBooking.active(this)) {
             packages.addAll(PaymentPage.PACKAGES);
             info.eventTypes |= PAGE_EVENTS;
+            if (AutoBooking.windowOcr(this)) info.eventTypes |= AccessibilityEvent.TYPE_VIEW_CLICKED;
         }
         info.packageNames = packages.toArray(new String[0]);
         setServiceInfo(info);
@@ -143,10 +169,24 @@ public final class AutoBookingService extends AccessibilityService
         if (age < 0 || age > 3000) return;
         String pkg = event.getPackageName().toString();
         if (!PREVIEW_PACKAGE.equals(pkg)) {
-            if (pages != null && prompt == null && booking == null && (event.getEventType() & PAGE_EVENTS) != 0
-                    && PaymentPage.PACKAGES.contains(pkg) && pagesReady()) {
-                pages.changed(pkg, event.getWindowId());
+            if (pages == null || prompt != null || booking != null || !PaymentPage.PACKAGES.contains(pkg)
+                    || !pagesReady()) return;
+            int type = event.getEventType();
+            boolean capture = AutoBooking.windowOcr(this);
+            boolean click = type == AccessibilityEvent.TYPE_VIEW_CLICKED;
+            if ((type & PAGE_EVENTS) == 0 && !(click && capture)) return;
+            if (event.isPassword()) {
+                receiptUntil = 0;
+                pages.cancel();
+                return;
             }
+            boolean title = capture && detailTitle(pkg, event);
+            if (capture && PaymentPage.TAOBAO.equals(pkg) && type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    && TextUtils.equals("com.taobao.themis.container.app.TMSActivity", event.getClassName())) {
+                title |= pages.fromFlashList(event.getWindowId());
+            }
+            pages.changed(pkg, event.getWindowId(), title, click || type == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                    || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
             return;
         }
         // HyperOS previews carry no consent to read either a window or an image.
@@ -161,6 +201,31 @@ public final class AutoBookingService extends AccessibilityService
         }
         ask(ScreenshotRequest.preview(preview, request));
         observer.checkPreview();
+    }
+
+    // A WeChat receipt click precedes two state changes into a blank WebView.
+    // Retain only a deadline, never the clicked text, merchant or amount.
+    private boolean detailTitle(String pkg, AccessibilityEvent event) {
+        long now = SystemClock.uptimeMillis();
+        if (!PaymentPage.WECHAT.equals(pkg) || now >= receiptUntil) receiptUntil = 0;
+        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            clicks++;
+            receiptUntil = 0;
+            if (PaymentPage.WECHAT.equals(pkg)
+                    && WindowCaptureGate.receipt(event.getText(), event.getContentDescription())) {
+                receipts++;
+                receiptUntil = now + 2_500;
+            }
+            return false;
+        }
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                && TextUtils.equals("com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI", event.getClassName())) {
+            webViews++;
+            if (receiptUntil != 0) return true;
+        }
+        if (WindowCaptureGate.title(pkg, event.getContentDescription())) return true;
+        for (CharSequence part : event.getText()) if (WindowCaptureGate.title(pkg, part)) return true;
+        return false;
     }
 
     boolean ready() {
@@ -215,19 +280,21 @@ public final class AutoBookingService extends AccessibilityService
                 || !history.offer(page, SystemClock.elapsedRealtime())) return;
         pages.cancel();
         pageOverlay = true;
+        boolean quick = MerchantCorrections.quickEnabled(this);
         prompt = new AutoBookingPrompt(this, page, accepted -> {
             prompt = null;
             if (!accepted || !pagesReady()) {
                 pageOverlay = false;
                 return;
             }
-            booking = new AutoBookingOverlay(this, () -> {
+            booking = new AutoBookingOverlay(this, quick, () -> {
                 booking = null;
                 pageOverlay = false;
             });
             booking.showPage(page);
         });
         prompt.show();
+        if (prompt != null) pagePrompts++;
     }
 
     private void published(long id, long takenAt) {
@@ -260,6 +327,7 @@ public final class AutoBookingService extends AccessibilityService
             lastCapture = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
             notifyStatus();
         }
+        boolean quick = MerchantCorrections.quickEnabled(this);
         prompt = new AutoBookingPrompt(this, test, accepted -> {
             prompt = null;
             if (test || !accepted) return;
@@ -268,7 +336,7 @@ public final class AutoBookingService extends AccessibilityService
                 return;
             }
             // A background startActivity can be silently dropped even after a tap on the prompt.
-            booking = new AutoBookingOverlay(this, () -> booking = null);
+            booking = new AutoBookingOverlay(this, quick, () -> booking = null);
             booking.show(ScreenshotObserver.imageUri(capture.mediaId()));
         });
         prompt.show();
@@ -283,6 +351,7 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     private void stopPages() {
+        receiptUntil = 0;
         if (pages != null) pages.close();
         pages = null;
         history = null;
@@ -297,11 +366,53 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     @Override public void onInterrupt() {
+        receiptUntil = 0;
         if (pages != null) pages.cancel();
         dismissOverlays();
     }
 
+    // The review dialog is never opened on the quick path. Give the same short
+    // confirmation over the source app, without intercepting a tap or taking focus.
+    void showExpenseNotice(long cents) {
+        dismissExpenseNotice();
+        if (!unlocked()) return;
+        String message = "已记支出 " + ThemeColors.mask(this, ExchangeRates.format(cents, "CNY"));
+        int unit = Math.round(4 * getResources().getDisplayMetrics().density);
+        TextView notice = new TextView(this);
+        notice.setText("✓  " + message);
+        notice.setTextSize(15);
+        notice.setTextColor(ThemeColors.text(this, 0xff155d3b));
+        notice.setTypeface(ReferenceAssets.text(this, 600));
+        notice.setPadding(5 * unit, 3 * unit, 5 * unit, 3 * unit);
+        notice.setElevation(3 * unit);
+        GradientDrawable background = new GradientDrawable();
+        background.setCornerRadius(8 * unit);
+        background.setColor(ThemeColors.surface(this, 0xfff5fff8));
+        notice.setBackground(background);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(-2, -2,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.y = 5 * unit;
+        try {
+            getSystemService(WindowManager.class).addView(notice, params);
+            expenseNotice = notice;
+            notice.postDelayed(hideNotice, 2200);
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void dismissExpenseNotice() {
+        if (expenseNotice == null) return;
+        expenseNotice.removeCallbacks(hideNotice);
+        if (expenseNotice.getParent() != null) getSystemService(WindowManager.class).removeViewImmediate(expenseNotice);
+        expenseNotice = null;
+    }
+
     private void dismissOverlays() {
+        dismissExpenseNotice();
         if (prompt != null) prompt.dismiss();
         if (booking != null) booking.close();
     }

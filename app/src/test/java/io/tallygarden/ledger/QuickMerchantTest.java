@@ -33,6 +33,8 @@ public final class QuickMerchantTest {
         QuickPages.Template old = extras.templates().get(0);
         assertEquals("瑞幸咖啡", old.merchant);
         assertEquals("drink", old.categoryId);
+        assertEquals("", old.subcategoryId);
+        assertEquals("咖啡饮品", old.categoryPath());
         assertEquals("", old.appName);
         assertEquals("", old.appIcon);
 
@@ -47,6 +49,51 @@ public final class QuickMerchantTest {
 
         archive.put("quick", extras.templateRows(Collections.singletonList(template("new", "瑞幸咖啡"))));
         assertEquals("瑞幸咖啡", book(archive).templates().get(0).merchant);
+    }
+
+    @Test public void childIdFollowsRenamesAndReorderingButClearsWhenOnlyParentIsSelected() throws Exception {
+        String childId = "custom-0123456789abcdef0123456789abcdef";
+        QuickPages.Template coffee = new QuickPages.Template("local", "每周拿铁", 1590, "CNY", "咖啡饮品", 1,
+                "楼下咖啡店", "drink", "美团", "meituan", null, childId, "咖啡");
+        JSONObject archive = new JSONObject();
+        archive.put("quick", book(archive).templateRows(Arrays.asList(coffee, template("plain", ""))));
+        assertTrue(BookExtras.rebindQuickCategory(archive, "咖啡饮品", "饮料", "drink"));
+        List<QuickPages.Template> templates = book(archive).templates();
+        Collections.reverse(templates);
+        archive.put("quick", book(archive).templateRows(templates));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        LedgerBackup.write(output, new LedgerBackup.Snapshot(accounts, Collections.emptyList(),
+                Collections.emptyList(), archive, new JSONObject(), new JSONObject(), false));
+        LedgerBackup.Snapshot restored = LedgerBackup.readWithRates(
+                new ByteArrayInputStream(output.toByteArray()), code -> null);
+        QuickPages.Template saved = book(restored.extras).templates().get(1);
+        assertEquals(childId, saved.subcategoryId);
+        CategoryCatalog.Item parent = new CategoryCatalog.Item("drink", "饮料", "coffee", 0xff996644, false, true);
+        CategoryCatalog.Item renamed = new CategoryCatalog.Item(childId, "现磨咖啡", "coffee", 0xff996644, false, false, "drink");
+        QuickPages.TemplateCategories categories = new QuickPages.TemplateCategories(Arrays.asList(parent, renamed));
+        QuickPages.Template resolved = categories.resolve(saved);
+        assertEquals("饮料 · 现磨咖啡", resolved.categoryPath());
+        assertEquals("楼下咖啡店", resolved.merchant);
+        assertEquals("美团", resolved.appName);
+        assertEquals("饮料", categories.resolve(book(restored.extras).templates().get(0)).categoryPath());
+        JSONArray cleared = book(restored.extras).templateRows(Collections.singletonList(template("local", "")));
+        assertFalse(cleared.getJSONObject(0).has("replicaSubcategoryId"));
+    }
+
+    @Test public void hiddenDeletedAndUnrelatedChildrenCannotBePostedByShortcut() {
+        QuickPages.Template saved = new QuickPages.Template("s", "拿铁", 1590, "CNY", "咖啡饮品", 1,
+                "", "drink", "", "", null, "child", "拿铁");
+        CategoryCatalog.Item parent = new CategoryCatalog.Item("drink", "咖啡饮品", "coffee", 0xff996644, false, true);
+        CategoryCatalog.Item hidden = new CategoryCatalog.Item("child", "拿铁", "coffee", 0xff996644, true, false, "drink");
+        CategoryCatalog.Item unrelated = new CategoryCatalog.Item("child", "拿铁", "coffee", 0xff996644, false, false, "food");
+        CategoryCatalog.Item replacement = new CategoryCatalog.Item("new", "拿铁", "coffee", 0xff996644, false, false, "drink");
+        for (CategoryCatalog.Item item : Arrays.asList(hidden, unrelated, replacement)) {
+            QuickPages.TemplateCategories catalog = new QuickPages.TemplateCategories(Arrays.asList(parent, item));
+            QuickPages.Template safe = catalog.resolve(saved);
+            assertEquals("咖啡饮品", safe.categoryPath());
+            assertEquals("", safe.subcategory);
+            assertEquals("child", safe.subcategoryId);
+        }
     }
 
     @Test public void platformSurvivesCategoryRenameReorderAndBackupWithoutChangingMerchant() throws Exception {

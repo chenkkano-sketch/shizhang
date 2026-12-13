@@ -67,8 +67,7 @@ final class AccountDetails {
     private final Map<Long, Ledger.Entry> transferSources = new HashMap<>();
     private final List<Ledger.Rule> rules;
     private final Map<Long, Ledger.Rule> ruleById = new HashMap<>();
-    private final Map<String, CategoryCatalog.Item> expenseCategories = new HashMap<>();
-    private final Map<String, CategoryCatalog.Item> incomeCategories = new HashMap<>();
+    private final CategoryCatalog catalog;
     private final JSONObject originalTransactions;
     private final LongFunction<String> accountName;
     private final Actions actions;
@@ -98,9 +97,7 @@ final class AccountDetails {
         rates = new ExchangeRates(context);
         String requestedCurrency = ThemeColors.settings(context).getString(ReplicaSettings.BASE_CURRENCY, "CNY");
         displayCurrency = rates.hasRate(requestedCurrency) ? requestedCurrency : "CNY";
-        CategoryCatalog catalog = new CategoryCatalog(context);
-        indexCategories(expenseCategories, catalog.items(false));
-        indexCategories(incomeCategories, catalog.items(true));
+        catalog = new CategoryCatalog(context);
         for (Ledger.Rule rule : rules) ruleById.put(rule.id, rule);
         tint = account.colorEnd != null && !ThemeColors.dark(context) ? account.colorEnd | 0xff000000
                 : account.name.contains("招商") && account.color == 0 ? 0xff97152f
@@ -112,13 +109,6 @@ final class AccountDetails {
         }
         flows.sort(Comparator.comparing((Ledger.Entry entry) -> entry.date)
                 .thenComparing(entry -> entry.time).thenComparingLong(entry -> entry.id).reversed());
-    }
-
-    private static void indexCategories(Map<String, CategoryCatalog.Item> target, List<CategoryCatalog.Item> categories) {
-        for (CategoryCatalog.Item item : categories) {
-            target.put(item.name, item);
-            target.put(item.id, item);
-        }
     }
 
     void build(LinearLayout parent) {
@@ -352,10 +342,10 @@ final class AccountDetails {
         String title = flowTitle(entry, presentation, rule);
         String qualifier = entry.rule != 0 && !presentation.remark.isEmpty() ? presentation.remark : account.name;
         boolean accountPill = showsAccountPill();
-        String category = entry.displayCategory();
+        String category = entry.categoryPath();
         String detail = displayCurrency.equals(entry.currency) ? category
                 : ExchangeRates.format(Math.abs(entry.nativeCents), entry.currency);
-        CategoryCatalog.Item item = (entry.nativeCents > 0 ? incomeCategories : expenseCategories).get(category);
+        CategoryCatalog.Item item = catalog.forEntry(entry);
         return ReceiptRow.walletHistory(context, entry, item, title, accountPill ? time : time + " · " + qualifier,
                 flowAmount(entry, false), detail, account.name, accountMark, brand, accountPill, open);
     }
@@ -376,8 +366,8 @@ final class AccountDetails {
         Ledger.Rule rule = ruleById.get(entry.rule);
         String name = transfer ? transferTitle(source) : flowTitle(entry, presentation, rule);
         boolean repayment = transfer && !"转账".equals(name);
-        String category = transfer ? repayment ? "还款" : "转账" : entry.displayCategory();
-        CategoryCatalog.Item categoryInfo = (income ? incomeCategories : expenseCategories).get(category);
+        String category = transfer ? repayment ? "还款" : "转账" : entry.categoryPath();
+        CategoryCatalog.Item categoryInfo = transfer ? null : catalog.forEntry(entry);
         String brand = presentation.merchant.isEmpty() && rule != null ? rule.service : presentation.merchant;
         int flavor = repayment ? ReceiptRow.REPAYMENT_PURPLE : categoryTint(categoryInfo, brand, transfer, income);
         FrameLayout container = new FrameLayout(context);
@@ -394,9 +384,7 @@ final class AccountDetails {
         View categoryIcon;
         if (repayment) categoryIcon = ReceiptRow.repaymentBadge(context, context.getResources().getDisplayMetrics().density);
         else if (transfer) categoryIcon = new ReceiptMark("transfer", flavor);
-        else if (entry.appIcon.isEmpty() && ReferenceAssets.merchantIconKey(context, brand, name) == null) {
-            categoryIcon = new ReceiptMark(symbol, flavor);
-        } else categoryIcon = new ReceiptBadge(context, name, symbol, flavor, ReceiptRow.unit(context), brand, entry);
+        else categoryIcon = new ReceiptBadge(context, name, symbol, flavor, ReceiptRow.unit(context), brand, entry, categoryInfo);
         caption.addView(categoryIcon, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView label = text(name, 18, INK, false);
         label.setTypeface(ReferenceAssets.text(context, transfer ? 700 : 600));

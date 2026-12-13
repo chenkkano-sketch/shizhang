@@ -2,6 +2,7 @@ package io.tallygarden.ledger;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.database.sqlite.SQLiteException;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -30,6 +31,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     private static final ExecutorService OCR = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AutoBookingService service;
+    private final boolean quickAtPrompt;
     private final Runnable onClosed;
     private final ScreenshotReviewDialog dialog;
     private ScreenshotCleanup cleanup;
@@ -43,8 +45,13 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     private boolean closed;
 
     AutoBookingOverlay(AutoBookingService service, Runnable onClosed) {
+        this(service, MerchantCorrections.quickEnabled(service), onClosed);
+    }
+
+    AutoBookingOverlay(AutoBookingService service, boolean quickAtPrompt, Runnable onClosed) {
         super(service, R.style.AppTheme);
         this.service = service;
+        this.quickAtPrompt = quickAtPrompt;
         this.onClosed = onClosed;
         dialog = new ScreenshotReviewDialog(this);
         dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
@@ -52,7 +59,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     }
 
     void showPage(PaymentPage page) {
-        if (showDialog(page.source)) showEditor(page.bill, page);
+        showEditor(page.bill, page, QuickExpenseText.certainMerchant(page.bill.merchant));
     }
 
     void show(Uri screenshot) {
@@ -93,7 +100,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     void stopWaiting() {
         if (!awaitingScreenshot()) return;
         main.removeCallbacks(waitTimeout);
-        showEditor(new AutoBillParser.Result(0, "", false), null);
+        showEditor(new AutoBillParser.Result(0, "", false), null, false);
     }
 
     void recognize(Uri screenshot) {
@@ -104,18 +111,22 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         work = OCR.submit(() -> {
             ScreenshotCleanup source = ScreenshotFolder.identify(getApplicationContext(), screenshot);
             AutoBillParser.Result result;
+            boolean eligible = false;
             try {
-                result = AutoBillParser.parse(AutoBillOcr.recognize(getApplicationContext(), screenshot));
+                String text = AutoBillOcr.recognize(getApplicationContext(), screenshot);
+                result = AutoBillParser.parse(text);
+                eligible = quickAtPrompt && MerchantCorrections.quickEnabled(this) && QuickExpenseText.eligible(text, result);
             } catch (IOException | RuntimeException | LinkageError unavailable) {
                 // A missing device-specific ML Kit native library must still allow manual entry.
                 result = new AutoBillParser.Result(0, "", false);
             }
             AutoBillParser.Result draft = result;
+            boolean clearExpense = eligible;
             main.post(() -> {
                 // Cancellation and a completed recognition can already be queued together.
                 if (closed || !dialog.isShowing()) return;
                 if (draft.cents > 0) cleanup = source;
-                showEditor(draft, null);
+                showEditor(draft, null, clearExpense);
             });
         });
     }
@@ -170,7 +181,8 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         return shade;
     }
 
-    private void showEditor(AutoBillParser.Result draft, PaymentPage page) {
+    private void showEditor(AutoBillParser.Result draft, PaymentPage page, boolean clearExpense) {
+        if (closed || ledger != null) return;
         boolean ready = page == null ? service.ready() : service.pagesReady();
         if (!ready) {
             close();
@@ -190,26 +202,42 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 break;
             }
         }
-        TransactionEditor.showRecognized(this, dialog, accounts, () -> entries, draft, page, accountId,
+        TransactionEditor editor = TransactionEditor.recognized(this, accounts, () -> entries, draft, page, accountId,
                 (entry, merchant, remark) -> {
                     ledger.saveRecognizedTransaction(entry, merchant, remark);
-                    saved();
+                    saved(true);
                 }, transfer -> {
                     ledger.saveTransfer(0, transfer.cents, transfer.sourceAccount, transfer.destinationAccount,
                             transfer.date, transfer.time, transfer.note);
-                    saved();
+                    saved(true);
                 }, id -> {
                     for (Ledger.Account account : accounts) {
                         if (account.id == id) return Ledger.accountBalance(account, entries, LocalDate.now());
                     }
                     return 0;
                 });
+        if (quickAtPrompt && clearExpense && MerchantCorrections.quickEnabled(this)) {
+            boolean committed = false;
+            try {
+                committed = editor.tryQuickSave(ledger, draft);
+            } catch (IllegalArgumentException | SQLiteException error) {
+                Toast.makeText(this, "一键记账失败，请核对后保存", Toast.LENGTH_SHORT).show();
+            }
+            if (committed) {
+                saved(false);
+                close();
+                service.showExpenseNotice(draft.cents);
+                return;
+            }
+        }
+        if (page != null && !showDialog(page.source)) return;
+        editor.showReview(dialog, draft);
         if (draft.cents == 0) {
             Toast.makeText(this, "未能确定金额，请手动填写并核对商家和备注", Toast.LENGTH_LONG).show();
         }
     }
 
-    private void saved() {
+    private void saved(boolean refreshEditor) {
         // The first successful save consumes this screenshot, even when “再记” keeps the form open.
         ScreenshotCleanup target = cleanup;
         cleanup = null;
@@ -218,7 +246,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             OCR.execute(() -> ScreenshotFolder.deleteUnchanged(app, target));
         }
         AutoBooking.revision++;
-        entries = ledger.entries();
+        if (refreshEditor) entries = ledger.entries();
     }
 
     void close() {

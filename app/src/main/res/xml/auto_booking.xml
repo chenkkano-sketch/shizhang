@@ -4,5 +4,5 @@
     android:packageNames="com.miui.screenshot"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:canRetrieveWindowContent="true"
-    android:canTakeScreenshot="false"
+    android:canTakeScreenshot="@bool/auto_booking_window_capture"
     android:description="@string/auto_booking_description" />

@@ -54,12 +54,9 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
@@ -122,15 +119,24 @@ final class TransactionEditor {
 
     private static final class Category {
         final String name, icon;
-        final int color, top, bottom;
+        final int color, top, bottom, background;
 
         Category(String name, String icon, int color, int top, int bottom) {
+            this(name, icon, color, top, bottom, WHITE);
+        }
+
+        Category(String name, String icon, int color, int top, int bottom, int background) {
+            this.background = background;
             this.name = name;
             this.icon = icon;
             this.color = color;
             this.top = top;
             this.bottom = bottom;
         }
+    }
+
+    interface CategoryHost {
+        void manageEntryCategories(boolean income, Runnable refresh);
     }
 
     @FunctionalInterface
@@ -154,7 +160,11 @@ final class TransactionEditor {
     private Dialog dialog;
     private float scale;
     private int mode;
+    private final CategoryCatalog catalog;
     private Category category;
+    private CategoryCatalog.Item subcategory;
+    private boolean expanded = true;
+    private TextView categoryChip, manageCategories, platformValue;
     private LocalDate date;
     private LocalTime time;
     private long accountId, destinationId;
@@ -174,14 +184,13 @@ final class TransactionEditor {
     private LinearLayout appBar;
     private FrequentAppStrip appStrip;
     private String amount = "";
-    private final List<AmountTerm> amountTerms = new ArrayList<>();
+    private final AmountExpression expression = new AmountExpression();
     private Hero hero;
     private FrameLayout heroContent;
     private ModeGlass segment;
     private TextView categoryName, amountValue, expressionValue, repaymentEquivalent, dateValue, accountValue;
     private EditText noteValue;
     private LinearLayout numberKeys;
-    private LinearLayout detailGroup;
     private Glyph heroGlyph;
     private LinearLayout categoryGrid;
     private ScrollView categoryScroll;
@@ -228,7 +237,7 @@ final class TransactionEditor {
         return show(host, accounts, draft, draft.date, onSave, null, onTransfer, 0, balances);
     }
 
-    static void showRecognized(Context host, ScreenshotReviewDialog window, List<Ledger.Account> accounts,
+    static TransactionEditor recognized(Context host, List<Ledger.Account> accounts,
                                Supplier<List<Ledger.Entry>> history,
                                AutoBillParser.Result result, PaymentPage page, long accountId, SaveAction save,
                                Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
@@ -251,8 +260,23 @@ final class TransactionEditor {
         editor.merchant = result.merchant;
         editor.applyMerchantDefaults();
         if (result.cents > 0) editor.amount = BigDecimal.valueOf(result.cents, 2).toPlainString();
-        editor.open(window);
-        if (!result.remark.equals(result.merchant)) editor.noteValue.setText(result.remark);
+        return editor;
+    }
+
+    void showReview(ScreenshotReviewDialog window, AutoBillParser.Result result) {
+        open(window);
+        if (!result.remark.equals(result.merchant)) noteValue.setText(result.remark);
+    }
+
+    // Use the same prepared date, platform, category, account and note as pressing 完成.
+    // Partial merchant defaults are useful suggestions, but cannot authorize a direct save.
+    boolean tryQuickSave(Ledger ledger, AutoBillParser.Result result) {
+        if (mode != EXPENSE || result.income || result.cents <= 0 || categoryBeforeCorrection == null
+                || accountBeforeCorrection == 0 || !MerchantCorrections.quickEnabled(host)) return false;
+        String note = result.remark.equals(result.merchant) ? "" : result.remark.trim();
+        if (!ledger.trySaveQuickExpense(ordinaryEntry(result.cents, note), merchant, note, history.get())) return false;
+        rememberAccount();
+        return true;
     }
 
     static Dialog showRepayment(Activity host, List<Ledger.Account> accounts, LocalDate date, long creditAccountId,
@@ -290,6 +314,7 @@ final class TransactionEditor {
                               long linkedAccountId, LongUnaryOperator balances, int presetMode,
                               Supplier<List<Ledger.Entry>> history) {
         this.host = host;
+        this.catalog = new CategoryCatalog(host);
         this.accounts = accounts;
         this.existing = existing;
         this.history = history;
@@ -304,6 +329,11 @@ final class TransactionEditor {
         boolean isTransfer = existing != null && existing.transfer != 0;
         this.mode = existing == null ? presetMode : isTransfer ? TRANSFER : existing.nativeCents > 0 ? INCOME : EXPENSE;
         this.category = mode == TRANSFER ? TRANSFER_CATEGORY : existing == null ? defaultCategory() : findCategory(existing.displayCategory());
+        if (!isTransfer && existing != null && !existing.subcategory.isEmpty()) {
+            CategoryCatalog.Item stored = catalog.forEntry(existing);
+            subcategory = stored != null && !stored.parentId.isEmpty() ? stored
+                    : new CategoryCatalog.Item("", existing.subcategory, "other", category.color, false, false, "historical");
+        }
         this.date = existing == null ? defaultDay : existing.date;
         this.time = existing == null ? LocalTime.now().withSecond(0).withNano(0) : existing.time;
         String storedNote = existing == null ? "" : existing.note;
@@ -394,12 +424,11 @@ final class TransactionEditor {
         List<FrequentApps.Item> apps = FrequentApps.OFF.equals(placement)
                 ? Collections.emptyList() : new FrequentApps(host).items();
         boolean pinned = !apps.isEmpty() && FrequentApps.FIXED.equals(placement);
-        int details = bottomSheet ? 314 : 172;
-        int appHeight = 336, fade = 45;
-        // The last inline row must clear the top fade. With a pinned bar, a complete category
-        // row still has to fit between the hero and shortcuts. The keypad is 4×139 + 3×20 + 35.
-        int viewport = (pinned || apps.isEmpty() ? 305 : appHeight) + fade;
-        int required = 741 + viewport + (pinned ? appHeight : 0) + details + 651;
+        int details = 257;
+        int appHeight = 336, fade = 18;
+        // Fit a parent and one row of children even with pinned platform shortcuts.
+        int viewport = 396 + fade;
+        int required = 741 + viewport + (pinned ? appHeight : 0) + details + 588;
         int available = height - navigation - 8; // rounding across individually scaled rows
         int headerClearance = bottomSheet ? 0 : 72;
         scale = Math.min(scale, Math.min(available / (float) required,
@@ -423,12 +452,16 @@ final class TransactionEditor {
         LinearLayout categoryContent = column();
         categoryContent.addView(categoryGrid, new LinearLayout.LayoutParams(-1, -2));
         categoryScroll.addView(categoryContent, new ScrollView.LayoutParams(-1, -2));
-        root.addView(categoryScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams gridSize = new LinearLayout.LayoutParams(-1, 0, 1);
+        gridSize.setMargins(px(13), px(10), px(13), 0);
+        root.addView(categoryScroll, gridSize);
         if (!apps.isEmpty()) {
             appBar = frequentAppBar(apps);
             (pinned ? root : categoryContent).addView(appBar, new LinearLayout.LayoutParams(-1, px(appHeight)));
         }
-        root.addView(detailRow(bottomSheet), new LinearLayout.LayoutParams(-1, px(details)));
+        LinearLayout.LayoutParams infoSize = new LinearLayout.LayoutParams(-1, px(details - 22));
+        infoSize.setMargins(px(13), px(11), px(13), px(11));
+        root.addView(detailRow(), infoSize);
         numberKeys = keypad();
         root.addView(numberKeys);
         root.requestFocus();
@@ -588,6 +621,8 @@ final class TransactionEditor {
         if (noteValue.hasFocus()) hideNoteInput();
         undoMerchantDefaults();
         mode = next;
+        subcategory = null;
+        expanded = true;
         category = mode == TRANSFER ? TRANSFER_CATEGORY : defaultCategory();
         applyMerchantDefaults();
         segment.moveTo(next);
@@ -603,7 +638,7 @@ final class TransactionEditor {
         MerchantCorrections.Rule rule = MerchantCorrections.lookup(host, merchant);
         if (rule == null) return;
         CategoryCatalog.Item item = rule.category(new CategoryCatalog(host).visible(false));
-        if (item != null) {
+        if (item != null && subcategory == null) {
             categoryBeforeCorrection = category;
             category = convert(item);
         }
@@ -644,18 +679,27 @@ final class TransactionEditor {
 
     private Category[] availableCategories() {
         List<Category> categories = new ArrayList<>();
-        for (CategoryCatalog.Item item : new CategoryCatalog(host).visible(mode == INCOME)) categories.add(convert(item));
+        for (CategoryCatalog.Item item : catalog.visible(mode == INCOME)) categories.add(convert(item));
         return categories.toArray(new Category[0]);
     }
 
     private Category convert(CategoryCatalog.Item item) {
         Category[] originals = mode == INCOME ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
         for (Category category : originals) {
-            if (category.name.equals(item.name) && category.icon.equals(item.icon) && category.color == item.color) return category;
+            if (category.color == item.color) {
+                return new Category(item.name, item.icon, item.color, category.top, category.bottom, item.background);
+            }
         }
-        int top = (int) new ArgbEvaluator().evaluate(.52f, item.color, 0xff18141b);
-        int bottom = (int) new ArgbEvaluator().evaluate(.30f, item.color, 0xff18141b);
-        return new Category(item.name, item.icon, item.color, top, bottom);
+        // Preserve hue while shading bright inks enough for the receipt's white type.
+        float[] hsv = new float[3];
+        Color.colorToHSV(item.color, hsv);
+        hsv[1] *= .86f;
+        hsv[2] = .22f + .55f * hsv[2];
+        while (Color.luminance(Color.HSVToColor(hsv)) > .225f) hsv[2] -= .025f;
+        int bottom = Color.HSVToColor(hsv);
+        hsv[2] *= .78f;
+        int top = Color.HSVToColor(hsv);
+        return new Category(item.name, item.icon, item.color, top, bottom, item.background);
     }
 
     private Category defaultCategory() {
@@ -674,9 +718,8 @@ final class TransactionEditor {
     }
 
     private Category findCategory(String name) {
-        for (CategoryCatalog.Item item : new CategoryCatalog(host).items(mode == INCOME)) {
-            if (item.name.equals(name)) return convert(item);
-        }
+        CategoryCatalog.Item item = catalog.parentNamed(mode == INCOME, name);
+        if (item != null) return convert(item);
         if (name.equals("健康")) {
             return new Category(name, "health", 0xffe94556, 0xff7a303c, 0xffa64454);
         }
@@ -686,19 +729,16 @@ final class TransactionEditor {
     private void refreshHero(boolean animate) {
         boolean brand = !merchant.isEmpty() && mode != TRANSFER;
         boolean platform = !appName.isEmpty() && mode != TRANSFER;
-        String brandTitle = platform ? appName : brand ? ReferenceAssets.merchantTitle(host, merchant) : "";
-        int top = category.top;
-        int bottom = category.bottom;
-        if (brandTitle.equals("滴滴出行")) {
-            top = 0xff654729;
-            bottom = 0xff744e2d;
-        } else if (brandTitle.equals("淘宝")) {
-            top = 0xff70432d;
-            bottom = 0xff824c32;
-        }
-        hero.updateColors(top, bottom, animate);
+        Category selected = subcategory == null ? category : convert(subcategory);
+        hero.updateColors(selected.top, selected.bottom, animate);
+        String path = subcategory == null ? category.name : category.name + " · " + subcategory.name;
         categoryName.setText(repaymentDebt != null ? category.name
-                : mode == TRANSFER ? transferTitle() : platform ? category.name + " · " + appName : category.name);
+                : mode == TRANSFER ? transferTitle() : platform ? path + " · " + appName : path);
+        if (categoryChip != null) {
+            categoryChip.setText(subcategory == null ? "仅一级" : subcategory.name + "  ×");
+            categoryChip.setContentDescription(subcategory == null ? "仅记一级分类，点按查看二级分类" : "取消二级分类 " + subcategory.name);
+            platformValue.setText(platform ? appName : "平台");
+        }
         if (merchantLabel != null) {
             boolean editable = mode != TRANSFER;
             merchantLabel.setVisibility(editable ? View.VISIBLE : View.GONE);
@@ -708,23 +748,19 @@ final class TransactionEditor {
             heroGlyph.setContentDescription(editable ? platform ? "更换消费平台 " + appName : "选择消费平台" : null);
             refreshReviewTitle();
         }
-        heroGlyph.type = category.icon;
+        heroGlyph.type = selected.icon;
         heroGlyph.logo = repaymentDebt != null ? DebtPages.badgeLogo(host, DebtPages.badgeMark(repaymentDebt))
                 : platform ? ReferenceAssets.appIcon(host, appName, appIcon) : null;
         if (heroGlyph.logo == null && brand) heroGlyph.logo = ReferenceAssets.merchantIcon(host, merchant);
-        int[] face = heroGlyph.logo == null
-                ? new int[]{brighten(category.color), category.color} : new int[]{Color.WHITE, Color.WHITE};
-        heroGlyph.setBackground(shape(face, 34, Color.WHITE, 9));
+        heroGlyph.color = mode == TRANSFER ? WHITE : selected.color;
+        int background = heroGlyph.logo != null ? WHITE : mode == TRANSFER ? selected.color : selected.background;
+        heroGlyph.setBackground(shape(new int[]{background, background}, 34, WHITE, 9));
         heroGlyph.invalidate();
         if (animate) {
             heroGlyph.setScaleX(.90f);
             heroGlyph.setScaleY(.90f);
             heroGlyph.animate().scaleX(1).scaleY(1).setInterpolator(new OvershootInterpolator(1.6f)).setDuration(240).start();
         }
-    }
-
-    private int brighten(int value) {
-        return (int) new ArgbEvaluator().evaluate(.11f, value, Color.WHITE);
     }
 
     private LinearLayout frequentAppBar(List<FrequentApps.Item> apps) {
@@ -757,7 +793,7 @@ final class TransactionEditor {
         if (appBar == null) return;
         appBar.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
         if (mode == TRANSFER) return;
-        appStrip.highlight(appName, category.color);
+        appStrip.highlight(appName, subcategory == null ? category.color : subcategory.color);
         selectedApp.setVisibility(appName.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         selectedApp.setText(appName + "  ×");
         selectedApp.setContentDescription("清除消费平台 " + appName);
@@ -782,114 +818,95 @@ final class TransactionEditor {
         undoMerchantDefaults();
         merchant = name;
         applyMerchantDefaults();
-        int offset = categoryScroll.getScrollY();
         refreshHero(true);
         refreshCategoryGrid();
         if (reviewSource != null) {
             refreshDetails();
             refreshAmount();
         }
-        categoryScroll.post(() -> categoryScroll.scrollTo(0, offset));
     }
 
     private void refreshCategoryGrid() {
         categoryGrid.removeAllViews();
         refreshFrequentApps();
         if (mode == TRANSFER) {
+            categoryScroll.setClipToOutline(false);
+            categoryScroll.setBackground(null);
             buildTransferPicker();
             return;
         }
-        pad(categoryGrid, 48, 47, 48, 18);
-        List<Category> categories = new ArrayList<>(Arrays.asList(availableCategories()));
-        boolean hasCategory = categories.stream().anyMatch(item -> item.name.equals(category.name));
-        if (!hasCategory) categories.add(category);
-        int total = categories.size() + 1;
-        for (int start = 0; start < total; start += 5) {
-            LinearLayout row = row();
-            row.setClipChildren(false);
-            for (int index = start; index < start + 5; index++) {
-                View cell = new View(host);
-                if (index < categories.size()) cell = categoryCell(categories.get(index));
-                else if (index < total) cell = addCategoryCell();
-                row.addView(cell, new LinearLayout.LayoutParams(0, px(258), 1));
-            }
-            categoryGrid.addView(row);
-        }
+        categoryScroll.setBackground(shape(WHITE, 32));
+        categoryScroll.setClipToOutline(true);
+        pad(categoryGrid, 0, 0, 0, 0);
+        EntryCategoryGrid grid = new EntryCategoryGrid(host, scale, catalog, mode == INCOME, currentParent(),
+                subcategory, expanded, this::selectCategory, this::createCategory);
+        categoryGrid.addView(grid, new LinearLayout.LayoutParams(-1, -2));
+        grid.revealIn(categoryScroll);
     }
 
-    private View categoryCell(Category item) {
-        boolean selected = item.name.equals(category.name);
-        LinearLayout cell = column();
-        cell.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        cell.setClipChildren(false);
-        Glyph icon = new Glyph(item.icon, selected ? Color.WHITE : item.color);
-        icon.setBackground(shape(selected ? item.color : WHITE, 48));
-        if (selected) {
-            icon.setElevation(px(20));
-            if (Build.VERSION.SDK_INT >= 28) {
-                icon.setOutlineAmbientShadowColor(item.color);
-                icon.setOutlineSpotShadowColor(item.color);
-            }
+    private CategoryCatalog.Item currentParent() {
+        CategoryCatalog.Item item = catalog.parentNamed(mode == INCOME, category.name);
+        return item != null ? item : new CategoryCatalog.Item("", category.name, category.icon, category.color, false, false);
+    }
+
+    private void selectCategory(CategoryCatalog.Item item) {
+        if (noteValue.hasFocus()) hideNoteInput();
+        categoryBeforeCorrection = null;
+        if (item.parentId.isEmpty()) {
+            expanded = !category.name.equals(item.name) || subcategory != null || !expanded;
+            category = convert(item);
+            subcategory = null;
+        } else {
+            expanded = true;
+            subcategory = subcategory != null && subcategory.id.equals(item.id) ? null : item;
         }
-        cell.addView(icon, new LinearLayout.LayoutParams(px(151), px(151)));
-        TextView title = text(item.name, 37, selected ? INK : SECONDARY, selected);
-        title.setGravity(Gravity.CENTER);
-        title.setSingleLine();
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(-1, px(58));
-        titleSize.topMargin = px(16);
-        cell.addView(title, titleSize);
-        cell.setContentDescription(item.name);
-        cell.setSelected(selected);
-        cell.setOnClickListener(view -> {
-            if (!selected) {
-                categoryBeforeCorrection = null;
-                category = item;
-                int offset = categoryScroll.getScrollY();
-                refreshHero(true);
-                refreshCategoryGrid();
-                categoryScroll.post(() -> categoryScroll.scrollTo(0, offset));
-            }
+        refreshHero(true);
+        refreshCategoryGrid();
+    }
+
+    private void createCategory(CategoryCatalog.Item parent) {
+        if (noteValue.hasFocus()) hideNoteInput();
+        boolean income = mode == INCOME;
+        if (host instanceof Activity) {
+            CategoryPages.create((Activity) host, income, parent, this::selectCategory);
+            return;
+        }
+        // The accessibility review overlay has no Activity to receive the photo picker result.
+        LedgerModal.edit(host, parent == null ? "新增一级分类" : "新增二级分类", "分类名称", "", 24, "完成", name -> {
+            CategoryCatalog.Item item = parent == null
+                    ? catalog.save(income, null, name, "other", 0xff818389, false)
+                    : catalog.saveChild(income, parent.id, null, name, "tag", parent.color, false, null);
+            selectCategory(item);
         });
-        pressScale(cell, .93f);
-        return cell;
     }
 
-    private Set<String> customCategoryNames() {
-        return new TreeSet<>(ThemeColors.settings(host)
-                .getStringSet("editor-custom-categories-" + mode, java.util.Collections.emptySet()));
-    }
-
-    private View addCategoryCell() {
-        LinearLayout cell = column();
-        cell.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        Glyph icon = new Glyph("add", SECONDARY);
-        GradientDrawable border = shape(PAPER, 48);
-        border.setStroke(px(4), 0xffdadadd);
-        icon.setBackground(border);
-        cell.addView(icon, new LinearLayout.LayoutParams(px(151), px(151)));
-        TextView name = text("自定义", 37, SECONDARY, false);
-        name.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, px(58));
-        size.topMargin = px(16);
-        cell.addView(name, size);
-        cell.setContentDescription("新增分类");
-        cell.setOnClickListener(view -> createCategory());
-        return cell;
-    }
-
-    private void createCategory() {
-        LedgerModal.edit(host, "新增分类", "分类名称", "", 12, "完成", value -> {
-            String name = value.trim();
-            if (name.isEmpty()) throw new IllegalArgumentException("请输入分类名称");
-            if (Arrays.stream(availableCategories()).noneMatch(item -> item.name.equals(name))) {
-                new CategoryCatalog(host).save(mode == INCOME, null, name, "other", 0xff818389, false);
+    private void manageCategories() {
+        if (!(host instanceof Activity)) return;
+        if (noteValue.hasFocus()) hideNoteInput();
+        boolean income = mode == INCOME;
+        String parentId = currentParent().id;
+        String childId = subcategory == null ? "" : subcategory.id;
+        Runnable refresh = () -> {
+            CategoryCatalog.Item parent = parentId.isEmpty() ? null : catalog.find(income, parentId);
+            if (!parentId.isEmpty() && (parent == null || parent.hidden && existing == null)) {
+                category = defaultCategory();
+                subcategory = null;
+            } else if (parent != null) {
+                category = convert(parent);
+                if (!childId.isEmpty()) {
+                    CategoryCatalog.Item child = catalog.find(income, childId);
+                    subcategory = child == null || child.hidden && existing == null ? null : child;
+                }
             }
-            categoryBeforeCorrection = null;
-            category = findCategory(name);
-            refreshHero(true);
             refreshCategoryGrid();
-        });
+            refreshHero(false);
+        };
+        if (host instanceof CategoryHost) {
+            ((CategoryHost) host).manageEntryCategories(income, refresh);
+        } else {
+            Ledger ledger = new Ledger(host);
+            CategoryPages.show((Activity) host, ledger, income, refresh).setOnDismissListener(d -> ledger.close());
+        }
     }
 
     private void buildTransferPicker() {
@@ -938,7 +955,7 @@ final class TransactionEditor {
                 long full = paymentRates.convert(repaymentRemaining, repaymentDebt.currency, currency);
                 if (full > 0 && paymentRates.convert(full, currency, repaymentDebt.currency) > repaymentRemaining) full--;
                 amount = decimal(full);
-                amountTerms.clear();
+                expression.clear();
                 refreshAmount();
             } catch (IllegalArgumentException error) {
                 Toast.makeText(host, error.getMessage(), Toast.LENGTH_SHORT).show();
@@ -981,10 +998,22 @@ final class TransactionEditor {
         return cell;
     }
 
-    private View detailRow(boolean separateRemark) {
+    private View detailRow() {
+        LinearLayout details = column();
+        details.setBackground(shape(WHITE, 32));
+        pad(details, 18, 0, 18, 0);
+        LinearLayout noteRow = row();
+        categoryChip = detail("tag", "仅一级", () -> {
+            if (noteValue.hasFocus()) hideNoteInput();
+            subcategory = null;
+            expanded = true;
+            refreshHero(true);
+            refreshCategoryGrid();
+        });
+        categoryChip.setBackground(touch(PAPER, 45));
+        pad(categoryChip, 23, 0, 15, 0);
+        noteRow.addView(categoryChip, new LinearLayout.LayoutParams(px(268), px(89)));
         LinearLayout group = row();
-        detailGroup = group;
-        pad(group, 41, 0, 41, 14);
         accountValue = detail("wallet", "", () -> selectAccount(false));
         dateValue = detail("calendar", "", this::pickDate);
         noteValue = new EditText(host);
@@ -992,7 +1021,7 @@ final class TransactionEditor {
         noteValue.setSingleLine(true);
         noteValue.setTextColor(INK);
         noteValue.setHintTextColor(0xff7c7d81);
-        noteValue.setHint("备注");
+        noteValue.setHint("添加备注");
         noteValue.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(43));
         noteValue.setIncludeFontPadding(false);
         noteValue.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
@@ -1009,40 +1038,36 @@ final class TransactionEditor {
             return true;
         });
         noteValue.setContentDescription("备注");
-        pad(noteValue, 43, 0, 33, 0);
-        dateValue.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        group.addView(accountValue);
-        group.addView(dateValue);
-        if (separateRemark) {
-            LinearLayout details = column();
-            LinearLayout.LayoutParams note = new LinearLayout.LayoutParams(-1, px(120));
-            note.setMargins(px(41), px(10), px(41), px(12));
-            details.addView(noteValue, note);
-            details.addView(group, new LinearLayout.LayoutParams(-1, px(172)));
-            return details;
-        }
-        group.addView(noteValue);
-        return group;
-    }
-
-    private LinearLayout.LayoutParams detailSize(int width, int margin) {
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, px(120), width);
-        size.leftMargin = px(margin);
-        return size;
+        pad(noteValue, 29, 0, 16, 0);
+        noteRow.addView(noteValue, new LinearLayout.LayoutParams(0, -1, 1));
+        manageCategories = detail("edit", "分类管理", this::manageCategories);
+        pad(manageCategories, 27, 0, 9, 0);
+        noteRow.addView(manageCategories, new LinearLayout.LayoutParams(px(280), -1));
+        details.addView(noteRow, new LinearLayout.LayoutParams(-1, 0, 1));
+        View divider = new View(host);
+        divider.setBackgroundColor(0xffefeff2);
+        details.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, px(2))));
+        group.addView(dateValue, new LinearLayout.LayoutParams(0, -1, 4));
+        group.addView(accountValue, new LinearLayout.LayoutParams(0, -1, 3.3f));
+        platformValue = detail("bag", "平台", this::pickApp);
+        pad(platformValue, 48, 0, 8, 0);
+        group.addView(platformValue, new LinearLayout.LayoutParams(0, -1, 2.8f));
+        details.addView(group, new LinearLayout.LayoutParams(-1, 0, 1));
+        return details;
     }
 
     private TextView detail(String icon, String value, Runnable action) {
-        TextView widget = text(value, 43, INK, true);
-        widget.setGravity(Gravity.CENTER);
+        TextView widget = text(value, 39, INK, false);
+        widget.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         widget.setSingleLine(true);
         widget.setEllipsize(TextUtils.TruncateAt.END);
-        widget.setAutoSizeTextTypeUniformWithConfiguration(px(24), px(43), 1, TypedValue.COMPLEX_UNIT_PX);
-        pad(widget, 28, 0, 28, 0);
+        widget.setAutoSizeTextTypeUniformWithConfiguration(px(30), px(39), 1, TypedValue.COMPLEX_UNIT_PX);
+        pad(widget, 29, 0, 6, 0);
         if (icon != null) {
             Drawable image = new LineDrawable(icon, SECONDARY);
-            image.setBounds(0, 0, px(53), px(53));
+            image.setBounds(0, 0, px(49), px(49));
             widget.setCompoundDrawables(image, null, null, null);
-            widget.setCompoundDrawablePadding(px(12));
+            widget.setCompoundDrawablePadding(px(18));
         }
         widget.setBackground(touch(WHITE, 70));
         widget.setOnClickListener(view -> action.run());
@@ -1059,19 +1084,16 @@ final class TransactionEditor {
         String timeDisplay = relative.isEmpty() ? date.atTime(time).format(DATE_FORMAT)
                 : relative + " " + time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT));
         accountValue.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
-        accountValue.setLayoutParams(detailSize(280, 0));
-        dateValue.setLayoutParams(detailSize(mode == TRANSFER ? 372 : !relative.isEmpty() ? 371 : 435,
-                mode == TRANSFER ? 0 : 23));
-        if (noteValue.getParent() == detailGroup) {
-            noteValue.setLayoutParams(detailSize(mode == TRANSFER ? 602 : !relative.isEmpty() ? 300 : 236, 23));
-        }
-        detailGroup.requestLayout();
+        categoryChip.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
+        manageCategories.setVisibility(mode == TRANSFER || !(host instanceof Activity) ? View.GONE : View.VISIBLE);
+        platformValue.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
         accountValue.setText(title);
         accountValue.setContentDescription(linked ? "账户 " + title : title);
         Drawable mark = linked ? WalletArtwork.accountIcon(host, findAccount(accountId), title) : new LineDrawable("wallet", INK);
         mark.setBounds(0, 0, px(61), px(61));
         accountValue.setCompoundDrawables(mark, null, null, null);
         dateValue.setText(timeDisplay);
+        dateValue.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         dateValue.setContentDescription("日期 " + timeDisplay);
         dateValue.setEnabled(existing == null || existing.rule == 0);
         noteValue.setFocusable(mode != TRANSFER);
@@ -1202,19 +1224,28 @@ final class TransactionEditor {
 
     private LinearLayout keypad() {
         LinearLayout pad = column();
-        pad(pad, 40, 0, 40, 35);
-        String[][] keys = {{"1", "2", "3", "退格"}, {"4", "5", "6", "+"}, {"7", "8", "9", "−"}, {".", "0", "再记", "完成"}};
+        pad(pad, 13, 0, 13, 24);
+        String[][] keys = {{"1", "2", "3", "退格"}, {"4", "5", "6", "+", "−"},
+                {"7", "8", "9", "×", "÷"}, {"再记", "0", ".", "完成"}};
         for (int row = 0; row < keys.length; row++) {
             LinearLayout line = row();
-            for (int col = 0; col < keys[row].length; col++) {
-                String key = keys[row][col];
-                View value = key(key, col == 3 || row == 3 && col == 2);
-                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, px(139), 1);
-                size.leftMargin = col == 0 ? 0 : px(21);
-                line.addView(value, size);
+            for (int col = 0; col < 4; col++) {
+                View button;
+                if (col == 3 && keys[row].length == 5) {
+                    LinearLayout pair = row();
+                    for (int i = 3; i < 5; i++) {
+                        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -1, 1);
+                        if (i == 4) half.leftMargin = px(6);
+                        pair.addView(key(keys[row][i], true), half);
+                    }
+                    button = pair;
+                } else button = key(keys[row][col], col == 3 || row == 3 && col == 0);
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                size.leftMargin = col == 0 ? 0 : px(12);
+                line.addView(button, size);
             }
-            LinearLayout.LayoutParams height = new LinearLayout.LayoutParams(-1, -2);
-            height.topMargin = row == 0 ? 0 : px(20);
+            LinearLayout.LayoutParams height = new LinearLayout.LayoutParams(-1, px(132));
+            height.topMargin = row == 0 ? 0 : px(12);
             pad.addView(line, height);
         }
         return pad;
@@ -1223,18 +1254,22 @@ final class TransactionEditor {
     private View key(String name, boolean operation) {
         boolean done = name.equals("完成");
         View button;
-        if (name.equals("退格") || name.equals("+") || name.equals("−")) {
-            button = new Glyph(name.equals("退格") ? "backspace" : name.equals("+") ? "add" : "minus", INK);
+        if (name.equals("退格")) {
+            button = new Glyph("backspace", INK);
             button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-            button.setContentDescription(name.equals("+") ? "加" : name.equals("−") ? "减" : "退格");
+            button.setContentDescription("退格");
         } else {
-            int size = name.equals("再记") || done ? 50 : 72;
-            TextView label = text(name, size, done ? WHITE : INK, true);
+            int size = name.length() > 1 ? 45 : operation ? 55 : 61;
+            TextView label = text(name, size, done ? WHITE : INK, done);
+            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             label.setGravity(Gravity.CENTER);
             if (name.equals(".")) label.setContentDescription("小数点");
+            if (operation && name.length() == 1) {
+                label.setContentDescription(name.equals("+") ? "加" : name.equals("−") ? "减" : name.equals("×") ? "乘" : "除");
+            }
             button = label;
         }
-        button.setBackground(touch(done ? INK : operation ? KEY_GREY : WHITE, 49));
+        button.setBackground(touch(done ? INK : operation ? KEY_GREY : WHITE, 25));
         button.setOnClickListener(view -> {
             if (!done && !name.equals("再记")
                     && ThemeColors.settings(host).getBoolean(ReplicaSettings.VIBRATION, true)) {
@@ -1253,23 +1288,17 @@ final class TransactionEditor {
             case "退格":
                 if (!amount.isEmpty()) {
                     amount = amount.substring(0, amount.length() - 1);
-                } else if (!amountTerms.isEmpty()) {
-                    amount = amountTerms.remove(amountTerms.size() - 1).operand;
-                }
+                } else if (!expression.isEmpty()) amount = expression.backspace();
                 break;
             case "+":
             case "−":
-                int sign = key.equals("+") ? 1 : -1;
-                if (amount.isEmpty()) {
-                    if (!amountTerms.isEmpty()) amountTerms.get(amountTerms.size() - 1).sign = sign;
-                } else {
-                    long next = result();
-                    if (Math.abs(next) > 99_999_999_999L) {
-                        Toast.makeText(host, "金额超出范围", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    amountTerms.add(new AmountTerm(amount, next, sign));
+            case "×":
+            case "÷":
+                try {
+                    expression.operator(amount, key);
                     amount = "";
+                } catch (IllegalArgumentException error) {
+                    Toast.makeText(host, error.getMessage(), Toast.LENGTH_SHORT).show();
                 }
                 break;
             case ".":
@@ -1286,16 +1315,22 @@ final class TransactionEditor {
     }
 
     private long result() {
-        String number = amount.endsWith(".") ? amount.substring(0, amount.length() - 1) : amount;
-        long typed = number.isEmpty() || number.equals("-") ? 0 : Ledger.parseCents(number);
-        if (amountTerms.isEmpty()) return typed;
-        AmountTerm previous = amountTerms.get(amountTerms.size() - 1);
-        return previous.total + previous.sign * typed;
+        return expression.cents(amount);
     }
 
     private void refreshAmount() {
-        boolean calculating = !amountTerms.isEmpty();
-        long total = calculating ? result() : 0;
+        boolean calculating = !expression.isEmpty();
+        expressionValue.setText(expression.label(amount));
+        long total;
+        try {
+            total = result();
+        } catch (IllegalArgumentException error) {
+            amountValue.setText("—");
+            amountValue.setContentDescription(error.getMessage());
+            expressionValue.setText(expression.label(amount) + "   " + error.getMessage());
+            if (repaymentEquivalent != null) repaymentEquivalent.setText("");
+            return;
+        }
         String shown = calculating ? BigDecimal.valueOf(Math.abs(total), 2).toPlainString()
                 : amount.isEmpty() ? "0.00" : amount;
         if (repaymentDebt != null) shown = repaymentLabel(shown);
@@ -1309,14 +1344,11 @@ final class TransactionEditor {
         }
         amountValue.setText(text);
         amountValue.setContentDescription("金额 " + (calculating && total < 0 ? "-" : "") + shown);
-        StringBuilder expression = new StringBuilder();
-        for (AmountTerm term : amountTerms) expression.append(term.operand).append(term.sign > 0 ? " + " : " − ");
-        expressionValue.setText(calculating ? expression.append(amount).toString().trim() : "");
         if (repaymentEquivalent != null) {
             String debtCurrency = repaymentDebt.currency;
             repaymentEquivalent.setText(currency.equals(debtCurrency) || !paymentRates.hasRate(currency)
                     || !paymentRates.hasRate(debtCurrency)
-                    ? "" : "≈ " + ExchangeRates.format(paymentRates.convert(calculating ? total : result(), currency, debtCurrency), debtCurrency));
+                    ? "" : "≈ " + ExchangeRates.format(paymentRates.convert(total, currency, debtCurrency), debtCurrency));
             FrameLayout.LayoutParams position = (FrameLayout.LayoutParams) repaymentEquivalent.getLayoutParams();
             int top = px(calculating ? 667 : 636);
             if (position.topMargin != top) {
@@ -1326,24 +1358,29 @@ final class TransactionEditor {
         }
     }
 
-    private static final class AmountTerm {
-        final String operand;
-        final long total;
-        int sign;
-
-        AmountTerm(String operand, long total, int sign) {
-            this.operand = operand;
-            this.total = total;
-            this.sign = sign;
-        }
-    }
-
     private String repaymentLabel(String value) {
         int dot = value.indexOf('.');
         String integer = dot < 0 ? value : value.substring(0, dot);
         String fraction = dot < 0 ? "" : value.substring(dot + 1);
         return NumberFormat.getIntegerInstance(Locale.US).format(Long.parseLong(integer)) + "."
                 + (fraction + "00").substring(0, 2);
+    }
+
+    private Ledger.Entry ordinaryEntry(long cents, String note) {
+        long signed = mode == INCOME ? cents : -cents;
+        long savedAccount = accountId == 0 ? Ledger.UNASSIGNED_ACCOUNT : accountId;
+        String savedCategory = existing != null && category.name.equals(existing.displayCategory()) ? existing.category : category.name;
+        String storedNote = existing != null && existing.id != 0 && note.equals(originalRemark) && merchant.equals(originalMerchant)
+                ? existing.note : ReferenceAssets.merchantNote(merchant, note);
+        if (storedNote.length() > BACKUP_NOTE_LIMIT) {
+            int end = Math.min(note.length(), BACKUP_NOTE_LIMIT);
+            if (end < note.length() && Character.isHighSurrogate(note.charAt(end - 1))) end--;
+            storedNote = note.substring(0, end);
+        }
+        return new Ledger.Entry(existing == null ? 0 : existing.id, signed,
+                savedAccount, existing == null ? 0 : existing.rule, date, savedCategory,
+                storedNote, time, 0, signed, amountCurrency(), signed, appName, appIcon,
+                subcategory == null ? "" : subcategory.name);
     }
 
     private void save(boolean again) {
@@ -1367,26 +1404,14 @@ final class TransactionEditor {
                 }
                 onTransfer.accept(new TransferDraft(cents, accountId, destinationId, date, time, note));
             } else {
-                long signed = mode == INCOME ? cents : -cents;
-                long savedAccount = accountId == 0 ? Ledger.UNASSIGNED_ACCOUNT : accountId;
-                String savedCategory = existing != null && category.name.equals(existing.displayCategory()) ? existing.category : category.name;
-                String storedNote = existing != null && existing.id != 0 && note.equals(originalRemark) && merchant.equals(originalMerchant)
-                        ? existing.note : ReferenceAssets.merchantNote(merchant, note);
-                if (storedNote.length() > BACKUP_NOTE_LIMIT) {
-                    int end = Math.min(note.length(), BACKUP_NOTE_LIMIT);
-                    if (end < note.length() && Character.isHighSurrogate(note.charAt(end - 1))) end--;
-                    storedNote = note.substring(0, end);
-                }
-                onSave.save(new Ledger.Entry(existing == null ? 0 : existing.id, signed,
-                        savedAccount, existing == null ? 0 : existing.rule, date, savedCategory,
-                        storedNote, time, 0, signed, amountCurrency(), signed, appName, appIcon), merchant, note);
+                onSave.save(ordinaryEntry(cents, note), merchant, note);
             }
             rememberAccount();
             boolean keepOpen = again && (existing == null || existing.id == 0)
                     && (repaymentDebt == null || repaymentRemaining > 0);
             if (keepOpen) {
                 amount = "";
-                amountTerms.clear();
+                expression.clear();
                 noteValue.setText("");
                 if (!appName.isEmpty() || !merchant.isEmpty()) {
                     appName = "";
@@ -1738,7 +1763,7 @@ final class TransactionEditor {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF logoBounds = new RectF();
         private final Path logoClip = new Path();
-        private final int color;
+        private int color;
         private String type;
         private Bitmap logo;
 
@@ -1764,7 +1789,7 @@ final class TransactionEditor {
                 canvas.restore();
                 return;
             }
-            float width = Math.min(getWidth(), getHeight()) * .51f;
+            float width = Math.min(getWidth(), getHeight()) * (this == heroGlyph && mode != TRANSFER ? .68f : .51f);
             drawGlyph(canvas, type, paint, color, (getWidth() - width) / 2, (getHeight() - width) / 2, width);
         }
     }

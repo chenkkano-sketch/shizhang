@@ -46,13 +46,13 @@ final class PaymentPage {
     private static final Pattern WALLET_PROOF = Pattern.compile(
             "账单详情|全部账单|交易详情|交易单号|商户全称|当前状态|支付时间|付款时间|支付方式|付款方式|"
             + "收款方|商户名称|付款给|返回商[户家]|(?m:^完成$)");
-    private static final Pattern CREDIT = Pattern.compile("(?m)^\\+\\s*¥?\\s*\\d|^¥\\s*\\+\\s*\\d");
     private static final Pattern ORDER_STATUS = Pattern.compile(
             "订单已完成|已完成|交易成功|支付成功|付款成功|已支付|已付款|待发货|已发货|待收货|已签收|"
-            + "待取餐|待自提|已取餐|已送达|已送餐|已接单|正在备餐|备餐中|配送中|正在配送|骑手已取餐");
+            + "待取餐|待自提|已取餐|已送达|已送餐|订单已送到指定位置|已接单|正在备餐|备餐中|配送中|正在配送|骑手已取餐");
     private static final Pattern ORDER_PROOF = Pattern.compile(
             "订单详情|订单信息|订单编号|订单号|商品明细|商品总价|下单时间|取[单餐]码|配送费|闪购专送|闪购准时达");
-    private static final Pattern FLASH = Pattern.compile("淘宝闪购|闪购专送|闪购准时达|(?m:^闪购)|饿了么|商家正在备餐|骑手已取餐");
+    private static final Pattern FLASH = Pattern.compile(
+            "淘宝闪购|闪购专送|闪购准时达|(?m:^闪购)|饿了么|商家正在备餐|骑手已取餐|订单已送到指定位置");
     private static final Pattern ORDER_ID = Pattern.compile(
             "(?:交易单号|交易号|订单编号|订单号|订单信息(?:\\s*共\\d+项)?)[:\\s]*([A-Za-z0-9_-]{8,64})");
     private static final Pattern TIME = Pattern.compile(
@@ -61,8 +61,12 @@ final class PaymentPage {
     private static final String NUMBER = "(?:\\d{1,3}(?:,\\d{3}){1,2}|\\d{1,9})(?:\\.\\d{1,2})?";
     private static final String PRICE = "(" + NUMBER + ")(?:\\s*元)?(?=$|[\\s>›〉|])";
     private static final String YUAN = "(?:¥|人民币|CNY)\\s*";
+    private static final Pattern CREDIT = Pattern.compile(
+            "(?m)^\\+\\s*¥?\\s*\\d|^¥\\s*\\+\\s*\\d|^收入[:\\s]*(?:" + YUAN + ")?\\d");
     private static final String PAID = "[:\\s]*(?:" + YUAN + ")?" + PRICE;
-    private static final Pattern DEBIT = Pattern.compile("(?m)^(?:-\\s*(?:" + YUAN + ")?|" + YUAN + "-\\s*)" + PRICE + " *$");
+    // Alipay exposes the signed headline to screen readers as “支出18.78元”.
+    private static final Pattern DEBIT = Pattern.compile(
+            "(?m)^(?:(?:-\\s*|支出[:\\s]*)(?:" + YUAN + ")?|" + YUAN + "-\\s*)" + PRICE + " *$");
     private static final Pattern RESULT = Pattern.compile("(?m)(?:支付成功|付款成功|交易成功|支付金额|付款金额|实付金额|交易金额)" + PAID);
     private static final Pattern CASH = Pattern.compile("(?m)^" + YUAN + PRICE + "(?=\\n(?:支付成功|付款成功|交易成功))");
     private static final Pattern TOTAL = Pattern.compile(
@@ -105,7 +109,9 @@ final class PaymentPage {
     private static PaymentPage wallet(boolean wechat, String text) {
         if (!SUCCESS.matcher(text).find() || !WALLET_PROOF.matcher(text).find() || CREDIT.matcher(text).find()) return null;
         long cents = uniquePrice(RESULT, text);
-        if (cents == 0) cents = uniquePrice(DEBIT, text);
+        long debitAmount = uniquePrice(DEBIT, text);
+        if (debitAmount < 0 || (cents > 0 && debitAmount > 0 && cents != debitAmount)) return null;
+        if (cents == 0) cents = debitAmount;
         if (cents == 0) cents = uniquePrice(CASH, text);
         if (cents <= 0) return null;
 

@@ -114,7 +114,7 @@ final class Ledger extends SQLiteOpenHelper {
         final long id, cents, account, rule, transfer, nativeCents, accountCents;
         final LocalDate date;
         final LocalTime time;
-        final String category, note, currency, appName, appIcon;
+        final String category, subcategory, note, currency, appName, appIcon;
 
         Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note) {
             this(id, cents, account, rule, date, category, note, LocalTime.now(), 0);
@@ -137,12 +137,20 @@ final class Ledger extends SQLiteOpenHelper {
         Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note,
                 LocalTime time, long transfer, long nativeCents, String currency, long accountCents,
                 String appName, String appIcon) {
+            this(id, cents, account, rule, date, category, note, time, transfer, nativeCents, currency,
+                    accountCents, appName, appIcon, "");
+        }
+
+        Entry(long id, long cents, long account, long rule, LocalDate date, String category, String note,
+                LocalTime time, long transfer, long nativeCents, String currency, long accountCents,
+                String appName, String appIcon, String subcategory) {
             this.id = id;
             this.cents = cents;
             this.account = account;
             this.rule = rule;
             this.date = date;
             this.category = category;
+            this.subcategory = transfer == 0 && subcategory != null ? subcategory : "";
             this.note = note;
             this.time = time;
             this.transfer = transfer;
@@ -155,6 +163,10 @@ final class Ledger extends SQLiteOpenHelper {
 
         String displayCategory() {
             return rule != 0 && "数码".equals(category) ? "订阅" : category;
+        }
+
+        String categoryPath() {
+            return subcategory.isEmpty() ? displayCategory() : displayCategory() + " · " + subcategory;
         }
     }
 
@@ -267,7 +279,7 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     Ledger(Context context) {
-        super(context, "ledger.sqlite", null, 11);
+        super(context, "ledger.sqlite", null, 12);
         this.context = context.getApplicationContext();
         rates = new ExchangeRates(context);
     }
@@ -297,8 +309,10 @@ final class Ledger extends SQLiteOpenHelper {
                 "day TEXT NOT NULL, category TEXT NOT NULL, note TEXT NOT NULL, occur_time TEXT NOT NULL DEFAULT '00:00:00', " +
                 "transfer_id INTEGER REFERENCES transfers(id), native_cents INTEGER, " +
                 "native_currency TEXT NOT NULL DEFAULT 'CNY', account_cents INTEGER, " +
-                "app_name TEXT NOT NULL DEFAULT '', app_icon TEXT NOT NULL DEFAULT '', UNIQUE(rule_id, day))");
+                "app_name TEXT NOT NULL DEFAULT '', app_icon TEXT NOT NULL DEFAULT '', " +
+                "subcategory TEXT NOT NULL DEFAULT '', UNIQUE(rule_id, day))");
         db.execSQL("CREATE INDEX entries_day ON entries(day DESC, occur_time DESC, id DESC)");
+        db.execSQL("CREATE INDEX entries_category ON entries(category, subcategory)");
         db.execSQL("CREATE TABLE app_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)");
         createExtras(db);
         db.insertOrThrow("accounts", null, accountValues("日常账户", 0));
@@ -345,7 +359,11 @@ final class Ledger extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE entries ADD COLUMN app_name TEXT NOT NULL DEFAULT ''");
             db.execSQL("ALTER TABLE entries ADD COLUMN app_icon TEXT NOT NULL DEFAULT ''");
         }
-        if (newVersion > 11) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
+        if (oldVersion < 12) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN subcategory TEXT NOT NULL DEFAULT ''");
+            db.execSQL("CREATE INDEX entries_category ON entries(category, subcategory)");
+        }
+        if (newVersion > 12) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
     }
 
     private static void createExtras(SQLiteDatabase db) {
@@ -399,7 +417,7 @@ final class Ledger extends SQLiteOpenHelper {
         List<Entry> result = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT id, cents, account_id, rule_id, day, category, note, occur_time, transfer_id, " +
-                        "native_cents, native_currency, account_cents, app_name, app_icon " +
+                        "native_cents, native_currency, account_cents, app_name, app_icon, subcategory " +
                         "FROM entries ORDER BY day DESC, occur_time DESC, id DESC", null)) {
             while (cursor.moveToNext()) {
                 long cents = cursor.getLong(1);
@@ -407,7 +425,8 @@ final class Ledger extends SQLiteOpenHelper {
                         LocalDate.parse(cursor.getString(4)), cursor.getString(5), cursor.getString(6),
                         LocalTime.parse(cursor.getString(7)), cursor.getLong(8),
                         cursor.isNull(9) ? cents : cursor.getLong(9), cursor.getString(10),
-                        cursor.isNull(11) ? cents : cursor.getLong(11), cursor.getString(12), cursor.getString(13)));
+                        cursor.isNull(11) ? cents : cursor.getLong(11), cursor.getString(12), cursor.getString(13),
+                        cursor.getString(14)));
             }
         }
         return result;
@@ -563,6 +582,7 @@ final class Ledger extends SQLiteOpenHelper {
         if (entry.rule != 0) values.put("rule_id", entry.rule);
         values.put("day", entry.date.toString());
         values.put("category", entry.category);
+        values.put("subcategory", entry.subcategory);
         values.put("note", entry.note);
         values.put("occur_time", entry.time.toString());
         if (entry.transfer != 0) values.put("transfer_id", entry.transfer);
@@ -584,18 +604,36 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     void saveTransaction(Entry draft, String merchant, String remark) {
-        saveTransaction(draft, merchant, remark, false);
+        saveTransaction(draft, merchant, remark, false, null);
     }
 
     void saveRecognizedTransaction(Entry draft, String merchant, String remark) {
-        saveTransaction(draft, merchant, remark, MerchantCorrections.enabled(context));
+        saveTransaction(draft, merchant, remark, MerchantCorrections.enabled(context), null);
     }
 
-    private void saveTransaction(Entry draft, String merchant, String remark, boolean learnMerchant) {
+    boolean trySaveQuickExpense(Entry draft, String merchant, String remark, List<Entry> history) {
+        if (history == null || !MerchantCorrections.quickEnabled(context)
+                || draft.id != 0 || draft.transfer != 0 || draft.rule != 0 || !draft.subcategory.isEmpty()
+                || draft.nativeCents >= 0 || draft.nativeCents < -99_999_999_999L || !"CNY".equals(draft.currency)
+                || MerchantCorrections.key(merchant).isEmpty()) return false;
+        return saveTransaction(draft, merchant, remark, true, history);
+    }
+
+    private boolean saveTransaction(Entry draft, String merchant, String remark, boolean learnMerchant,
+                                    List<Entry> quickHistory) {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
             Account account = account(draft.account);
+            // Read the metadata once, before inserting. The current purchase cannot count toward its own threshold.
+            JSONObject extras = draft.id != 0 || !merchant.isEmpty() ? readExtras(db) : null;
+            if (quickHistory != null) {
+                MerchantCorrections.Rule memory = MerchantCorrections.lookup(db, merchant);
+                if (memory == null || memory.accountId != draft.account || !"CNY".equals(account.currency)) return false;
+                CategoryCatalog.Item category = memory.category(new CategoryCatalog(context).visible(false));
+                if (category == null || !category.name.equals(draft.category) || !MerchantCorrections.hasHistory(
+                        quickHistory, LedgerBackup.retainedTransactions(extras), merchant)) return false;
+            }
             Entry old = null;
             if (draft.id != 0) {
                 for (Entry entry : entries()) if (entry.id == draft.id) { old = entry; break; }
@@ -609,20 +647,28 @@ final class Ledger extends SQLiteOpenHelper {
                     : rates.convert(draft.nativeCents, currency, account.currency);
             long rule = old == null ? draft.rule : old.rule;
             Entry saved = new Entry(draft.id, base, draft.account, rule, draft.date, draft.category, draft.note,
-                    draft.time, 0, draft.nativeCents, currency, accountAmount, draft.appName, draft.appIcon);
+                    draft.time, 0, draft.nativeCents, currency, accountAmount, draft.appName, draft.appIcon,
+                    draft.subcategory);
+            boolean unchanged = old != null && old.displayCategory().equals(saved.displayCategory())
+                    && old.subcategory.equals(saved.subcategory) && (old.nativeCents > 0) == (saved.nativeCents > 0);
+            if (!unchanged && !saved.subcategory.isEmpty()) {
+                CategoryCatalog.Item child = new CategoryCatalog(context).forEntry(saved);
+                if (child == null || child.parentId.isEmpty()) {
+                    throw new IllegalArgumentException("二级分类已更改，请重新选择分类");
+                }
+            }
             if (account.id == UNASSIGNED_ACCOUNT) ensureUnassignedAccount(db);
             long id = saveEntry(saved);
             ReceiptIcons.remember(db, context, saved.appName, saved.appIcon);
-            if (old != null || !merchant.isEmpty()) {
-                JSONObject extras = readExtras(db);
-                if (LedgerBackup.saveReceiptMetadata(extras, id, old, saved, merchant, remark)) storeExtras(db, extras);
-            }
+            if (extras != null && LedgerBackup.saveReceiptMetadata(extras, id, old, saved, merchant, remark))
+                storeExtras(db, extras);
             if (learnMerchant && !merchant.isEmpty()) {
                 MerchantCorrections.Rule defaults = MerchantCorrections.expense(saved, merchant,
                         new CategoryCatalog(context).visible(false));
                 if (defaults != null) MerchantCorrections.put(db, defaults);
             }
             db.setTransactionSuccessful();
+            return true;
         } catch (JSONException error) {
             throw new IllegalArgumentException("无法保留流水备注或商户", error);
         } finally {
@@ -700,10 +746,15 @@ final class Ledger extends SQLiteOpenHelper {
 
     void bookInCurrency(String currency, long signedAmount, long accountId, LocalDate day, String category,
                         String merchant, String remark, String appName, String appIcon) {
+        bookInCurrency(currency, signedAmount, accountId, day, category, merchant, remark, appName, appIcon, "");
+    }
+
+    void bookInCurrency(String currency, long signedAmount, long accountId, LocalDate day, String category,
+                        String merchant, String remark, String appName, String appIcon, String subcategory) {
         String note = ReferenceAssets.merchantNote(merchant, remark);
         // Use the editor's transaction so currency conversion and merchant metadata commit together.
         saveTransaction(new Entry(0, signedAmount, accountId, 0, day, category, note, LocalTime.now().withNano(0),
-                0, signedAmount, currency, signedAmount, appName, appIcon), merchant, remark);
+                0, signedAmount, currency, signedAmount, appName, appIcon, subcategory), merchant, remark);
     }
 
     void renameCategory(boolean income, String from, String to) {
@@ -724,8 +775,7 @@ final class Ledger extends SQLiteOpenHelper {
             ContentValues update = new ContentValues();
             update.put("category", to);
             String sign = income ? "> 0" : "< 0";
-            db.update("entries", update, "category = ? AND transfer_id IS NULL AND COALESCE(native_cents, cents) " + sign,
-                    new String[]{from});
+            db.update("entries", update, categoryWhere(income, from), new String[]{from});
             db.update("rules", update, "category = ? AND COALESCE(native_cents, cents) " + sign, new String[]{from});
             if (categoryId != null) {
                 JSONObject archive = readExtras(db);
@@ -740,11 +790,29 @@ final class Ledger extends SQLiteOpenHelper {
         }
     }
 
+    private static String categoryWhere(boolean income, String parent) {
+        // Keep the legacy subscription alias in sync with Entry.displayCategory().
+        String match = "category = ?";
+        if ("订阅".equals(parent)) match = "(category = ? OR (category = '数码' AND rule_id IS NOT NULL))";
+        else if ("数码".equals(parent)) match += " AND rule_id IS NULL";
+        return match + " AND transfer_id IS NULL AND COALESCE(native_cents, cents) " + (income ? "> 0" : "< 0");
+    }
+
+    void renameSubcategory(boolean income, String parentName, String from, String to) {
+        ContentValues update = new ContentValues();
+        update.put("subcategory", to);
+        getWritableDatabase().update("entries", update, categoryWhere(income, parentName) + " AND subcategory = ?",
+                new String[]{parentName, from});
+    }
+
     int categoryUsage(boolean income, String name) {
-        try (Cursor row = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM entries WHERE transfer_id IS NULL " +
-                "AND category = ? AND COALESCE(native_cents, cents) " + (income ? "> 0" : "< 0"), new String[]{name})) {
-            return row.moveToFirst() ? row.getInt(0) : 0;
-        }
+        return (int) android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "entries",
+                categoryWhere(income, name), new String[]{name});
+    }
+
+    int subcategoryUsage(boolean income, String parentName, String name) {
+        return (int) android.database.DatabaseUtils.queryNumEntries(getReadableDatabase(), "entries",
+                categoryWhere(income, parentName) + " AND subcategory = ?", new String[]{parentName, name});
     }
 
     void setRuleActive(long id, boolean enabled) {

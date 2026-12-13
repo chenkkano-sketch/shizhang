@@ -26,25 +26,34 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** Runs on a worker thread, only for the MediaStore screenshot the user accepted. */
+/** Worker-thread OCR shared by accepted MediaStore screenshots and opt-in window captures. */
 final class AutoBillOcr {
     private AutoBillOcr() {}
 
     static String recognize(Context context, Uri screenshot) throws IOException {
         if (screenshot == null || !ContentResolver.SCHEME_CONTENT.equals(screenshot.getScheme())
                 || !MediaStore.AUTHORITY.equals(screenshot.getAuthority())) throw new IOException("无效的截图");
+        return recognize(decode(context.getContentResolver(), screenshot));
+    }
+
+    // Takes ownership of a mutable, upright bitmap. Window captures are already in
+    // window coordinates, so applying the device's display rotation would rotate them twice.
+    static String recognize(Bitmap bitmap) throws IOException {
+        boolean submitted = false;
         try (TextRecognizer recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build())) {
-            Bitmap bitmap = decode(context.getContentResolver(), screenshot);
             normalizeBackground(bitmap);
             Task<Text> task = recognizer.process(InputImage.fromBitmap(bitmap, 0));
             // An interrupted wait does not stop ML Kit from reading the bitmap.
             task.addOnCompleteListener(Runnable::run, ignored -> bitmap.recycle());
+            submitted = true;
             return readingOrder(Tasks.await(task, 20, TimeUnit.SECONDS));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IOException("识别已取消", error);
         } catch (ExecutionException | TimeoutException | RuntimeException error) {
             throw new IOException("无法识别截图", error);
+        } finally {
+            if (!submitted) bitmap.recycle();
         }
     }
 

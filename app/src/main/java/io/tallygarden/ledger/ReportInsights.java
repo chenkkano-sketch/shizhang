@@ -329,7 +329,8 @@ final class ReportInsights {
             int fallback = category == null ? PURPLE : category.color;
             int tint = placeColor(place.brand, fallback);
             LinearLayout row = row();
-            Mark mark = new Mark(place.brand, category == null ? "other" : category.icon, Color.WHITE, fallback, 7);
+            Mark mark = new Mark(place.brand, category == null ? "other" : category.icon, fallback,
+                    category == null ? Color.WHITE : category.background, 7);
             LinearLayout.LayoutParams icon = new LinearLayout.LayoutParams(dp(35), dp(35));
             icon.setMargins(dp(3), 0, dp(16), 0);
             row.addView(mark, icon);
