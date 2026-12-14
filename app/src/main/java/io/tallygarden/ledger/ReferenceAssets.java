@@ -68,7 +68,7 @@ final class ReferenceAssets {
             Bitmap cached = Artwork.MARKS.get(key);
             if (cached != null) return cached;
             BitmapFactory.Options options = new BitmapFactory.Options();
-            options.inSampleSize = 2;
+            options.inSampleSize = key.equals("cmbc") ? 1 : 2;
             options.inScaled = false;
             Bitmap image = BitmapFactory.decodeResource(context.getResources(), brandId(context, key), options);
             if (image != null) {
@@ -211,10 +211,20 @@ final class ReferenceAssets {
         Map<String, String> names = new LinkedHashMap<>();
         for (FrequentApps.Item app : FrequentApps.catalog()) APP_NAMES.put(app.name, app.icon);
         add(names, "cmb", "招商银行", "招商", "招行");
-        add(names, "icbc", "工商银行", "工商信用卡", "工行");
+        add(names, "icbc", "工商银行", "工商信用卡", "工行", "工行信用卡");
+        add(names, "cmbc", "民生银行", "中国民生银行", "民生信用卡");
+        add(names, "boc", "中国银行", "中行");
+        add(names, "chase", "Chase", "大通银行");
+        add(names, "capitalone", "Capital One");
+        add(names, "usbank", "U.S. Bank", "美国合众银行");
+        add(names, "dbs", "星展银行", "DBS");
         add(names, "ccb", "建设银行", "建行");
         add(names, "abc", "农业银行", "农行");
-        add(names, "psbc", "邮政储蓄银行", "邮储");
+        add(names, "psbc", "邮政储蓄银行", "邮储", "邮储银行");
+        add(names, "creditcard", "信用卡");
+        add(names, "huabei", "花呗");
+        add(names, "baitiao", "京东白条", "白条");
+        add(names, "googlepay", "Google Pay", "G Pay");
         add(names, "alipay", "支付宝");
         add(names, "wechat", "微信", "WeChat Pay");
         add(names, "plasma", "Plasma 卡");
@@ -232,7 +242,7 @@ final class ReferenceAssets {
         add(names, "heytea", "喜茶");
         add(names, "starbucks", "星巴克");
         add(names, "samsclub", "山姆会员店", "山姆");
-        add(names, "jdfinance", "京东金融", "京东白条");
+        add(names, "jdfinance", "京东金融");
         add(names, "jd", "京东");
         add(names, "taobao", "淘宝", "天猫");
         add(names, "pinduoduo", "拼多多");

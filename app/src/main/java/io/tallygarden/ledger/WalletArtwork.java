@@ -78,6 +78,11 @@ final class WalletArtwork {
         return palette(name, icon, position, first, second, darkText, false);
     }
 
+    static Palette printed(CardFace face) {
+        return new Palette(new int[]{blend(face.tint, Color.WHITE, .24f), face.tint,
+                blend(face.tint, Color.BLACK, .25f)}, null, null, face.pale());
+    }
+
     static Palette palette(String name, String icon, int position, int first, Integer second,
                            Boolean darkText, boolean dark) {
         if (first == 0 && second == null) {
@@ -510,6 +515,10 @@ final class WalletArtwork {
         private LinearGradient base, topLight, packedBase, packedReflection, overlapBase, mistBlue;
         private Shader focusedBase, upperReflection;
         private Film film;
+        private CardPrint print;
+        private CardFace face;
+        private CardPrint.Mode mode;
+        private boolean engraved;
         private float compact, overlap, releasePhase = -1f;
         private boolean focusedShadow;
 
@@ -525,6 +534,21 @@ final class WalletArtwork {
         void setPalette(Palette updated) {
             palette = updated;
             updateColors(getWidth() - tabSpace, getHeight());
+            invalidate();
+        }
+
+        void setPrint(CardFace design, CardPrint.Mode display) {
+            if (face == design && mode == display) return;
+            face = design;
+            mode = display;
+            print = design == null ? null : new CardPrint(getContext(), design, display);
+            invalidate();
+        }
+
+        void setClassicBank(String type) {
+            boolean enabled = "储蓄卡".equals(type) || "借记卡".equals(type) || "信用卡".equals(type);
+            if (engraved == enabled) return;
+            engraved = enabled;
             invalidate();
         }
 
@@ -650,6 +674,19 @@ final class WalletArtwork {
                     paint.setShader(upperReflection);
                     canvas.drawPath(surface, paint);
                 }
+            }
+            float stack = Math.max(overlap, compact);
+            if (print != null) {
+                print.draw(canvas, surface, getWidth() - tabSpace, getHeight(), stack);
+            } else if (engraved && stack < 1f) {
+                paint.setShader(null);
+                paint.setFilterBitmap(true);
+                paint.setAlpha(Math.round((1 - stack) * 255));
+                int layer = canvas.save();
+                canvas.clipPath(surface);
+                canvas.drawBitmap(CardPrint.engraving(), null, card, paint);
+                canvas.restoreToCount(layer);
+                paint.setFilterBitmap(false);
             }
             float layeredHighlight = compact + (overlapBase != null && Color.luminance(palette.surface[1]) > .5f
                     ? overlap * .48f : 0f);

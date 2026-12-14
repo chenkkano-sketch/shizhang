@@ -82,12 +82,14 @@ final class CategoryCatalog {
     // snapshot per direction, including when rendering many individual receipts.
     private static final Snapshot[] cached = new Snapshot[2];
     private static final class Snapshot {
+        final SharedPreferences source;
         final String raw;
         final List<Item> items;
         final Map<String, Item> byId = new HashMap<>();
         final Map<String, Map<String, Item>> byParent = new HashMap<>();
 
-        Snapshot(String raw, List<Item> items) {
+        Snapshot(SharedPreferences source, String raw, List<Item> items) {
+            this.source = source;
             this.raw = raw;
             this.items = Collections.unmodifiableList(items);
             for (Item item : items) {
@@ -105,10 +107,14 @@ final class CategoryCatalog {
     private final SharedPreferences storage, legacy;
 
     CategoryCatalog(Context context) {
+        this(context, DemoMode.enabled(context));
+    }
+
+    CategoryCatalog(Context context, boolean demo) {
         Context app = context.getApplicationContext();
         CategoryIcons.initialize(app);
-        storage = app.getSharedPreferences("ledger_categories", Context.MODE_PRIVATE);
-        legacy = ThemeColors.settings(app);
+        storage = DemoMode.storage(app, "ledger_categories", demo);
+        legacy = DemoMode.storage(app, "MainActivity", demo);
     }
 
     private Snapshot snapshot(boolean income) {
@@ -122,11 +128,11 @@ final class CategoryCatalog {
                 raw = storage.getString(key(income), null);
             }
             Snapshot existing = cached[slot];
-            if (existing != null && existing.raw == raw) return existing;
+            if (existing != null && existing.source == storage && existing.raw == raw) return existing;
             try {
-                cached[slot] = new Snapshot(raw, decode(new JSONArray(raw), income));
+                cached[slot] = new Snapshot(storage, raw, decode(new JSONArray(raw), income));
             } catch (JSONException | IllegalArgumentException invalid) {
-                cached[slot] = new Snapshot(raw, defaults(income));
+                cached[slot] = new Snapshot(storage, raw, defaults(income));
             }
             return cached[slot];
         }

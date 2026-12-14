@@ -150,6 +150,7 @@ final class TransactionEditor {
     }
 
     private final Context host;
+    private final boolean demoBook;
     private final List<Ledger.Account> accounts;
     private final Supplier<List<Ledger.Entry>> history;
     private final Ledger.Entry existing;
@@ -253,7 +254,7 @@ final class TransactionEditor {
             editor.appName = page.platform;
             editor.appIcon = app == null ? page.icon : app.iconKey;
             if (!page.categoryId.isEmpty()) {
-                CategoryCatalog.Item item = new CategoryCatalog(host).find(result.income, page.categoryId);
+                CategoryCatalog.Item item = editor.catalog.find(result.income, page.categoryId);
                 if (item != null && !item.hidden) editor.category = editor.convert(item);
             }
         }
@@ -271,7 +272,8 @@ final class TransactionEditor {
     // Use the same prepared date, platform, category, account and note as pressing 完成.
     // Partial merchant defaults are useful suggestions, but cannot authorize a direct save.
     boolean tryQuickSave(Ledger ledger, AutoBillParser.Result result) {
-        if (mode != EXPENSE || result.income || result.cents <= 0 || categoryBeforeCorrection == null
+        if (demoBook || DemoMode.enabled(host) || mode != EXPENSE || result.income
+                || result.cents <= 0 || categoryBeforeCorrection == null
                 || accountBeforeCorrection == 0 || !MerchantCorrections.quickEnabled(host)) return false;
         String note = result.remark.equals(result.merchant) ? "" : result.remark.trim();
         if (!ledger.trySaveQuickExpense(ordinaryEntry(result.cents, note), merchant, note, history.get())) return false;
@@ -314,7 +316,8 @@ final class TransactionEditor {
                               long linkedAccountId, LongUnaryOperator balances, int presetMode,
                               Supplier<List<Ledger.Entry>> history) {
         this.host = host;
-        this.catalog = new CategoryCatalog(host);
+        this.demoBook = DemoMode.enabled(host);
+        this.catalog = new CategoryCatalog(host, demoBook);
         this.accounts = accounts;
         this.existing = existing;
         this.history = history;
@@ -389,7 +392,7 @@ final class TransactionEditor {
     }
 
     private void rememberAccount() {
-        if (accountId <= 0) return;
+        if (accountId <= 0 || demoBook != DemoMode.enabled(host)) return;
         ThemeColors.settings(host).edit().putLong("editor-account", accountId).apply();
     }
 
@@ -637,7 +640,7 @@ final class TransactionEditor {
         if (reviewSource == null || mode != EXPENSE) return;
         MerchantCorrections.Rule rule = MerchantCorrections.lookup(host, merchant);
         if (rule == null) return;
-        CategoryCatalog.Item item = rule.category(new CategoryCatalog(host).visible(false));
+        CategoryCatalog.Item item = rule.category(catalog.visible(false));
         if (item != null && subcategory == null) {
             categoryBeforeCorrection = category;
             category = convert(item);
@@ -1384,6 +1387,11 @@ final class TransactionEditor {
     }
 
     private void save(boolean again) {
+        // A pending review may outlive the switch to a different book.
+        if (demoBook != DemoMode.enabled(host) || demoBook && reviewSource != null) {
+            dialog.dismiss();
+            return;
+        }
         try {
             long cents = result();
             if (cents == 0) throw new IllegalArgumentException("先输入金额");
@@ -1479,7 +1487,7 @@ final class TransactionEditor {
     private void confirmDelete() {
         LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔流水？", "删除后账户余额会跟着变回去。",
                 "保留", "删除", () -> {
-                    onDelete.run();
+                    if (demoBook == DemoMode.enabled(host)) onDelete.run();
                     dialog.dismiss();
                 });
     }

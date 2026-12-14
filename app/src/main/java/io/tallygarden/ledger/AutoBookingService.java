@@ -48,6 +48,7 @@ public final class AutoBookingService extends AccessibilityService
     private ScreenshotRequest request;
     private AutoBookingOverlay booking;
     private TextView expenseNotice;
+    private Toast expenseToast;
     private final Runnable hideNotice = this::dismissExpenseNotice;
     private String lastCapture = "";
     private int pagePrompts;
@@ -108,6 +109,15 @@ public final class AutoBookingService extends AccessibilityService
         if (service != null) service.updateWatcher();
     }
 
+    static void onDemoModeChanged() {
+        AutoBookingService service = connected.get();
+        if (service == null) return;
+        if (DemoMode.enabled(service)) service.lastCapture = "";
+        // Reconfigure the live service without revoking the user's accessibility grant.
+        service.configureEvents();
+        service.updateWatcher();
+    }
+
     static void testPrompt(Context host) {
         AutoBookingService service = connected.get();
         if (service == null || (!service.ready() && !service.pagesReady())) {
@@ -122,7 +132,7 @@ public final class AutoBookingService extends AccessibilityService
         super.onServiceConnected();
         if (connected.get() != this) {
             connected = new WeakReference<>(this);
-            AutoBooking.preferences(this).registerOnSharedPreferenceChangeListener(this);
+            AutoBooking.servicePreferences(this).registerOnSharedPreferenceChangeListener(this);
             IntentFilter events = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             events.addAction(Intent.ACTION_SCREEN_ON);
             events.addAction(Intent.ACTION_USER_PRESENT);
@@ -142,7 +152,7 @@ public final class AutoBookingService extends AccessibilityService
         }
         configureEvents();
         updateWatcher();
-        if (!AutoBooking.anyEnabled(this)) disableSelf();
+        if (!DemoMode.enabled(this) && !AutoBooking.anyEnabled(this)) disableSelf();
     }
 
     private void configureEvents() {
@@ -375,7 +385,7 @@ public final class AutoBookingService extends AccessibilityService
     // confirmation over the source app, without intercepting a tap or taking focus.
     void showExpenseNotice(long cents) {
         dismissExpenseNotice();
-        if (!unlocked()) return;
+        if (DemoMode.enabled(this) || !unlocked()) return;
         String message = "已记支出 " + ThemeColors.mask(this, ExchangeRates.format(cents, "CNY"));
         int unit = Math.round(4 * getResources().getDisplayMetrics().density);
         TextView notice = new TextView(this);
@@ -400,11 +410,16 @@ public final class AutoBookingService extends AccessibilityService
             expenseNotice = notice;
             notice.postDelayed(hideNotice, 2200);
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException denied) {
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            expenseToast = Toast.makeText(this, message, Toast.LENGTH_SHORT);
+            expenseToast.show();
         }
     }
 
     private void dismissExpenseNotice() {
+        if (expenseToast != null) {
+            expenseToast.cancel();
+            expenseToast = null;
+        }
         if (expenseNotice == null) return;
         expenseNotice.removeCallbacks(hideNotice);
         if (expenseNotice.getParent() != null) getSystemService(WindowManager.class).removeViewImmediate(expenseNotice);
@@ -422,7 +437,7 @@ public final class AutoBookingService extends AccessibilityService
         if (connected.get() == this) {
             connected.clear();
             unregisterReceiver(screen);
-            AutoBooking.preferences(this).unregisterOnSharedPreferenceChangeListener(this);
+            AutoBooking.servicePreferences(this).unregisterOnSharedPreferenceChangeListener(this);
         }
         if (thread != null) thread.quitSafely();
         thread = null;

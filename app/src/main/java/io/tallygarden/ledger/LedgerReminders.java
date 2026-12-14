@@ -56,6 +56,8 @@ final class LedgerReminders {
     private static final String DEFAULT_DAYS_KEY = "bill_reminder_default_days";
     private static final String CHANNEL = "recurring_bill_reminders";
     private static final String TAG = "LedgerReminders";
+    // Discard work spanning even a quick round trip through the sample ledger.
+    private static volatile long modeRevision;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE);
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor(action -> {
         Thread thread = new Thread(action, "ledger-reminders");
@@ -76,6 +78,7 @@ final class LedgerReminders {
     }
 
     static String statusLabel(Context context) {
+        if (DemoMode.enabled(context)) return "使用示例数据时暂停提醒";
         if (!enabled(context)) return "账单提醒已关闭";
         if (!appPermission(context)) return "系统没允许发送通知";
         return notificationsAllowed(context) ? "按账单设置发送通知" : "账单提醒已在系统中关闭";
@@ -147,7 +150,7 @@ final class LedgerReminders {
     }
 
     static void requestFirstRunPermission(Activity activity) {
-        if (Build.VERSION.SDK_INT < 33 || activity.isDestroyed() || activity.isFinishing()
+        if (DemoMode.enabled(activity) || Build.VERSION.SDK_INT < 33 || activity.isDestroyed() || activity.isFinishing()
                 || settings(activity).getBoolean(ASKED_KEY, false)
                 || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             return;
@@ -191,7 +194,23 @@ final class LedgerReminders {
         WORK.execute(() -> updateAlarm(app, NO_DAY, 0));
     }
 
+    static synchronized void onDemoModeChanged(Context context) {
+        modeRevision++;
+        // Cancel visible details immediately, without clearing real delivery history.
+        if (DemoMode.enabled(context)) cancelNotifications(context);
+        reschedule(context);
+    }
+
+    private static void cancelNotifications(Context context) {
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (notifications != null) {
+            notifications.cancel(NOTIFICATION_ID);
+            notifications.cancel(TEST_NOTIFICATION_ID);
+        }
+    }
+
     static synchronized void resetForWorkbook(Context context) {
+        if (DemoMode.enabled(context)) return;
         Context app = context.getApplicationContext();
         SharedPreferences state = deliveryState(app);
         long generation = state.getLong(WORKBOOK_KEY, 0) + 1;
@@ -199,38 +218,40 @@ final class LedgerReminders {
         WORK.execute(() -> {
             AlarmManager alarms = app.getSystemService(AlarmManager.class);
             if (alarms != null) cancelAlarm(app, alarms);
-            NotificationManager notifications = app.getSystemService(NotificationManager.class);
-            if (notifications != null) {
-                notifications.cancel(NOTIFICATION_ID);
-                notifications.cancel(TEST_NOTIFICATION_ID);
-            }
+            cancelNotifications(app);
             updateAlarm(app, NO_DAY, generation);
         });
     }
 
     static void sendTest(Activity activity) {
+        if (DemoMode.enabled(activity)) {
+            Toast.makeText(activity, "使用示例数据时暂停提醒", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!notificationsAllowed(activity)) {
             Toast.makeText(activity, "请先在系统设置中允许发送通知", Toast.LENGTH_LONG).show();
             return;
         }
         Context app = activity.getApplicationContext();
+        long revision = modeRevision;
         WORK.execute(() -> {
+            if (revision != modeRevision || DemoMode.enabled(app)) return;
             boolean sent;
-            try (Ledger ledger = new Ledger(app)) {
+            try (Ledger ledger = new Ledger(app, false)) {
                 List<Ledger.Rule> rules = ledger.rules();
                 List<Ledger.Entry> entries = ledger.entries();
                 LocalDate today = LocalDate.now();
                 LocalDate next = nextReminderDay(rules, entries, today, rule -> NO_DAY);
                 List<Ledger.Occurrence> example = next == null ? Collections.emptyList()
                         : occurrencesToNotify(rules, entries, next, today, rule -> NO_DAY);
-                sent = notify(app, example, true);
+                sent = notify(app, example, true, revision);
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to send a test reminder", error);
                 sent = false;
             }
             boolean delivered = sent;
             activity.runOnUiThread(() -> {
-                if (!activity.isDestroyed()) {
+                if (revision == modeRevision && !activity.isDestroyed()) {
                     Toast.makeText(activity, delivered ? "已发送测试提醒" : "未能发送，请检查系统通知设置", Toast.LENGTH_SHORT).show();
                 }
             });
@@ -255,13 +276,15 @@ final class LedgerReminders {
     }
 
     private static void updateAlarm(Context context, long scheduledDay, long scheduledWorkbook) {
+        long revision = modeRevision;
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         if (alarms == null) return;
-        if (!enabled(context) || !notificationsAllowed(context)) {
+        if (DemoMode.enabled(context) || !enabled(context) || !notificationsAllowed(context)) {
             cancelAlarm(context, alarms);
             return;
         }
-        try (Ledger ledger = new Ledger(context)) {
+        // Only the user's workbook can schedule reminders, including during a mode change.
+        try (Ledger ledger = new Ledger(context, false)) {
             List<Ledger.Rule> rules = ledger.rules();
             List<Ledger.Entry> entries = ledger.entries();
             SharedPreferences delivered = deliveryState(context);
@@ -275,7 +298,8 @@ final class LedgerReminders {
                 LocalDate announced = LocalDate.ofEpochDay(scheduledDay);
                 if (!announced.atTime(time).atZone(zone).toInstant().isAfter(now)) {
                     List<Ledger.Occurrence> due = occurrencesToNotify(rules, entries, announced, today, lastSent);
-                    if (!due.isEmpty() && workbook == delivered.getLong(WORKBOOK_KEY, 0) && notify(context, due, false)) {
+                    if (!due.isEmpty() && workbook == delivered.getLong(WORKBOOK_KEY, 0)
+                            && notify(context, due, false, revision)) {
                         SharedPreferences.Editor recorded = delivered.edit();
                         for (Ledger.Occurrence item : due) {
                             recorded.putLong(deliveryKey(workbook, item.rule.id), item.date.toEpochDay());
@@ -285,6 +309,7 @@ final class LedgerReminders {
                 }
             }
             LocalDate next = nextReminderDay(rules, entries, today, lastSent);
+            if (revision != modeRevision || DemoMode.enabled(context)) return;
             if (next == null || !enabled(context) || !notificationsAllowed(context)) {
                 cancelAlarm(context, alarms);
             } else {
@@ -400,7 +425,8 @@ final class LedgerReminders {
         }
     }
 
-    private static boolean notify(Context context, List<Ledger.Occurrence> due, boolean test) {
+    private static synchronized boolean notify(Context context, List<Ledger.Occurrence> due, boolean test, long revision) {
+        if (revision != modeRevision || DemoMode.enabled(context)) return false;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!notificationsAllowed(context) || manager == null) return false;
         createChannel(manager);

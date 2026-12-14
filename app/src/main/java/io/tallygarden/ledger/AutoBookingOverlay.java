@@ -204,9 +204,11 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         }
         TransactionEditor editor = TransactionEditor.recognized(this, accounts, () -> entries, draft, page, accountId,
                 (entry, merchant, remark) -> {
+                    if (closed || DemoMode.enabled(this)) return;
                     ledger.saveRecognizedTransaction(entry, merchant, remark);
                     saved(true);
                 }, transfer -> {
+                    if (closed || DemoMode.enabled(this)) return;
                     ledger.saveTransfer(0, transfer.cents, transfer.sourceAccount, transfer.destinationAccount,
                             transfer.date, transfer.time, transfer.note);
                     saved(true);

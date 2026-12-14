@@ -253,7 +253,7 @@ final class AccountDetails {
 
     void refreshMaskedAmounts() {
         if (outstandingDebt == null && projectionSummary == null) return;
-        SharedPreferences display = context.getSharedPreferences("ledger-display", Context.MODE_PRIVATE);
+        SharedPreferences display = DemoMode.storage(context, "ledger-display");
         boolean sealed = WalletArtwork.Film.enabled(context)
                 && !display.getBoolean("wallet-peeled-" + account.id, false);
         boolean hidden = ThemeColors.hidden(context) || sealed

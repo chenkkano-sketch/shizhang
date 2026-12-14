@@ -106,7 +106,7 @@ final class CategoryIcons {
         // reference must never resolve to a cached photo in a category backup.
         if (!key.startsWith(FrequentApps.IMAGE + "UklGR")) return null;
         // The shared decoder checks data length, format and dimensions before allocation.
-        return FrequentApps.customBitmap(key, () -> key);
+        return FrequentApps.embeddedBitmap(key);
     }
 
     /** Other controls in the ledger may still use their own canvas paths. */

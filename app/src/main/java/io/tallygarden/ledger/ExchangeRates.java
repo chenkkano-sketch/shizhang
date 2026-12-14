@@ -37,7 +37,11 @@ final class ExchangeRates {
     private final SharedPreferences preferences;
 
     ExchangeRates(Context context) {
-        preferences = context.getApplicationContext().getSharedPreferences("exchange_rates", Context.MODE_PRIVATE);
+        this(context, DemoMode.enabled(context));
+    }
+
+    ExchangeRates(Context context, boolean demo) {
+        preferences = DemoMode.storage(context, "exchange_rates", demo);
     }
 
     BigDecimal rate(String code) {

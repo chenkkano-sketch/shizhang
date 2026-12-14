@@ -239,6 +239,7 @@ final class WeatherStore {
     }
 
     private static WeatherStore instance;
+    private static WeatherStore demoInstance;
     private final SharedPreferences preferences;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService remote = Executors.newFixedThreadPool(2);
@@ -253,8 +254,8 @@ final class WeatherStore {
     private long lastAttempt;
 
     private WeatherStore(Context context) {
-        preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
-        enabled = preferences.getBoolean(ENABLED, true);
+        preferences = DemoMode.storage(context, PREFERENCES);
+        enabled = !DemoMode.enabled(context) && preferences.getBoolean(ENABLED, true);
         String saved = preferences.getString(CITY, "");
         if (!saved.isEmpty()) {
             try {
@@ -270,6 +271,10 @@ final class WeatherStore {
     }
 
     static synchronized WeatherStore open(Context context) {
+        if (DemoMode.enabled(context)) {
+            if (demoInstance == null) demoInstance = new WeatherStore(context.getApplicationContext());
+            return demoInstance;
+        }
         if (instance == null) instance = new WeatherStore(context.getApplicationContext());
         return instance;
     }

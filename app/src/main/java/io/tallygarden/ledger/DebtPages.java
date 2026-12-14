@@ -14,7 +14,6 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -119,8 +118,6 @@ final class DebtPages {
             "NT$ 新台币", "JP¥ 日元", "₩ 韩元", "CA$ 加拿大元", "₺ 土耳其里拉"};
     private static final String[] SYMBOLS = {"¥", "$", "€", "£", "HK$", "NT$", "JP¥", "₩", "CA$", "₺"};
     private static final String[] ASSETS = {"USDT", "USDC", "BTC", "ETH", "SOL", "BNB"};
-    private static final String[] BADGES = {"", "payment", "jd", "huabei", "alipay", "bank", "person", "bag", "money"};
-    private static final String[] BADGE_NAMES = {"自动", "信用卡", "京东", "花呗", "支付宝", "银行", "个人", "购物", "金额"};
 
     private final Activity host;
     private final List<Debt> debts;
@@ -395,34 +392,15 @@ final class DebtPages {
     }
 
     static int accent(Debt debt) {
-        String mark = badgeMark(debt);
-        if ("jd".equals(mark)) return 0xffe72345;
-        if ("huabei".equals(mark) || "alipay".equals(mark)) return 0xff1677ff;
-        switch (debt.kind) {
-            case CREDIT: return 0xff496dd9;
-            case INSTALLMENT: return 0xffe34779;
-            case LOAN: return 0xff15939b;
-            case PERSONAL: return 0xffe36d1a;
-            default: return 0xff756da2;
-        }
+        return DebtIcon.resolve(debt).color;
     }
 
     static String badgeMark(Debt debt) {
-        if (!debt.icon.isEmpty()) return debt.icon;
-        if (debt.name.contains("花呗")) return "huabei";
-        if (debt.name.contains("京东") || debt.name.contains("白条")) return "jd";
-        switch (debt.kind) {
-            case CREDIT: return "payment";
-            case INSTALLMENT: return "bag";
-            case LOAN: return "bank";
-            case PERSONAL: return "person";
-            default: return "money";
-        }
+        return DebtIcon.resolve(debt).id;
     }
 
     static Bitmap badgeLogo(Context context, String mark) {
-        return "jd".equals(mark) || "huabei".equals(mark) || "alipay".equals(mark)
-                ? ReferenceAssets.brand(context, mark) : null;
+        return ReferenceAssets.brand(context, DebtIcon.selected(mark, "").asset);
     }
 
     private static String symbol(String currency) {
@@ -468,6 +446,7 @@ final class DebtPages {
             kind = debt == null ? INSTALLMENT : debt.kind;
             currency = debt == null ? "CNY" : debt.currency;
             icon = debt == null ? "" : debt.icon;
+            if ("jd".equals(icon)) icon = DebtIcon.selected(icon, title).id;
             note = debt == null ? "" : debt.note;
             principal = debt == null ? 0 : debt.amount;
             remaining = debt == null ? 0 : debt.remaining();
@@ -539,19 +518,7 @@ final class DebtPages {
             add(form, scheduleFields, 0);
             renderSchedule();
             add(form, caption("图标"), 16);
-            Wrap badges = choice(form, BADGE_NAMES, Math.max(0, java.util.Arrays.asList(BADGES).indexOf(icon)), index -> {
-                icon = BADGES[index];
-                refresh();
-            }, 10);
-            for (int i = 0; i < BADGES.length; i++) {
-                Bitmap logo = badgeLogo(host, BADGES[i]);
-                if (logo == null) continue;
-                BitmapDrawable image = new BitmapDrawable(host.getResources(), logo);
-                image.setBounds(0, 0, dp(20), dp(20));
-                TextView chip = (TextView) badges.getChildAt(i);
-                chip.setCompoundDrawablesRelative(image, null, null, null);
-                chip.setCompoundDrawablePadding(dp(6));
-            }
+            iconChoices(form);
             add(form, caption("备注"), 16);
             EditText memo = input("比如：每月 20 日扣款", note);
             add(form, memo, 10, 52);
@@ -570,6 +537,29 @@ final class DebtPages {
             dialog.setContentView(scroll);
             showFull(dialog, scroll);
             body.requestFocus();
+        }
+
+        private void iconChoices(LinearLayout form) {
+            List<View> buttons = new ArrayList<>();
+            DebtIcon selected = DebtIcon.selected(icon, title);
+            LinearLayout row = null;
+            for (DebtIcon item : DebtIcon.values()) {
+                if (buttons.size() % 5 == 0) {
+                    row = horizontal();
+                    add(form, row, buttons.isEmpty() ? 10 : 8, 48);
+                }
+                FrameLayout slot = new FrameLayout(host);
+                row.addView(slot, new LinearLayout.LayoutParams(0, -1, 1));
+                WalletIconTile button = new WalletIconTile(host, item.label, item.asset);
+                slot.addView(button, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER));
+                buttons.add(button);
+                button.setSelected(item == selected);
+                button.setOnClickListener(view -> {
+                    icon = item.id;
+                    for (View option : buttons) option.setSelected(option == view);
+                    refresh();
+                });
+            }
         }
 
         private int kindIndex() {

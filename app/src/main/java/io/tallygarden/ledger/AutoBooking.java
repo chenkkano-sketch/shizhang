@@ -18,6 +18,7 @@ import android.widget.Toast;
 
 /** Device permissions and opt-in stay separate from imported ledger preferences. */
 final class AutoBooking {
+    private static final String SETTINGS = "auto_booking";
     static final int IMAGES_REQUEST = 415;
     static final String ENABLED = "enabled";
     static final String ACTIVE = "recognize_payment_pages";
@@ -26,20 +27,25 @@ final class AutoBooking {
     static int revision;
 
     static SharedPreferences preferences(Context context) {
-        return context.getSharedPreferences("auto_booking", Context.MODE_PRIVATE);
+        return DemoMode.storage(context, SETTINGS);
+    }
+
+    // A service that connects during a demonstration still needs the real opt-in listener afterwards.
+    static SharedPreferences servicePreferences(Context context) {
+        return DemoMode.storage(context, SETTINGS, false);
     }
 
     static boolean enabled(Context context) {
-        return preferences(context).getBoolean(ENABLED, false);
+        return !DemoMode.enabled(context) && servicePreferences(context).getBoolean(ENABLED, false);
     }
 
     static boolean active(Context context) {
-        return preferences(context).getBoolean(ACTIVE, false);
+        return !DemoMode.enabled(context) && servicePreferences(context).getBoolean(ACTIVE, false);
     }
 
     static boolean windowOcr(Context context) {
         return Build.VERSION.SDK_INT >= 34 && active(context)
-                && preferences(context).getBoolean(WINDOW_OCR, false);
+                && servicePreferences(context).getBoolean(WINDOW_OCR, false);
     }
 
     static boolean anyEnabled(Context context) {
@@ -59,6 +65,7 @@ final class AutoBooking {
     }
 
     static String status(Context context) {
+        if (DemoMode.enabled(context)) return "已暂停";
         if (!anyEnabled(context)) return "已关闭";
         if (!serviceEnabled(context)) return "待授权";
         boolean watching = AutoBookingService.isWatching();

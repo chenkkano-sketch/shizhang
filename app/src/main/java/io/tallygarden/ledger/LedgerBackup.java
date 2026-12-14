@@ -254,6 +254,7 @@ final class LedgerBackup {
         if (terms.limit != null || previous.limit != null) row.put("limit",
                 terms.limit == null ? null : retainAmount(row, "limit", terms.limit));
         if (terms.dueDay != null || previous.dueDay != null) row.put("dueDay", terms.dueDay);
+        if (terms.face != null || previous.face != null) row.put("face", terms.face);
     }
 
     private static JSONArray writeRules(List<Ledger.Rule> rules, JSONObject original, JSONObject extension,
@@ -537,7 +538,8 @@ final class LedgerBackup {
     }
 
     static Ledger.CardTerms readCardFields(JSONObject row) {
-        return new Ledger.CardTerms(cardCode(row, "mark"), cardCode(row, "region"), creditLimit(row), dueDay(row));
+        return new Ledger.CardTerms(cardCode(row, "mark"), cardCode(row, "region"), creditLimit(row), dueDay(row),
+                cardCode(row, "face"));
     }
 
     private static String cardCode(JSONObject row, String key) {

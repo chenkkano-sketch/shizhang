@@ -63,7 +63,8 @@ final class AppIconCatalog {
                 "Target", "target",
                 "App Store", "appstore",
                 "支付宝", "alipay", "花呗", "huabei", "京东金融", "jdfinance", "招商银行", "cmb", "工商银行", "icbc",
-                "建设银行", "ccb", "农业银行", "abc", "邮政储蓄银行", "psbc", "Google Pay", "googlepay", "Visa", "visa",
+                "建设银行", "ccb", "农业银行", "abc", "邮政储蓄银行", "psbc", "民生银行", "cmbc", "中国银行", "boc",
+                "京东白条", "baitiao", "Google Pay", "googlepay", "Visa", "visa",
                 "Mastercard", "mastercard");
 
         add("游戏",

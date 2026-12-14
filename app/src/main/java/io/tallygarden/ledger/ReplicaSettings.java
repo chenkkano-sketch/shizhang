@@ -71,11 +71,12 @@ final class ReplicaSettings {
     enum Action {
         EDIT_BUDGET, OPEN_CATEGORIES, OPEN_BILLS, EDIT_START_DATE, REMINDER_TIME,
         REMINDER_TEST, REMINDER_PERMISSION, REMINDER_EXACT_PERMISSION, UPDATE_RATES, MANUAL_RATE, EXPORT_BACKUP, IMPORT_BACKUP,
-        IMPORT_WECHAT, IMPORT_ALIPAY, CLEAR_DEMO, LOAD_DEMO, TEST_AI, PREFERENCE_CHANGED
+        IMPORT_WECHAT, IMPORT_ALIPAY, CLEAR_DEMO, SWITCH_DEMO, TEST_AI, PREFERENCE_CHANGED
     }
 
     static final String WEATHER_ENABLED = "calendar_weather";
     static final String FILM_ENABLED = "wallet_protection_film";
+    static final String REAL_MONEY = "overview_real_money";
     static final String VIBRATION = "vibration";
     static final String THEME = "appearance_theme";
     static final String BASE_CURRENCY = "base_currency";
@@ -170,6 +171,13 @@ final class ReplicaSettings {
         parent.setClipToPadding(false);
         padding(parent, 16, 10, 16, 25);
         addToolbar();
+        if (DemoMode.enabled(host) && (current == Page.AUTO_BOOKING || current == Page.MERCHANT_MEMORY
+                || current == Page.STABILITY || current == Page.REMINDERS || current == Page.ASSISTANT
+                || current == Page.NETWORK)) {
+            link(card(20), "hidden", "演示期间已暂停", "关闭「使用示例数据」后可继续使用此功能。",
+                    "数据", () -> open.accept(Page.DATA));
+            return;
+        }
         switch (current) {
             case ROOT: showRoot(); break;
             case LEDGER: showLedger(); break;
@@ -221,27 +229,33 @@ final class ReplicaSettings {
     }
 
     private void showRoot() {
+        boolean presenting = DemoMode.enabled(host);
         LinearLayout ledger = card(20);
         link(ledger, "book", "记账", "每月预算、分类、常用平台、周期账单", "", () -> open.accept(Page.LEDGER));
-        link(ledger, "scan", "自动记账", "主动识别支付和订单、截屏记账", AutoBooking.status(host),
-                () -> open.accept(Page.AUTO_BOOKING));
-        boolean reminderAllowed = reminderAllowed();
-        link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
-                value("reminder_status", reminderAllowed ? "按账单设置发送通知" : "系统没允许发送通知"),
-                value("reminder_time", LedgerReminders.timeLabel(host)), () -> open.accept(Page.REMINDERS),
-                reminderAllowed ? ink : ORANGE);
+        if (!presenting) {
+            link(ledger, "scan", "自动记账", "主动识别支付和订单、截屏记账", AutoBooking.status(host),
+                    () -> open.accept(Page.AUTO_BOOKING));
+            boolean reminderAllowed = reminderAllowed();
+            link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
+                    value("reminder_status", reminderAllowed ? "按账单设置发送通知" : "系统没允许发送通知"),
+                    value("reminder_time", LedgerReminders.timeLabel(host)), () -> open.accept(Page.REMINDERS),
+                    reminderAllowed ? ink : ORANGE);
+        }
 
         LinearLayout network = card(18);
-        boolean online = networkAllowed();
-        link(network, "globe", "联网", "更新汇率、AI 助手", online ? "开着" : "关着", () -> open.accept(Page.NETWORK));
-        AiGateway.Config config = AiGateway.config(host);
-        link(network, "spark", "AI 助手", "DeepSeek、Gemini、OpenAI 兼容",
-                config.keyPresent ? providerName(config.provider) : "未设置", () -> open.accept(Page.ASSISTANT));
+        if (!presenting) {
+            boolean online = networkAllowed();
+            link(network, "globe", "联网", "更新汇率、AI 助手", online ? "开着" : "关着", () -> open.accept(Page.NETWORK));
+            AiGateway.Config config = AiGateway.config(host);
+            link(network, "spark", "AI 助手", "DeepSeek、Gemini、OpenAI 兼容",
+                    config.keyPresent ? providerName(config.provider) : "未设置", () -> open.accept(Page.ASSISTANT));
+        }
         link(network, "money", "汇率", "本位币、各币种折合多少", currencyName(base()), () -> open.accept(Page.EXCHANGE));
 
         LinearLayout app = card(18);
-        link(app, "database", "数据", "备份、微信和支付宝账单导入、示例数据", "", () -> open.accept(Page.DATA));
-        link(app, "theme", "外观", "深色模式、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
+        link(app, "database", "数据", presenting ? "正在使用示例数据，原账本已隐藏" : "示例数据、备份、微信和支付宝账单导入",
+                presenting ? "演示中" : "", () -> open.accept(Page.DATA));
+        link(app, "theme", "外观", "深色模式、真实钱币、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
         link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
                 () -> open.accept(Page.EXPERIENCE));
         link(app, "info", "关于" + host.getString(R.string.app_name), "版本、更新记录与许可", "", () -> open.accept(Page.ABOUT));
@@ -485,7 +499,7 @@ final class ReplicaSettings {
         boolean allowed = networkAllowed();
         link(top, "money", "本位币", "合计、净资产、预算都按它算；账户和流水还是原来的币种",
                 currencyName(base), this::chooseBase);
-        link(top, "download", "联网更新汇率", allowed ? value("rate_status", "更新参考汇率") : "要先打开「允许联网」",
+        if (!DemoMode.enabled(host)) link(top, "download", "联网更新汇率", allowed ? value("rate_status", "更新参考汇率") : "要先打开「允许联网」",
                 allowed ? "更新" : "去打开", allowed ? action(Action.UPDATE_RATES) : () -> open.accept(Page.NETWORK));
         TextView label = text("1 单位折合" + currencyName(base), 14, muted, BOLD);
         padding(label, 7, 0, 0, 0);
@@ -507,7 +521,19 @@ final class ReplicaSettings {
     }
 
     private void showData() {
-        LinearLayout bills = card(20);
+        boolean presenting = DemoMode.enabled(host);
+        LinearLayout example = card(20);
+        toggle(example, "hidden", "使用示例数据", presenting
+                        ? "正在展示独立的示例账本。关闭后回到原账本，演示中的修改不会带回。"
+                        : "分享或演示时隐藏原账本，改用独立的示例账本。关闭后可继续使用原账本。",
+                presenting, true, enabled -> actions.accept(Action.SWITCH_DEMO, Boolean.toString(enabled)));
+        if (presenting) {
+            line(card(18), "info", "演示期间的隐私保护",
+                    "导入导出、自动记账和账单提醒已暂停。每次开启都会重新载入示例，请勿在这里记录真实收支。",
+                    "", null, null, false, ink, false);
+            return;
+        }
+        LinearLayout bills = card(18);
         link(bills, "wechat", "导入微信账单", "微信支付 XLSX 文件，预览后追加收支",
                 "", action(Action.IMPORT_WECHAT));
         link(bills, "alipay", "导入支付宝账单", "记账本或交易流水 CSV，预览后追加收支",
@@ -517,13 +543,9 @@ final class ReplicaSettings {
                 "", action(Action.EXPORT_BACKUP));
         link(group, "import", "导入数据", "从 JSON 备份恢复，会替换当前全部数据",
                 "", action(Action.IMPORT_BACKUP));
-        LinearLayout example = card(18);
         if (Boolean.parseBoolean(value("demo", "false"))) {
-            link(example, "trash", "清空示例数据", "会清空当前账本，包括自己添加和导入的流水",
+            link(card(18), "trash", "清空示例数据", "会清空当前账本，包括自己添加和导入的流水",
                     "", action(Action.CLEAR_DEMO), RED);
-        } else {
-            link(example, "spark", "载入示例数据", "会覆盖当前的流水、账户、周期账单、欠款和随手记",
-                    "", action(Action.LOAD_DEMO));
         }
     }
 
@@ -556,11 +578,13 @@ final class ReplicaSettings {
             previews.addView(example, item);
         }
         add(group, previews, 0);
+        toggle(group, "money", "真实钱币模式", "概览顶部按本位币显示纸币和硬币。藏起金额时，钱币也会隐藏。",
+                prefs.getBoolean(REAL_MONEY, false), true, enabled -> setBoolean(REAL_MONEY, enabled, false));
         toggle(group, "hidden", "藏起全部金额", "所有页面的金额都换成 ••••，给别人看手机时用。概览「本月支出」旁边的眼睛也能一键开关",
                 prefs.getBoolean(HIDE_AMOUNTS, false), true, enabled -> setBoolean(HIDE_AMOUNTS, enabled, false));
         toggle(group, "film", "卡片保护膜", "钱包与概览里的账户卡片默认贴膜遮挡余额，从右侧拉耳横撕或斜撕即可查看；中途松手会弹回",
                 prefs.getBoolean(FILM_ENABLED, true), true, enabled -> setBoolean(FILM_ENABLED, enabled, false));
-        toggle(group, "weather", "日历天气效果", "根据当前城市实时天气变化日历天光与水池动效；只用系统定位或手动选择的城市",
+        if (!DemoMode.enabled(host)) toggle(group, "weather", "日历天气效果", "根据当前城市实时天气变化日历天光与水池动效；只用系统定位或手动选择的城市",
                 prefs.getBoolean(WEATHER_ENABLED, true), true, enabled -> setBoolean(WEATHER_ENABLED, enabled, false));
     }
 
@@ -759,7 +783,7 @@ final class ReplicaSettings {
         link(group, "", "MiSans", "", "字体声明", () -> showLicenseAsset("MiSans", "MiSans-NOTICE.txt"));
         link(group, "", "Nunito", "", "OFL", () -> showLicenseAsset("Nunito", "Nunito-OFL.txt"));
         link(group, "", "Tabler Icons", "", "MIT", () -> showLicenseAsset("Tabler Icons", "Tabler-MIT.txt"));
-        TextView credits = text("商家与平台图标来自各自官网、App Store 等公开渠道，版权归各权利人所有，仅供个人使用。", 13, muted, REGULAR);
+        TextView credits = text("银行卡面来自发行银行的产品展示页。商家、银行与支付平台图标来自各自官网、App Store 等公开渠道。图片与商标归各权利人所有，仅供个人使用。", 13, muted, REGULAR);
         credits.setLineSpacing(dp(3), 1);
         padding(credits, 14, 0, 14, 0);
         add(parent, credits, 14);

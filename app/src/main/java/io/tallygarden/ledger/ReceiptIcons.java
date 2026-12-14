@@ -21,10 +21,11 @@ final class ReceiptIcons {
     private ReceiptIcons() {}
 
     static Bitmap custom(Context context, String name, String key) {
-        return FrequentApps.customBitmap(key, () -> {
-            FrequentApps.Item app = FrequentApps.find(context, name);
+        boolean demo = DemoMode.enabled(context);
+        return FrequentApps.customBitmap(demo, key, () -> {
+            FrequentApps.Item app = FrequentApps.find(context, name, demo);
             if (app != null && key.equals(app.iconKey)) return app.icon;
-            try (Ledger ledger = new Ledger(context)) {
+            try (Ledger ledger = new Ledger(context, demo)) {
                 return read(ledger.getReadableDatabase(), key);
             }
         });
@@ -43,17 +44,17 @@ final class ReceiptIcons {
         db.insertWithOnConflict("ledger_extras", null, values, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
-    static void remember(SQLiteDatabase db, Context context, String name, String key) {
+    static void remember(SQLiteDatabase db, Context context, String name, String key, boolean demo) {
         if (!key.startsWith(FrequentApps.IMAGE)) return;
-        FrequentApps.Item app = FrequentApps.find(context, name);
+        FrequentApps.Item app = FrequentApps.find(context, name, demo);
         if (app != null && app.iconKey.equals(key)) put(db, key, app.icon);
         else if (read(db, key) == null) throw new IllegalArgumentException("平台图标已更改，请重新选择平台");
     }
 
-    static void rememberTemplates(SQLiteDatabase db, Context context, JSONArray templates) {
+    static void rememberTemplates(SQLiteDatabase db, Context context, JSONArray templates, boolean demo) {
         for (int i = 0; templates != null && i < templates.length(); i++) {
             JSONObject row = templates.optJSONObject(i);
-            if (row != null) remember(db, context, row.optString("appName"), row.optString("appIcon"));
+            if (row != null) remember(db, context, row.optString("appName"), row.optString("appIcon"), demo);
         }
     }
 

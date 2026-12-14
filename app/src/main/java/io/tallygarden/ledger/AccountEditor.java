@@ -11,7 +11,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -29,13 +28,11 @@ import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.MotionEvent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -73,9 +70,11 @@ final class AccountEditor {
             {"TRY", "₺ 土耳其里拉", "₺"}
     };
     private static final String[][] ICONS = {
-            {"招商银行", "工行信用卡", "建设银行", "农业银行", "邮储银行"},
-            {"支付宝", "微信", "QQ", "G Pay", "VISA"},
-            {"Mastercard", "京东金融", "OKX", "Plasma", "App Store"}
+            {"招商银行", "工商银行", "建设银行", "农业银行", "邮储银行"},
+            {"民生银行", "中国银行", "微信", "支付宝", "信用卡"},
+            {"Chase", "Capital One", "U.S. Bank", "星展银行", "G Pay"},
+            {"花呗", "京东白条", "京东金融", "VISA", "Mastercard"},
+            {"QQ", "OKX", "Plasma", "App Store"}
     };
     private static final int[][] PALETTES = {
             {0xff4551a7, 0xff5566cc, 0xff27338a}, {0xffba2441, 0xffd8344b, 0xff8c1226},
@@ -127,7 +126,12 @@ final class AccountEditor {
     private final long startingBalance;
     private final int walletPosition;
     private final Map<String, TextView> typeChips = new HashMap<>(), currencyChips = new HashMap<>();
-    private final Map<String, FrameLayout> iconPills = new HashMap<>();
+    private final Map<String, View> iconPills = new HashMap<>();
+    private final Map<CardFace.Group, TextView> faceTabs = new HashMap<>();
+    private final Map<CardFace, View> samples = new HashMap<>();
+    private LinearLayout faceGrid;
+    private CardFace.Group openGroup;
+    private boolean creditFirst;
     private final Map<Integer, View> swatches = new HashMap<>();
     private String type, currency, icon;
     private String importName, importSuffix = "";
@@ -135,7 +139,8 @@ final class AccountEditor {
     private boolean trackBalance;
     private Integer colorEnd;
     private Boolean darkText;
-    private String cardMark;
+    private String cardMark, faceId;
+    private boolean iconPicked, facePicked;
     private Long creditLimit;
     private Integer creditDueDay;
     private long balance;
@@ -176,8 +181,9 @@ final class AccountEditor {
         else if (method.contains("信用卡")) editor.type = "信用卡";
         else if (method.contains("借记卡")) editor.type = "借记卡";
         else if (method.contains("花呗") || method.contains("白条")) editor.type = "花呗白条";
-        editor.icon = source.label;
-        for (String bank : ICONS[0]) if (editor.importName.contains(bank)) editor.icon = bank;
+        String brand = CardFace.brand(editor.importName);
+        editor.icon = editor.type.equals("信用卡") ? "信用卡" : source.label;
+        for (String[] row : ICONS) for (String label : row) if (label.equals(brand)) editor.icon = label;
         Matcher card = BILL_CARD.matcher(editor.importName);
         if (!wallet && card.matches()) {
             editor.importName = card.group(1).trim();
@@ -186,6 +192,8 @@ final class AccountEditor {
         int[] palette = PALETTES[source == BillImport.Source.WECHAT ? 3 : 2];
         editor.color = palette[1];
         editor.colorEnd = palette[2];
+        if (wallet || !editor.icon.equals(source.label)) editor.suggestFace();
+        else editor.faceId = CardFace.CLASSIC;
         return editor.open();
     }
 
@@ -201,6 +209,7 @@ final class AccountEditor {
             // Some document providers grant only a temporary read permission.
         }
         editor.icon = uri.toString();
+        editor.iconPicked = editor.facePicked = true;
         editor.refreshAppearance();
         return true;
     }
@@ -230,6 +239,7 @@ final class AccountEditor {
             this.colorEnd = account.colorEnd;
             this.darkText = account.darkText;
             this.cardMark = account.cardTerms.mark;
+            this.faceId = account.cardTerms.face;
             this.creditLimit = account.cardTerms.limit;
             this.creditDueDay = account.cardTerms.dueDay;
         }
@@ -250,7 +260,7 @@ final class AccountEditor {
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         add(content, header(), 102, 0, 138);
         preview = new PreviewCard(false);
-        add(content, preview, 54, 48, 528);
+        add(content, preview, 54, 48, 590);
         add(content, fields(), 54, 48, -2);
         add(content, button(importName == null ? "保存" : "使用此账户", 46, WHITE, INK, 75, this::save), 60, 48, 168);
         if (existing != null && onDelete != null) {
@@ -329,7 +339,19 @@ final class AccountEditor {
         nameError = new FieldError(body, nameField);
         add(body, suffixField, 30, 0, 168);
         suffixError = new FieldError(body, suffixField);
-        nameField.addTextChangedListener(observe(() -> preview.update()));
+        nameField.addTextChangedListener(observe(() -> {
+            if (existing == null && importName == null && !iconPicked) {
+                String label = CardFace.brand(nameField.getText().toString().trim());
+                if (!iconPills.containsKey(label)) label = ICONS[0][0];
+                if (!label.equals(icon)) {
+                    icon = label;
+                    suggestFace();
+                    refreshAppearance();
+                    return;
+                }
+            }
+            preview.update();
+        }));
         suffixField.addTextChangedListener(observe(() -> preview.update()));
         section(body, "类型", 45);
         add(body, chips(TYPES, typeChips, false), 36, 0, -2);
@@ -350,7 +372,7 @@ final class AccountEditor {
         LinearLayout paletteHeading = titledAction("卡面", "配 香槟珍珠膜", "预览贴膜", "layers", this::previewFoil);
         paletteHint = (TextView) paletteHeading.getChildAt(1);
         add(body, paletteHeading, 47, 0, 80);
-        add(body, palette(), 31, 0, -2);
+        add(body, facePicker(), 31, 0, -2);
         return body;
     }
 
@@ -375,6 +397,8 @@ final class AccountEditor {
                             balance = Math.min(0, balance);
                         }
                         type = key;
+                        if (existing == null && importName == null && !facePicked) suggestFace();
+                        showGroup(openGroup);
                     }
                     refreshAppearance();
                 });
@@ -474,76 +498,145 @@ final class AccountEditor {
     }
 
     private View icons() {
-        LinearLayout pages = row();
-        int firstPage = 0;
-        for (String name : ICONS[2]) {
-            if (name.equals(normalizeIcon(icon))) firstPage = 1;
-        }
-        final int openingPage = firstPage;
-        HorizontalScrollView rail = new HorizontalScrollView(host) {
-            private float touchStart;
-            private int startPage;
-            private boolean first = true;
-
-            @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-                super.onSizeChanged(w, h, oldW, oldH);
-                if (w == 0) return;
-                int page = first ? openingPage : oldW == 0 ? 0 : Math.round((float) getScrollX() / oldW);
-                first = false;
-                for (int p = 0; p < pages.getChildCount(); p++) {
-                    View child = pages.getChildAt(p);
-                    LinearLayout.LayoutParams width = (LinearLayout.LayoutParams) child.getLayoutParams();
-                    if (width.width != w) {
-                        width.width = w;
-                        child.setLayoutParams(width);
-                    }
-                }
-                post(() -> scrollTo(page * w, 0));
-            }
-
-            @Override public boolean dispatchTouchEvent(MotionEvent event) {
-                int action = event.getActionMasked();
-                if (action == MotionEvent.ACTION_DOWN) {
-                    touchStart = event.getX();
-                    startPage = getWidth() == 0 ? 0 : Math.round((float) getScrollX() / getWidth());
-                }
-                boolean handled = super.dispatchTouchEvent(event);
-                if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && getWidth() > 0) {
-                    float delta = touchStart - event.getX();
-                    int current = Math.round((float) getScrollX() / getWidth());
-                    int target = action == MotionEvent.ACTION_UP && Math.abs(delta) > px(108)
-                            ? Math.max(0, Math.min(pages.getChildCount() - 1, startPage + (delta > 0 ? 1 : -1))) : current;
-                    post(() -> smoothScrollTo(target * getWidth(), 0));
-                }
-                return handled;
-            }
-        };
-        rail.setHorizontalScrollBarEnabled(false);
-        rail.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        rail.addView(pages, new FrameLayout.LayoutParams(-2, px(333)));
-        LinearLayout page = null;
-        for (int index = 0; index < ICONS.length; index++) {
-            if (index % 2 == 0) {
-                page = column();
-                pages.addView(page, new LinearLayout.LayoutParams(px(888), -1));
-            }
-            LinearLayout row = row();
-            for (String mark : ICONS[index]) {
+        LinearLayout rows = column();
+        for (String[] line : ICONS) {
+            LinearLayout strip = row();
+            for (String label : line) {
                 FrameLayout slot = new FrameLayout(host);
-                FrameLayout disc = new FrameLayout(host);
-                disc.addView(new Logo(mark), new FrameLayout.LayoutParams(px(123), px(123), Gravity.CENTER));
-                slot.addView(disc, new FrameLayout.LayoutParams(px(150), px(150), Gravity.CENTER));
-                slot.setContentDescription(mark);
-                slot.setOnClickListener(view -> {
-                    icon = mark;
+                WalletIconTile tile = new WalletIconTile(host, label, label);
+                slot.addView(tile, new FrameLayout.LayoutParams(px(146), px(146), Gravity.CENTER));
+                tile.setOnClickListener(view -> {
+                    icon = label;
+                    iconPicked = true;
+                    suggestFace();
                     refreshAppearance();
                 });
-                iconPills.put(mark, disc);
-                row.addView(slot, new LinearLayout.LayoutParams(0, px(154), 1));
+                iconPills.put(label, tile);
+                strip.addView(slot, new LinearLayout.LayoutParams(0, -1, 1));
             }
-            add(page, row, page.getChildCount() == 0 ? 0 : 25, 0, 154);
+            while (strip.getChildCount() < 5) strip.addView(new View(host), new LinearLayout.LayoutParams(0, -1, 1));
+            add(rows, strip, rows.getChildCount() == 0 ? 0 : 16, 0, 150);
         }
-        return rail;
+        return rows;
+    }
+
+    private CardFace selectedFace() {
+        String title = nameField == null ? "" : nameField.getText().toString().trim();
+        return CardFace.resolve(faceId, icon, title, type, color, colorEnd, cardMark);
+    }
+
+    private void suggestFace() {
+        String brand = CardFace.brand(icon);
+        CardFace current = selectedFace();
+        if ((facePicked || existing != null) && current != null && brand.equals(current.issuer)) {
+            if (faceGrid != null) showGroup(current.group);
+            return;
+        }
+        facePicked = false;
+        CardFace match = CardFace.suggested(brand, type);
+        faceId = match == null ? null : match.id;
+        if (faceGrid != null) {
+            CardFace example = match != null ? match : CardFace.suggested(brand, "");
+            if (example != null) showGroup(example.group);
+            else if (iconPicked) showGroup(CardFace.Group.CLASSIC);
+        }
+    }
+
+    private View facePicker() {
+        LinearLayout picker = column();
+        LinearLayout tabs = row();
+        tabs.setBackground(shape(CHIP, 36));
+        pad(tabs, 8, 8, 8, 8);
+        for (CardFace.Group group : CardFace.Group.values()) {
+            TextView tab = button(group.title, 39, GREY, Color.TRANSPARENT, 28, () -> showGroup(group));
+            tabs.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+            faceTabs.put(group, tab);
+        }
+        add(picker, tabs, 0, 0, 118);
+        faceGrid = column();
+        add(picker, faceGrid, 24, 0, -2);
+        CardFace chosen = selectedFace();
+        showGroup(chosen != null ? chosen.group : existing == null ? CardFace.Group.CHINA : CardFace.Group.CLASSIC);
+        return picker;
+    }
+
+    private void showGroup(CardFace.Group group) {
+        boolean credit = Ledger.Account.isCreditType(type);
+        if (openGroup == group && creditFirst == credit) return;
+        creditFirst = credit;
+        openGroup = group;
+        for (Map.Entry<CardFace.Group, TextView> entry : faceTabs.entrySet()) {
+            boolean selected = entry.getKey() == group;
+            TextView tab = entry.getValue();
+            tab.setSelected(selected);
+            tab.setTextColor(selected ? BLUE : GREY);
+            tab.setBackground(touch(selected ? Color.WHITE : Color.TRANSPARENT, 28));
+        }
+        faceGrid.removeAllViews();
+        samples.clear();
+        swatches.clear();
+        if (group == CardFace.Group.CLASSIC) {
+            add(faceGrid, palette(), 8, 0, -2);
+        } else if (group == CardFace.Group.PAY) {
+            addSamples(group, false);
+        } else {
+            addSamples(group, credit);
+            addSamples(group, !credit);
+        }
+        refreshSamples(selectedFace());
+    }
+
+    private void addSamples(CardFace.Group group, boolean credit) {
+        if (group != CardFace.Group.PAY) {
+            TextView heading = text(credit ? "信用卡" : "储蓄卡 / 借记卡", 36, GREY, true);
+            add(faceGrid, heading, faceGrid.getChildCount() == 0 ? 0 : 24, 6, 54);
+        }
+        LinearLayout strip = null;
+        for (CardFace face : CardFace.values()) {
+            if (face.group != group || face.credit != credit) continue;
+            if (strip == null || strip.getChildCount() == 2) {
+                strip = row();
+                add(faceGrid, strip, 14, 0, -2);
+            }
+            LinearLayout item = column();
+            FrameLayout frame = new FrameLayout(host);
+            WalletArtwork.Card sample = new WalletArtwork.Card(host, WalletArtwork.printed(face), px(25), 0);
+            sample.setPrint(face, CardPrint.Mode.SAMPLE);
+            FrameLayout.LayoutParams print = new FrameLayout.LayoutParams(-1, -1);
+            print.setMargins(px(12), px(12), px(12), px(12));
+            frame.addView(sample, print);
+            add(item, frame, 0, 4, 283);
+            TextView title = text(face.title, 33, GREY, false);
+            title.setGravity(Gravity.CENTER);
+            title.setSingleLine();
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            add(item, title, 4, 0, 50);
+            item.setContentDescription(face.title + (group == CardFace.Group.PAY ? "" : credit ? "信用卡" : "储蓄卡") + "卡面");
+            item.setFocusable(true);
+            item.setOnClickListener(v -> {
+                faceId = face.id;
+                iconPicked = facePicked = true;
+                if (!icon.startsWith("content:")) icon = face.issuer;
+                refreshAppearance();
+            });
+            strip.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+            samples.put(face, frame);
+        }
+        if (strip != null && strip.getChildCount() == 1) {
+            strip.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1));
+        }
+    }
+
+    private void refreshSamples(CardFace current) {
+        refreshSwatches(current);
+        for (Map.Entry<CardFace, View> entry : samples.entrySet()) {
+            boolean selected = entry.getKey() == current;
+            GradientDrawable rim = shape(Color.WHITE, 36);
+            if (selected) rim.setStroke(px(7), BLUE);
+            entry.getValue().setBackground(rim);
+            ((View) entry.getValue().getParent()).setSelected(selected);
+        }
     }
 
     private View palette() {
@@ -570,6 +663,8 @@ final class AccountEditor {
                         colorEnd = palette[2];
                         darkText = WalletArtwork.palette("", "", 0, color, colorEnd, null).darkText;
                         cardMark = mark;
+                        faceId = CardFace.CLASSIC;
+                        iconPicked = facePicked = true;
                         refreshAppearance();
                     });
                     swatches.put(value, item);
@@ -586,25 +681,35 @@ final class AccountEditor {
     private void refreshAppearance() {
         refreshChips(typeChips, type);
         refreshChips(currencyChips, currency);
-        for (Map.Entry<String, FrameLayout> entry : iconPills.entrySet()) {
-            boolean selected = entry.getKey().equals(normalizeIcon(icon));
-            GradientDrawable border = shape(WHITE, 80);
-            if (selected) border.setStroke(px(6), BLUE);
-            entry.getValue().setBackground(border);
-            entry.getValue().setSelected(selected);
+        String brand = CardFace.brand(icon);
+        for (Map.Entry<String, View> entry : iconPills.entrySet()) {
+            entry.getValue().setSelected(entry.getKey().equals(brand));
         }
+        CardFace current = selectedFace();
+        refreshSamples(current);
+        refreshBalance();
+        boolean smokeFilm = "mastercard".equals(cardMark) || color == PALETTES[4][0] || color == PALETTES[4][1];
+        boolean blueFilm = color == PALETTES[6][1] || color == PALETTES[7][1];
+        paletteHint.setText(current != null ? current.issuer : smokeFilm ? "配 钛雾烟银膜" : blueFilm ? "配 出厂雾蓝膜" : "配 香槟珍珠膜");
+        if (preview != null) preview.update();
+    }
+
+    private void refreshSwatches(CardFace current) {
         for (Map.Entry<Integer, View> entry : swatches.entrySet()) {
             int key = entry.getKey();
             int[] palette = colors(key);
             WalletArtwork.Palette swatch = WalletArtwork.palette("", "", 0, palette[1], palette[2], null);
             GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR, swatch.surface);
             surface.setCornerRadius(px(30));
-            boolean selected = java.util.Objects.equals(cardMark, paletteMark(key))
+            boolean selected = current == null && java.util.Objects.equals(cardMark, paletteMark(key))
                     && (key == color || palette[1] == color && (colorEnd == null || palette[2] == colorEnd));
             if (selected) surface.setStroke(px(7), BLUE);
             entry.getValue().setBackground(surface);
             entry.getValue().setSelected(selected);
         }
+    }
+
+    private void refreshBalance() {
         boolean credit = Ledger.Account.isCreditType(type);
         suffixField.setVisibility(type.equals("Apple Store") ? View.GONE : View.VISIBLE);
         if (suffixField.getVisibility() == View.GONE) suffixError.clear();
@@ -626,10 +731,6 @@ final class AccountEditor {
         limitValue.setText(creditLimit == null || creditLimit == 0 ? "未设置" : money(creditLimit, false));
         dueRow.setVisibility(credit ? View.VISIBLE : View.GONE);
         dueValue.setText(creditDueDay == null || creditDueDay == 0 ? "不设" : "每月 " + creditDueDay + " 日");
-        boolean smokeFilm = "mastercard".equals(cardMark) || color == PALETTES[4][0] || color == PALETTES[4][1];
-        boolean blueFilm = color == PALETTES[6][1] || color == PALETTES[7][1];
-        paletteHint.setText(smokeFilm ? "配 钛雾烟银膜" : blueFilm ? "配 出厂雾蓝膜" : "配 香槟珍珠膜");
-        if (preview != null) preview.update();
     }
 
     private void refreshChips(Map<String, TextView> views, String value) {
@@ -681,7 +782,7 @@ final class AccountEditor {
             window.setDimAmount(.45f);
         }
         overlay.show();
-        if (window != null) window.setLayout(px(984), px(528));
+        if (window != null) window.setLayout(px(984), px(590));
         card.setScaleX(.88f);
         card.setScaleY(.88f);
         card.animate().scaleX(1).scaleY(1).setDuration(270).start();
@@ -701,7 +802,7 @@ final class AccountEditor {
             }
             long opening = existing == null ? balance : Math.addExact(existing.opening, Math.subtractExact(balance, startingBalance));
             String region = existing == null ? null : existing.cardTerms.region;
-            Ledger.CardTerms terms = new Ledger.CardTerms(cardMark, region, creditLimit, creditDueDay);
+            Ledger.CardTerms terms = new Ledger.CardTerms(cardMark, region, creditLimit, creditDueDay, faceId);
             onSave.accept(new Draft(existing == null ? 0 : existing.id, opening, balance,
                     name, type, suffix, currency, icon, color, trackBalance, colorEnd, darkText, terms));
             dialog.dismiss();
@@ -830,29 +931,11 @@ final class AccountEditor {
     }
 
     private static String inferIcon(String name) {
+        if (name.isEmpty()) return ICONS[0][0];
+        String brand = CardFace.brand(name);
+        if (!brand.equals(name)) return brand;
         for (String[] row : ICONS) for (String mark : row) if (name.contains(mark)) return mark;
-        return name.isEmpty() ? ICONS[0][0] : name;
-    }
-
-    private static String normalizeIcon(String value) {
-        switch (value.toLowerCase(Locale.ROOT).replace(" ", "")) {
-            case "cmb": return "招商银行";
-            case "icbc": return "工行信用卡";
-            case "alipay": return "支付宝";
-            case "wechat": return "微信";
-            case "ccb": return "建设银行";
-            case "abc": return "农业银行";
-            case "psbc": return "邮储银行";
-            case "mastercard": return "Mastercard";
-            case "googlepay":
-            case "gpay": return "G Pay";
-            case "visa": return "VISA";
-            case "jdfinance": return "京东金融";
-            case "okx": return "OKX";
-            case "plasma": return "Plasma";
-            case "appstore": return "App Store";
-            default: return value;
-        }
+        return name;
     }
 
     private static int[] colors(int key) {
@@ -884,12 +967,12 @@ final class AccountEditor {
         PreviewCard(boolean film) {
             super(host);
             setClipToOutline(true);
-            WalletArtwork.shadow(this, px(79), 0, px(42), color);
-            texture = new WalletArtwork.Card(host, null, px(79), 0);
+            WalletArtwork.shadow(this, px(55), 0, px(42), color);
+            texture = new WalletArtwork.Card(host, null, px(55), 0);
             addView(texture, new FrameLayout.LayoutParams(-1, -1));
             if (film) {
                 float density = host.getResources().getDisplayMetrics().density;
-                GlassSurface overlay = new GlassSurface(host, px(79) / density);
+                GlassSurface overlay = new GlassSurface(host, px(55) / density);
                 overlay.setBackdrop(texture);
                 overlay.setTint(0x58fff5fc);
                 overlay.setOptics(8f, 13f);
@@ -903,47 +986,60 @@ final class AccountEditor {
             name.setGravity(Gravity.CENTER_VERTICAL);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            place(name, 190, 61, 451, 85);
+            place(name, 190, 61, 397, 85);
             product = text("", 40, WHITE, false);
             product.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             product.setSingleLine(true);
             product.setEllipsize(TextUtils.TruncateAt.END);
             place(product, 597, 60, 332, 85);
             network = WalletArtwork.cardMark(host, cardMark);
-            place(network, 805, 271, 124, 76);
+            place(network, 805, 296, 124, 76);
             balanceTitle = text("余额", 39, WHITE, false);
             balanceTitle.setGravity(Gravity.CENTER_VERTICAL);
-            place(balanceTitle, 57, 306, 296, 60);
+            place(balanceTitle, 57, 344, 296, 60);
             amount = text("", 96, WHITE, true);
             amount.setTypeface(ReferenceAssets.numbers(host, 900));
             amount.setGravity(Gravity.CENTER_VERTICAL);
             amount.setSingleLine(true);
             amount.setAutoSizeTextTypeUniformWithConfiguration(px(42), px(96), 1, TypedValue.COMPLEX_UNIT_PX);
-            place(amount, 57, 358, 840, 126);
+            place(amount, 57, 398, 840, 126);
         }
 
         void update() {
             String title = nameField == null ? "" : nameField.getText().toString().trim();
-            WalletArtwork.Palette palette = WalletArtwork.palette(title, icon, walletPosition, color, colorEnd, darkText);
+            CardFace design = selectedFace();
+            boolean bank = design != null && design.image != 0;
+            WalletArtwork.Palette palette = design == null ? WalletArtwork.palette(title, icon, walletPosition,
+                    color, colorEnd, darkText) : WalletArtwork.printed(design);
             texture.setPalette(palette);
+            texture.setPrint(design, CardPrint.Mode.WALLET);
+            texture.setClassicBank(type);
+            pictogram.setVisibility(bank ? View.INVISIBLE : View.VISIBLE);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_PX, px(bank ? 44 : 55));
+            position(name, bank ? 57 : 190, bank ? 316 : 61, bank ? 411 : 397);
+            position(product, bank ? 468 : 597, bank ? 316 : 60, bank ? 280 : 332);
+            position(balanceTitle, bank ? 750 : 57, bank ? 330 : 344, bank ? 176 : 296);
+            balanceTitle.setGravity((bank ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL);
+            balanceTitle.setSingleLine();
+            position(amount, design == CardFace.WORLD ? 268 : 57, 398, bank ? 658 : 840);
             if (Build.VERSION.SDK_INT >= 28) {
                 setOutlineAmbientShadowColor(palette.surface[1]);
                 setOutlineSpotShadowColor(palette.surface[1]);
             }
             String digits = suffixField == null || type.equals("Apple Store") ? "" : suffixField.getText().toString().trim();
-            name.setText(title.isEmpty() ? "账户名称" : title);
+            name.setText(title.isEmpty() ? design == null ? "账户名称" : design.issuer : title);
             product.setText(type + (digits.isEmpty() ? "" : " · " + digits));
             boolean light = palette.darkText;
             int main = light ? INK : WHITE;
             int soft = light ? 0xaa25313b : 0xd9ffffff;
-            name.setTextColor(title.isEmpty() ? (light ? 0x8e25313b : 0x8cffffff) : main);
+            name.setTextColor(title.isEmpty() && design == null ? (light ? 0x8e25313b : 0x8cffffff) : main);
             product.setTextColor(soft);
             boolean credit = Ledger.Account.isCreditType(type);
             balanceTitle.setText(trackBalance ? credit ? "欠款" : "余额" : "不跟踪余额");
             balanceTitle.setTextColor(soft);
             amount.setTextColor(main);
             amount.setVisibility(trackBalance ? View.VISIBLE : View.INVISIBLE);
-            WalletArtwork.setCardMark(network, cardMark);
+            WalletArtwork.setCardMark(network, design == null ? cardMark : null);
             String formatted = trackBalance ? money(credit ? Math.max(0, -balance) : balance, true) : "不计余额";
             SpannableString display = new SpannableString(formatted);
             if (trackBalance) {
@@ -955,7 +1051,7 @@ final class AccountEditor {
             } else {
                 display.setSpan(new RelativeSizeSpan(.6f), 0, display.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            amount.setText(display);
+            amount.setText(ThemeColors.hidden(host) ? "••••" : display);
             if (!icon.equals(shownIcon)) {
                 shownIcon = icon;
                 pictogram.removeAllViews();
@@ -967,12 +1063,21 @@ final class AccountEditor {
                     photo.setClipToOutline(true);
                     android.graphics.Bitmap image = WalletArtwork.accountPhoto(host, icon, 256);
                     photo.setImageBitmap(image);
-                    face = image == null ? new Logo(inferIcon(title)) : photo;
+                    face = image == null ? logo(inferIcon(title)) : photo;
                 } else {
-                    face = new Logo(icon);
+                    face = logo(icon);
                 }
                 pictogram.addView(face, new FrameLayout.LayoutParams(px(79), px(79), Gravity.CENTER));
             }
+        }
+
+        private void position(View view, int x, int y, int width) {
+            FrameLayout.LayoutParams bounds = (FrameLayout.LayoutParams) view.getLayoutParams();
+            if (bounds.leftMargin == px(x) && bounds.topMargin == px(y) && bounds.width == px(width)) return;
+            bounds.leftMargin = px(x);
+            bounds.topMargin = px(y);
+            bounds.width = px(width);
+            view.setLayoutParams(bounds);
         }
 
         private void place(View view, int x, int y, int width, int height) {
@@ -999,119 +1104,11 @@ final class AccountEditor {
         }
     }
 
-    private final class Logo extends View {
-        private final String label;
-        private final Drawable known;
-        private final android.graphics.Bitmap original;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
-        private final RectF bounds = new RectF();
-
-        Logo(String name) {
-            super(host);
-            label = normalizeIcon(name);
-            original = ReferenceAssets.brand(host, label.equals("G Pay") ? "googlepay" : label);
-            boolean direct = label.contains("招商") || label.contains("工行") || label.contains("支付宝")
-                    || label.contains("微信") || label.contains("Plasma") || label.equals("美国区");
-            known = direct ? new TransactionEditor.AccountDrawable(label) : null;
-            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            int size = Math.min(getWidth(), getHeight());
-            if (original != null) {
-                int state = canvas.save();
-                path.rewind();
-                path.addCircle(size / 2f, size / 2f, size / 2f, Path.Direction.CW);
-                canvas.clipPath(path);
-                bounds.set(0, 0, size, size);
-                paint.setFilterBitmap(true);
-                canvas.drawBitmap(original, null, bounds, paint);
-                canvas.restoreToCount(state);
-                return;
-            }
-            if (known != null) {
-                known.setBounds(0, 0, size, size);
-                known.draw(canvas);
-                return;
-            }
-            canvas.save();
-            canvas.scale(size / 100f, size / 100f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(WHITE);
-            canvas.drawCircle(50, 50, 48, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2.5f);
-            paint.setColor(0xffe3e3e3);
-            canvas.drawCircle(50, 50, 48, paint);
-            paint.setStyle(Paint.Style.FILL);
-            switch (label) {
-                case "建设银行":
-                    paint.setColor(0xff005aa5);
-                    canvas.drawCircle(50, 50, 34, paint);
-                    paint.setColor(WHITE);
-                    path.rewind();
-                    path.moveTo(50, 33); path.lineTo(67, 50); path.lineTo(50, 67); path.lineTo(33, 50); path.close();
-                    canvas.drawPath(path, paint);
-                    paint.setStrokeWidth(4);
-                    canvas.drawLine(54, 14, 83, 44, paint);
-                    canvas.drawLine(65, 12, 91, 37, paint);
-                    break;
-                case "农业银行":
-                    paint.setColor(0xff40a39b);
-                    canvas.drawCircle(50, 50, 37, paint);
-                    paint.setColor(WHITE);
-                    canvas.drawCircle(50, 50, 26, paint);
-                    paint.setStrokeWidth(6);
-                    paint.setColor(0xff40a39b);
-                    canvas.drawLine(45, 14, 45, 84, paint);
-                    canvas.drawLine(55, 14, 55, 84, paint);
-                    canvas.drawLine(34, 51, 66, 51, paint);
-                    break;
-                case "邮储银行":
-                    paint.setColor(0xff10684f);
-                    paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD_ITALIC));
-                    label(canvas, "邮", 59, 73);
-                    break;
-                case "QQ":
-                    paint.setColor(0xff1c1b1b);
-                    canvas.drawOval(25, 15, 75, 84, paint);
-                    paint.setColor(WHITE);
-                    canvas.drawOval(34, 43, 66, 81, paint);
-                    paint.setColor(0xfff23b35);
-                    canvas.drawRoundRect(24, 46, 76, 54, 4, 4, paint);
-                    paint.setColor(0xfff1b826);
-                    canvas.drawOval(41, 34, 59, 42, paint);
-                    break;
-                case "G Pay":
-                    paint.setColor(0xff4e5662);
-                    paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                    label(canvas, "G Pay", 26, 60);
-                    break;
-                case "VISA":
-                    paint.setColor(0xff1432b7);
-                    canvas.drawCircle(50, 50, 49, paint);
-                    paint.setColor(WHITE);
-                    paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD_ITALIC));
-                    label(canvas, "VISA", 29, 61);
-                    break;
-                default:
-                    paint.setColor(0xff6e7892);
-                    canvas.drawCircle(50, 50, 45, paint);
-                    paint.setColor(WHITE);
-                    paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-                    label(canvas, label.isEmpty() ? "账" : label.substring(0, label.offsetByCodePoints(0, 1)), 45, 66);
-                    break;
-            }
-            canvas.restore();
-        }
-
-        private void label(Canvas canvas, String word, float size, float baseline) {
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(size);
-            canvas.drawText(word, 50, baseline, paint);
-        }
-
+    private ImageView logo(String label) {
+        ImageView image = new ImageView(host);
+        image.setImageDrawable(new TransactionEditor.AccountDrawable(host, CardFace.brand(label)));
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return image;
     }
 
     private final class Mark extends View {

@@ -173,7 +173,7 @@ final class OverviewInsights extends LinearLayout {
         TextView status = label("账单都够扣", 12, green, false);
         status.setGravity(Gravity.CENTER_VERTICAL);
         card.addView(status, new LayoutParams(-1, dp(17)));
-        SharedPreferences display = context.getSharedPreferences("ledger-display", Context.MODE_PRIVATE);
+        SharedPreferences display = DemoMode.storage(context, "ledger-display");
         total.onChange = () -> {
             boolean global = ThemeColors.hidden(context);
             boolean hidden = global || display.getBoolean("wallet-hidden", false) && !total.peeled;

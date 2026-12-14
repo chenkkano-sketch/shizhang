@@ -96,6 +96,8 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     private enum Screen { PRIMARY, SEARCH, ASSISTANT, SETTINGS, YEAR, BILLS, QUICK, DEBTS, DEBT_DETAIL }
 
     private Ledger ledger;
+    private boolean presenting;
+    private static final String STATE_PRESENTING = "presenting";
     private ExchangeRates rates;
     private ReplicaSettings.Page settingsPage = ReplicaSettings.Page.ROOT;
     private long selectedWalletAccountId;
@@ -153,9 +155,12 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     @Override
     public void onCreate(Bundle saved) {
+        presenting = DemoMode.enabled(this);
+        boolean changedBook = saved != null && presenting != saved.getBoolean(STATE_PRESENTING, false);
+        if (changedBook) saved = null;
         super.onCreate(saved);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        ledger = new Ledger(this);
+        ledger = new Ledger(this, presenting);
         rates = new ExchangeRates(this);
         boolean newDemoWorkbook = ledger.initializeDemo(LocalDate.now());
         selectedDay = LocalDate.now();
@@ -186,9 +191,15 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             searchState.originScroll = saved.getInt("searchOriginScroll");
             searchState.focus = false;
         }
-        if (saved == null && LedgerReminders.isReminderIntent(getIntent())) screen = Screen.BILLS;
+        if (changedBook) {
+            // Don't replay a private search, selected account or navigation history into another book.
+            screen = Screen.SETTINGS;
+            settingsPage = ReplicaSettings.Page.DATA;
+        } else if (!presenting && saved == null && LedgerReminders.isReminderIntent(getIntent())) {
+            screen = Screen.BILLS;
+        }
         render();
-        if (newDemoWorkbook && saved == null) root.post(() -> LedgerReminders.requestFirstRunPermission(this));
+        if (!presenting && newDemoWorkbook && saved == null) root.post(() -> LedgerReminders.requestFirstRunPermission(this));
         if (saved != null && scroll != null && (screen != Screen.PRIMARY || tab != 0)) {
             int savedScroll = saved.getInt("pageScroll");
             ScrollView target = scroll;
@@ -198,6 +209,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean(STATE_PRESENTING, presenting);
         out.putInt("tab", tab);
         out.putString("day", selectedDay.toString());
         out.putString("month", month.toString());
@@ -223,6 +235,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         super.onSaveInstanceState(out);
     }
 
+    @Override protected void onRestoreInstanceState(Bundle state) {
+        if (state.getBoolean(STATE_PRESENTING, false) == presenting) super.onRestoreInstanceState(state);
+    }
+
     @Override
     protected void onDestroy() {
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
@@ -243,6 +259,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         changes.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(dateChanges, changes, RECEIVER_NOT_EXPORTED);
         else registerReceiver(dateChanges, changes);
+        if (presenting != DemoMode.enabled(this)) {
+            recreate();
+            return;
+        }
         AutoBookingService.refreshPermissions();
         boolean refreshBooking = resumed && (autoBookingRevision != AutoBooking.revision
                 || screen == Screen.SETTINGS && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
@@ -338,7 +358,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (LedgerReminders.isReminderIntent(intent)) open(Screen.BILLS);
+        if (!presenting && LedgerReminders.isReminderIntent(intent)) open(Screen.BILLS);
     }
 
     @Override
@@ -368,6 +388,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void render(boolean readOnlyNavigation) {
+        if (presenting != DemoMode.enabled(this)) return;
         if (drawerAnimator != null && drawerAnimator.isRunning()) {
             overviewScrollPosition = drawerSettleTarget;
             drawerAnimator.cancel();
@@ -400,7 +421,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             primaryDemo = needsArchive && ledger.hasDemoData();
         } else if (overviewDrawer != null) {
             retainedDrawer = overviewDrawer;
-            overviewDisplay = getSharedPreferences("ledger-display", MODE_PRIVATE).getAll();
+            overviewDisplay = DemoMode.storage(this, "ledger-display").getAll();
         }
         if (outgoingTabScene != null) finishTabScene(outgoingTabScene);
         BackdropScene outgoing = reuseNav || returningToOverview ? scene : null;
@@ -767,7 +788,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     private void updateSystemBars() {
         boolean dark = ThemeColors.dark(this);
         boolean lightIndicators = dark || screen == Screen.YEAR || screen == Screen.DEBT_DETAIL
-                || (screen == Screen.PRIMARY && tab < 2);
+                || (screen == Screen.PRIMARY && tab < 2 && (tab != 0 || !overviewHero.lightCashBackground()));
         View windowRoot = root;
         windowRoot.post(() -> {
             if (root != windowRoot) return;
@@ -806,12 +827,13 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         overviewDate = (TextView) overviewLabels.getChildAt(1);
         titleStack.addView(overviewLabels, new FrameLayout.LayoutParams(-1, -2));
         header.addView(titleStack, new LinearLayout.LayoutParams(0, -2, 1));
-        GlassSurface assistant = glassButton("assistant", "助手", Color.WHITE, 46, this::openAssistant);
+        int iconInk = overviewHero.lightCashBackground() ? 0xff222630 : Color.WHITE;
+        GlassSurface assistant = glassButton("assistant", "助手", iconInk, 46, this::openAssistant);
         assistant.setTint(overviewGlassTint());
         assistant.setBackdrop(backdrop);
         header.addView(assistant);
         space(header, 14);
-        GlassSurface add = glassButton("add", "记一笔", Color.WHITE, 46, () -> editEntry(null));
+        GlassSurface add = glassButton("add", "记一笔", iconInk, 46, () -> editEntry(null));
         add.setTint(overviewGlassTint());
         add.setBackdrop(backdrop);
         header.addView(add);
@@ -822,10 +844,11 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     private LinearLayout overviewLabelColumn() {
         LinearLayout title = column();
-        TextView heading = label("", 35, Color.WHITE, true);
+        boolean light = overviewHero.lightCashBackground();
+        TextView heading = label("", 35, light ? 0xff17181c : Color.WHITE, true);
         heading.setTypeface(ReferenceAssets.text(this, 700));
         heading.setTranslationY(-dp(5));
-        TextView date = label("", 15, 0xfff5efec, true);
+        TextView date = label("", 15, light ? 0xff515661 : 0xfff5efec, true);
         date.setTypeface(ReferenceAssets.text(this, 500));
         date.setTranslationY(-dp(12));
         title.addView(heading);
@@ -839,6 +862,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private int overviewGlassTint() {
+        if (overviewHero.lightCashBackground()) return 0x6fffffff;
         if (ThemeColors.dark(this)) return 0x16ffffff;
         return 0x44000000 | (OverviewPalette.shade(overviewPalette[1], 170, 247) & 0x00ffffff);
     }
@@ -1665,7 +1689,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         LocalDate today = LocalDate.now();
         // The wallet can change its eye/film state without rebuilding the book.
         if (retainedDrawer != null && overviewHero.canReuse(overviewDay, today)
-                && overviewDisplay.equals(getSharedPreferences("ledger-display", MODE_PRIVATE).getAll())
+                && overviewDisplay.equals(DemoMode.storage(this, "ledger-display").getAll())
                 && overviewHero.getParent() instanceof ViewGroup && retainedDrawer.getParent() instanceof ViewGroup) {
             overviewDrawer = retainedDrawer;
             ((ViewGroup) overviewHero.getParent()).removeView(overviewHero);
@@ -1708,7 +1732,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         overviewDrawer = new OverviewPanel(this, primaryDemo, overviewDrawerTint(), budget(),
                 entries, accounts, rules, extras.debts(), original, new OverviewPanel.Actions() {
             @Override public void toggleDrawer() { animateDrawer(); }
-            @Override public void clearDemo() { confirmClearDemo(); }
+            @Override public void clearDemo() {
+                if (presenting) openSearchSettings(ReplicaSettings.Page.DATA);
+                else confirmClearDemo();
+            }
             @Override public void budget() { editBudget(); }
             @Override public boolean hasQuickTemplates() { return quick.hasTemplates(); }
             @Override public View quickStrip() { return quick.strip(); }
@@ -2296,7 +2323,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             case IMPORT_WECHAT: requestBill(IMPORT_WECHAT); break;
             case IMPORT_ALIPAY: requestBill(IMPORT_ALIPAY); break;
             case CLEAR_DEMO: confirmClearDemo(); break;
-            case LOAD_DEMO: confirmLoadDemo(); break;
+            case SWITCH_DEMO: switchDemo(Boolean.parseBoolean(arg)); break;
             case TEST_AI: testAssistant(); break;
             case PREFERENCE_CHANGED: preferenceChanged(arg); break;
             default: break;
@@ -2428,41 +2455,77 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
     }
 
+    private void switchDemo(boolean next) {
+        if (importProgress != null || next == presenting || presenting != DemoMode.enabled(this)) return;
+        if (!next) {
+            commitDemoSwitch(false);
+            return;
+        }
+        importProgress = LedgerModal.progress(this, "正在准备独立的示例账本…");
+        BACKUP_IO.execute(() -> {
+            try {
+                DemoMode.prepare(getApplicationContext());
+            } catch (RuntimeException error) {
+                runOnUiThread(() -> {
+                    if (finishBillProgress()) demoSwitchFailed();
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (finishBillProgress()) commitDemoSwitch(true);
+            });
+        });
+    }
+
+    private void commitDemoSwitch(boolean next) {
+        if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
+        try {
+            DemoMode.setEnabled(this, next);
+        } catch (RuntimeException failure) {
+            demoSwitchFailed();
+            return;
+        }
+        AutoBookingService.onDemoModeChanged();
+        LedgerReminders.onDemoModeChanged(this);
+        // Drop the previous view hierarchy, cached account views and their callbacks together.
+        recreate();
+    }
+
+    private void demoSwitchFailed() {
+        render();
+        Toast.makeText(this, "未能切换账本，当前账本已保留", Toast.LENGTH_LONG).show();
+    }
+
     private void confirmClearDemo() {
+        if (presenting) return;
         confirmDataChange("清空示例数据？", "会删除全部流水（包括自己添加和导入的记录）、账户、周期账单、欠款、随手记和预算。"
-                + "其余设置和汇率保留。", "清空", () -> changeDemo(false));
+                + "其余设置和汇率保留。", "清空", this::clearInitialDemo);
     }
 
-    private void confirmLoadDemo() {
-        confirmDataChange("载入示例数据？", "当前的流水、账户、周期账单、欠款和随手记会被示例数据替换。"
-                + "建议先导出备份。", "载入", () -> changeDemo(true));
-    }
-
-    private void changeDemo(boolean load) {
+    private void clearInitialDemo() {
+        if (presenting || DemoMode.enabled(this)) return;
         LocalDate today = LocalDate.now();
         try {
-            if (!(load ? ledger.reloadDemo(today) : ledger.clearDemo(today))) return;
+            if (!ledger.clearDemo(today)) return;
         } catch (RuntimeException error) {
-            Toast.makeText(this, load ? "无法载入示例数据" : "无法清空示例数据", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "无法清空示例数据", Toast.LENGTH_LONG).show();
             return;
         }
         SharedPreferences.Editor preferences = prefs().edit().remove(BUDGET_CENTS).remove(BUDGET_CURRENCY);
-        if (load) preferences.remove("ledger_start");
-        else preferences.putString("ledger_start", today.toString());
-        preferences.apply();
+        preferences.putString("ledger_start", today.toString()).apply();
         resetWalletForWorkbook();
         overviewScrollPosition = 0;
         LedgerReminders.resetForWorkbook(this);
         if (screen == Screen.SETTINGS && settingsPage == ReplicaSettings.Page.DATA) render();
         else selectTab(0);
-        showDataConfirmation(load ? "已载入示例数据" : "已清空，先在钱包里添加账户，再记第一笔吧");
+        showDataConfirmation("已清空，先在钱包里添加账户，再记第一笔吧");
     }
 
     private void resetWalletForWorkbook() {
         selectedWalletAccountId = 0;
         walletScrollPosition = 0;
         prefs().edit().remove("editor-account").apply();
-        SharedPreferences display = getSharedPreferences("ledger-display", MODE_PRIVATE);
+        SharedPreferences display = DemoMode.storage(this, "ledger-display");
         SharedPreferences.Editor states = display.edit();
         for (String key : display.getAll().keySet()) {
             if (key.startsWith("wallet-peeled-") || key.startsWith("wallet-balance-hidden-")) states.remove(key);
@@ -2535,6 +2598,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void requestBill(int request) {
+        if (presenting) return;
         String[] types = request == IMPORT_WECHAT
                 ? new String[]{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         "application/vnd.ms-excel", "application/octet-stream", "application/zip"}
@@ -2550,6 +2614,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void requestBackup(boolean export) {
+        if (presenting) return;
         Intent intent = new Intent(export ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
@@ -2571,6 +2636,9 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (presenting != DemoMode.enabled(this)) return;
+        if (presenting && (request == ScreenshotFolder.REQUEST || request == EXPORT_BACKUP || request == IMPORT_BACKUP
+                || request == IMPORT_WECHAT || request == IMPORT_ALIPAY)) return;
         if (request == ScreenshotFolder.REQUEST) {
             if (result == RESULT_OK && data != null) ScreenshotFolder.authorize(this, data.getData());
             if (screen == Screen.SETTINGS) render();
@@ -2592,7 +2660,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         BACKUP_IO.execute(() -> {
             BillImport bill;
             try (InputStream input = getContentResolver().openInputStream(uri);
-                 Ledger worker = new Ledger(getApplicationContext())) {
+                 Ledger worker = new Ledger(getApplicationContext(), presenting)) {
                 if (input == null) throw new IOException();
                 bill = BillImport.read(source, input, worker.importedBillKeys());
             } catch (IOException | RuntimeException error) {
@@ -2618,7 +2686,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         importProgress = LedgerModal.progress(this, "正在导入" + bill.source.label + "账单…");
         BACKUP_IO.execute(() -> {
             int added;
-            try (Ledger worker = new Ledger(getApplicationContext())) {
+            try (Ledger worker = new Ledger(getApplicationContext(), presenting)) {
                 added = worker.importBills(bill, mapping);
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {
@@ -2658,6 +2726,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
                 .put("autoRecord", prefs().getBoolean(ReplicaSettings.AUTO_POST, true))
                 .put("checkUpdates", prefs().getBoolean(ReplicaSettings.LEGACY_CHECK_UPDATES, false))
                 .put("hideAmounts", ThemeColors.hidden(this))
+                .put("realMoney", prefs().getBoolean(ReplicaSettings.REAL_MONEY, false))
                 .put("cardFilm", prefs().getBoolean(ReplicaSettings.FILM_ENABLED, true))
                 .put("weatherEnabled", prefs().getBoolean(ReplicaSettings.WEATHER_ENABLED, true))
                 .put("frequentAppsMode", FrequentApps.mode(this))
@@ -2744,7 +2813,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
                 }
                 ReceiptIcons.validate(snapshot);
                 runOnUiThread(() -> {
-                    if (isDestroyed()) return;
+                    if (isDestroyed() || DemoMode.enabled(this)) return;
                     confirmDataChange("导入数据？", "当前的流水、账户、周期账单、欠款和设置会被这个文件里的数据替换。"
                             + "导入前会在本机另存一份现在的数据。", "导入", () -> backupThenRestore(snapshot));
                 });
@@ -2757,7 +2826,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void backupThenRestore(LedgerBackup.Snapshot incoming) {
-        if (importProgress != null) return;
+        if (importProgress != null || presenting || DemoMode.enabled(this)) return;
         LedgerBackup.Snapshot previous;
         try {
             previous = currentBackup();
@@ -2834,6 +2903,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             restoreBoolean(edit, settings, "checkUpdates", ReplicaSettings.LEGACY_CHECK_UPDATES);
             restoreBoolean(edit, settings, "hideAmount", ReplicaSettings.HIDE_AMOUNTS);
             restoreBoolean(edit, settings, "hideAmounts", ReplicaSettings.HIDE_AMOUNTS);
+            restoreBoolean(edit, settings, "realMoney", ReplicaSettings.REAL_MONEY);
             restoreBoolean(edit, settings, "cardFilm", ReplicaSettings.FILM_ENABLED);
             restoreBoolean(edit, settings, "weatherEnabled", ReplicaSettings.WEATHER_ENABLED);
             if (settings.has("frequentApps")) {
@@ -3174,7 +3244,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     private void detachWalletAccount(long id) {
         ledger.detachAccount(id);
-        getSharedPreferences("ledger-display", MODE_PRIVATE).edit().remove("wallet-peeled-" + id)
+        DemoMode.storage(this, "ledger-display").edit().remove("wallet-peeled-" + id)
                 .remove("wallet-balance-hidden-" + id).apply();
         if (prefs().getLong("editor-account", 0) == id) prefs().edit().remove("editor-account").apply();
         if (selectedWalletAccountId == id) selectedWalletAccountId = 0;

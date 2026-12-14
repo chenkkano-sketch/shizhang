@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 
 final class Ledger extends SQLiteOpenHelper {
+    private static final int SCHEMA_VERSION = 13;
+    private static final String DEMO_DATABASE = "ledger-demo.sqlite";
     static final long UNASSIGNED_ACCOUNT = -1L;
     static final String UNASSIGNED_ACCOUNT_NAME = "未指定账户";
     static final Account UNASSIGNED = new Account(UNASSIGNED_ACCOUNT, UNASSIGNED_ACCOUNT_NAME, 0,
@@ -35,6 +37,7 @@ final class Ledger extends SQLiteOpenHelper {
     private static final int ARCHIVE_CHARS = 32 * 1024;
     private final Context context;
     private final ExchangeRates rates;
+    private final boolean demo;
     static final class Account {
         final long id, opening;
         final String name, type, suffix, currency, icon;
@@ -85,19 +88,24 @@ final class Ledger extends SQLiteOpenHelper {
 
     static final class CardTerms {
         static final CardTerms EMPTY = new CardTerms(null, null, null, null);
-        final String mark, region;
+        final String mark, region, face;
         final Long limit;
         final Integer dueDay;
 
         CardTerms(String mark, String region, Long limit, Integer dueDay) {
+            this(mark, region, limit, dueDay, null);
+        }
+
+        CardTerms(String mark, String region, Long limit, Integer dueDay, String face) {
             this.mark = mark;
             this.region = region;
             this.limit = limit;
             this.dueDay = dueDay;
+            this.face = face;
         }
 
         boolean isEmpty() {
-            return mark == null && region == null && limit == null && dueDay == null;
+            return mark == null && region == null && limit == null && dueDay == null && face == null;
         }
 
         LocalDate nextDueDate(LocalDate today) {
@@ -279,9 +287,19 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     Ledger(Context context) {
-        super(context, "ledger.sqlite", null, 12);
+        this(context, DemoMode.enabled(context));
+    }
+
+    static String databaseName(boolean demo) {
+        return demo ? DEMO_DATABASE : "ledger.sqlite";
+    }
+
+    // Select both stores from the same snapshot, even if the mode changes while this helper is open.
+    Ledger(Context context, boolean demo) {
+        super(context, databaseName(demo), null, SCHEMA_VERSION);
         this.context = context.getApplicationContext();
-        rates = new ExchangeRates(context);
+        this.demo = demo;
+        rates = new ExchangeRates(context, demo);
     }
 
     @Override
@@ -295,7 +313,7 @@ final class Ledger extends SQLiteOpenHelper {
                 "type TEXT NOT NULL DEFAULT '', suffix TEXT NOT NULL DEFAULT '', currency TEXT NOT NULL DEFAULT 'CNY', " +
                 "icon TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0, track_balance INTEGER NOT NULL DEFAULT 1, " +
                 "color_end INTEGER, dark_text INTEGER, card_mark TEXT, card_region TEXT, credit_limit INTEGER, due_day INTEGER, " +
-                "sort_order INTEGER)");
+                "sort_order INTEGER, card_face TEXT)");
         db.execSQL("CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, cents INTEGER NOT NULL, " +
                 "account_id INTEGER NOT NULL REFERENCES accounts(id), start_day TEXT NOT NULL, " +
                 "name TEXT NOT NULL, category TEXT NOT NULL, frequency TEXT NOT NULL DEFAULT 'MONTHLY', " +
@@ -350,6 +368,8 @@ final class Ledger extends SQLiteOpenHelper {
             createExtras(db);
         }
         if (oldVersion < 5) migrateArchive(db);
+        // The pre-v7 upgrade also writes all CardTerms fields when restoring retained account rows.
+        if (oldVersion < 13) db.execSQL("ALTER TABLE accounts ADD COLUMN card_face TEXT");
         if (oldVersion < 7) migrateCardFields(db, oldVersion < 6);
         if (oldVersion < 8) migrateRuleService(db);
         if (oldVersion < 9) migrateRuleStatus(db);
@@ -363,7 +383,7 @@ final class Ledger extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE entries ADD COLUMN subcategory TEXT NOT NULL DEFAULT ''");
             db.execSQL("CREATE INDEX entries_category ON entries(category, subcategory)");
         }
-        if (newVersion > 12) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
+        if (newVersion > SCHEMA_VERSION) throw new IllegalStateException("Unsupported ledger schema " + newVersion);
     }
 
     private static void createExtras(SQLiteDatabase db) {
@@ -376,14 +396,14 @@ final class Ledger extends SQLiteOpenHelper {
         List<Account> result = new ArrayList<>();
         try (Cursor cursor = getReadableDatabase().rawQuery(
                 "SELECT id, name, opening, type, suffix, currency, icon, color, track_balance, color_end, dark_text, " +
-                        "card_mark, card_region, credit_limit, due_day " +
+                        "card_mark, card_region, credit_limit, due_day, card_face " +
                         "FROM accounts WHERE id > 0 ORDER BY sort_order IS NULL, sort_order, id", null)) {
             while (cursor.moveToNext()) {
                 result.add(new Account(cursor.getLong(0), cursor.getString(1), cursor.getLong(2), cursor.getString(3),
                         cursor.getString(4), cursor.getString(5), cursor.getString(6), cursor.getInt(7), cursor.getInt(8) != 0,
                         cursor.isNull(9) ? null : cursor.getInt(9), cursor.isNull(10) ? null : cursor.getInt(10) != 0,
                         new CardTerms(cursor.getString(11), cursor.getString(12), cursor.isNull(13) ? null : cursor.getLong(13),
-                                cursor.isNull(14) ? null : cursor.getInt(14))));
+                                cursor.isNull(14) ? null : cursor.getInt(14), cursor.getString(15))));
             }
         }
         return result;
@@ -573,6 +593,7 @@ final class Ledger extends SQLiteOpenHelper {
         values.put("card_region", terms.region);
         values.put("credit_limit", terms.limit);
         values.put("due_day", terms.dueDay);
+        values.put("card_face", terms.face);
     }
 
     private static ContentValues entryValues(Entry entry) {
@@ -630,7 +651,7 @@ final class Ledger extends SQLiteOpenHelper {
             if (quickHistory != null) {
                 MerchantCorrections.Rule memory = MerchantCorrections.lookup(db, merchant);
                 if (memory == null || memory.accountId != draft.account || !"CNY".equals(account.currency)) return false;
-                CategoryCatalog.Item category = memory.category(new CategoryCatalog(context).visible(false));
+                CategoryCatalog.Item category = memory.category(new CategoryCatalog(context, demo).visible(false));
                 if (category == null || !category.name.equals(draft.category) || !MerchantCorrections.hasHistory(
                         quickHistory, LedgerBackup.retainedTransactions(extras), merchant)) return false;
             }
@@ -652,19 +673,19 @@ final class Ledger extends SQLiteOpenHelper {
             boolean unchanged = old != null && old.displayCategory().equals(saved.displayCategory())
                     && old.subcategory.equals(saved.subcategory) && (old.nativeCents > 0) == (saved.nativeCents > 0);
             if (!unchanged && !saved.subcategory.isEmpty()) {
-                CategoryCatalog.Item child = new CategoryCatalog(context).forEntry(saved);
+                CategoryCatalog.Item child = new CategoryCatalog(context, demo).forEntry(saved);
                 if (child == null || child.parentId.isEmpty()) {
                     throw new IllegalArgumentException("二级分类已更改，请重新选择分类");
                 }
             }
             if (account.id == UNASSIGNED_ACCOUNT) ensureUnassignedAccount(db);
             long id = saveEntry(saved);
-            ReceiptIcons.remember(db, context, saved.appName, saved.appIcon);
+            ReceiptIcons.remember(db, context, saved.appName, saved.appIcon, demo);
             if (extras != null && LedgerBackup.saveReceiptMetadata(extras, id, old, saved, merchant, remark))
                 storeExtras(db, extras);
             if (learnMerchant && !merchant.isEmpty()) {
                 MerchantCorrections.Rule defaults = MerchantCorrections.expense(saved, merchant,
-                        new CategoryCatalog(context).visible(false));
+                        new CategoryCatalog(context, demo).visible(false));
                 if (defaults != null) MerchantCorrections.put(db, defaults);
             }
             db.setTransactionSuccessful();
@@ -693,7 +714,7 @@ final class Ledger extends SQLiteOpenHelper {
     }
 
     int importBills(BillImport bill, Map<String, Account> mapping) {
-        CategoryCatalog catalog = new CategoryCatalog(context);
+        CategoryCatalog catalog = new CategoryCatalog(context, demo);
         Map<String, String> income = new HashMap<>(), expense = new HashMap<>();
         for (CategoryCatalog.Item item : catalog.items(true)) income.put(item.id, item.name);
         for (CategoryCatalog.Item item : catalog.items(false)) expense.put(item.id, item.name);
@@ -761,7 +782,7 @@ final class Ledger extends SQLiteOpenHelper {
         String categoryId = null;
         boolean labelIsAnotherId = false;
         if (!income) {
-            for (CategoryCatalog.Item item : new CategoryCatalog(context).items(false)) {
+            for (CategoryCatalog.Item item : new CategoryCatalog(context, demo).items(false)) {
                 if (item.name.equals(from)) {
                     categoryId = item.id;
                 } else if (item.id.equals(from)) {
@@ -1268,18 +1289,22 @@ final class Ledger extends SQLiteOpenHelper {
         }
     }
 
-    boolean reloadDemo(LocalDate today) {
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-        try {
-            if (hasDemoData()) return false;
-            installDemo(db, today);
-            db.setTransactionSuccessful();
-            return true;
+    // The ordinary workbook may itself contain examples mixed with real transactions.
+    // Never use its "demo" flag to decide which database is safe to reset.
+    static void prepareDemo(Context context, LocalDate today) {
+        try (Ledger preview = new Ledger(context, true)) {
+            if (!DEMO_DATABASE.equals(preview.getDatabaseName())) throw new IllegalStateException("示例账本路径错误");
+            SQLiteDatabase db = preview.getWritableDatabase();
+            db.beginTransaction();
+            try {
+                db.delete("app_state", null, null);
+                preview.installDemo(db, today);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         } catch (IOException invalid) {
             throw new IllegalStateException("无法载入示例账本", invalid);
-        } finally {
-            db.endTransaction();
         }
     }
 
@@ -1348,7 +1373,7 @@ final class Ledger extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             JSONObject next = extras().put(key, value);
-            if ("quick".equals(key)) ReceiptIcons.rememberTemplates(db, context, next.optJSONArray(key));
+            if ("quick".equals(key)) ReceiptIcons.rememberTemplates(db, context, next.optJSONArray(key), demo);
             storeExtras(db, next);
             db.setTransactionSuccessful();
         } catch (JSONException error) {

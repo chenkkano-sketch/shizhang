@@ -1,6 +1,6 @@
 # 品牌图标来源
 
-自用、非商用。图标版权归各自公司所有。图标保存在 `res/raw/brand_<key>.webp`，App 内统一裁成圆角。
+自用、非商用。图标与卡面版权归各权利人所有。图标保存在 `res/raw/brand_<key>.*`，卡面保存在 `res/raw/face_<key>.*`，App 内按显示区域裁成圆角。
 原有图标由 `tools/fetch_icons.py` 下载。
 
 2026-12-12 核对了 17 个默认应用和 40 个备选应用。下表源文件为 512 × 512 且带有商店链接的条目使用中国大陆 App Store 当时提供的 PNG，按原像素转为无损 WebP。淘宝、拼多多等活动图标随应用打包，不会联网更新。
@@ -342,3 +342,44 @@
 | zhuanzhuan | [App Store（cn）](https://apps.apple.com/cn/app/id1002355194)「转转-二手官方验」12.22.15 · Zhuanzhuan Co.,Ltd. · com.wuba.zhuanzhuan | https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/8c/04/b8/8c04b8c2-e122-3682-8485-c72f840c4565/AppIcon-0-0-1x_U007epad-0-1-0-85-220.png/512x512bb.png |
 | zoom | [App Store（us）](https://apps.apple.com/us/app/id546505307)「Zoom Workplace」7.2.6 · Zoom Communications, Inc. · us.zoom.videomeetings | https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/8e/8d/83/8e8d8334-d896-6873-9823-8a7ac6d41b3d/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.png |
 | zuoyebang | [App Store（cn）](https://apps.apple.com/cn/app/id803781859)「作业帮-原题精讲 教材同步学」14.56.0 · Guangzhou Polar Future Culture Technology Co., Ltd · com.baidu.homework | https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/fd/94/af/fd94afef-6c2f-cf56-f965-f733e59a2693/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.png |
+
+## 1.4 国内银行图标与卡面
+
+2026-12-14 收录。采用各银行公开展示的无卡号、无姓名产品图，在本机绘制时裁去展示图外围留白。
+
+| 资源名 | 来源 | 原图 |
+|---|---|---|
+| brand_cmbc | [中国民生银行 · bank-icon-cn](https://github.com/cellier/bank-icon-cn) | [PNG](https://raw.githubusercontent.com/cellier/bank-icon-cn/master/png/72/%E4%B8%AD%E5%9B%BD%E6%B0%91%E7%94%9F%E9%93%B6%E8%A1%8C@3x.png) |
+| brand_boc | [中国银行 · App Store](https://apps.apple.com/cn/app/id399608199) | [PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/39/fb/f0/39fbf03d-2551-e155-1e01-22356b94d4d4/AppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/512x512bb.png) |
+| face_cmbc_dunhuang | [民生国宝系列主题信用卡 · 致敬敦煌](https://creditcard.cmbc.com.cn/tyglweb/home/cn/web/product/index.shtml?partNumber=306) | [PNG](https://cdn.creditcard.cmbc.com.cn/wsonline/resource/pic/sykt0153.png) |
+| face_cmbc_world | [民生万事达卡世界之极信用卡](https://creditcard.cmbc.com.cn/tyglweb/home/cn/web/product/high/world/index.shtml) | [PNG](https://cdn.creditcard.cmbc.com.cn/tygl/resource/2024/10/6916435888957621.png) |
+| face_icbc_tower | [工银欧洲旅行联名信用卡 · 塔影](https://www.icbc.com.cn/page/1177298988342300672.html) | [JPG](https://v.icbc.com.cn/userfiles/resources/icbc/xinyongka/images/2026/ozlx9.jpg) |
+| face_icbc_simple | [工银简爱信用卡](https://icbc.com.cn/column/1202919116567662593.html) | [JPG](https://v.icbc.com.cn/userfiles/resources/icbc/xinyongka/images/2026/jak01.jpg) |
+| face_icbc_qilin | [工银金麒麟卡](https://www.icbc.com.cn/page/721857535593447431.html) | [JPG](https://v.icbc.com.cn/userfiles/Resources/ICBC/grjr/images/2023/jqlk.jpg) |
+| face_ccb_dragon | [建行银联龙卡通](https://ebank.ccb.com/cn/personal/debitcard/dragoncard.html) | [JPG](https://ebank.ccb.com/cn/personal/debitcard/20090207_1233978841/clip_image002.jpg) |
+| face_ccb_tiger | [建行龙卡生肖卡 · 龙腾虎跃](https://ebank.ccb.com/cn/personal/debitcard/czcard.html) | [JPG](https://ebank.ccb.com/cn/personal/debitcard/20090207_1233978805/clip_image002.jpg) |
+| face_boc_cypress | [中行万事达人民币借记卡 · 金卡](https://www.bankofchina.com/bcservice/bc2/202609/t20260909_25691336.html) | [JPG](https://pic.bankofchina.com/bcservice/202609/W020260909564256468638.jpg) |
+| face_boc_village | [中行万事达人民币借记卡 · 普卡](https://www.bankofchina.com/bcservice/bc2/202609/t20260909_25691336.html) | [JPG](https://pic.bankofchina.com/bcservice/202609/W020260909564254958357.jpg) |
+| face_boc_platinum | [中行 Visa 美元借记卡 · 白金](https://www.bankofchina.com/bcservice/bc2/202609/t20260909_25691327.html) | [JPG](https://pic.bankofchina.com/bcservice/202609/W020260909559147332126.jpg) |
+| face_boc_signature | [中行 Visa 美元借记卡 · 御玺](https://www.bankofchina.com/bcservice/bc2/202609/t20260909_25691327.html) | [JPG](https://pic.bankofchina.com/bcservice/202609/W020260909559149474999.jpg) |
+
+微信支付和支付宝的专属卡面由应用绘制，用于标识支付账户。支付宝图形参考 [Simple Icons](https://cdn.jsdelivr.net/npm/simple-icons@v14/icons/alipay.svg)。信用卡、白条及其他通用欠款图标（brand_creditcard、brand_baitiao、brand_debt_*）为自绘图标。花呗、京东、微信和支付宝图标沿用原有资源。
+
+## 1.4 海外银行图标与卡面
+
+2026-12-14 收录。银行图标使用 App Store 提供的 256 × 256 PNG。卡面来自各发行方的产品展示页，保留原文件，仅在显示时裁去外围留白。图片和商标归各权利人所有。
+
+| 资源名 | 来源 | 原图 |
+|---|---|---|
+| brand_chase | [Chase Mobile · App Store（us）](https://apps.apple.com/us/app/id298867247) | [PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/4f/b8/7d/4fb87d42-71b2-2646-c3bf-59028445bcf8/ChaseLiquidGlass-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.png) |
+| brand_capitalone | [Capital One Mobile · App Store（us）](https://apps.apple.com/us/app/id407558537) | [PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/fb/7a/08/fb7a0802-e50e-4d97-3585-41081047b065/AppIcon-0-0-1x_U007epad-0-1-P3-85-220.png/256x256bb.png) |
+| brand_usbank | [U.S. Bank Mobile Banking · App Store（us）](https://apps.apple.com/us/app/id458734623) | [PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/c0/72/c1/c072c18e-4beb-2bd5-c386-1a4232ea8f05/AppIcon-0-0-1x_U007epad-0-1-0-85-220.png/256x256bb.png) |
+| brand_dbs | [DBS digibank · App Store（sg）](https://apps.apple.com/sg/app/id1068403826) | [PNG](https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/10/c6/10/10c6107f-2587-9d74-dede-a89e8adcf30d/AppIcon-0-0-1x_U007emarketing-0-11-0-sRGB-85-220.png/256x256bb.png) |
+| face_chase_preferred | [Chase Sapphire Preferred](https://creditcards.chase.com/rewards-credit-cards/sapphire/preferred) | [PNG](https://creditcards.chase.com/bcs/api/images/file/public-card-marketplace/site-assets/sapphire/preferred/sapphire-preferred-card.png) |
+| face_chase_reserve | [Chase Sapphire Reserve](https://creditcards.chase.com/) | [PNG](https://creditcards.chase.com/content/dam/jpmc-marketplace/card-art/sapphire_reserve_card_Halo.png) |
+| face_capitalone_savor | [Capital One Savor](https://www.capitalone.com/credit-cards/) | [PNG](https://ecm.capitalone.com/WCM/card/products/new-savor-card-art.png) |
+| face_capitalone_venture | [Capital One Venture X](https://www.capitalone.com/credit-cards/) | [PNG](https://ecm.capitalone.com/WCM/card/products/venture-x-card-art.png) |
+| face_capitalone_silver | [Capital One Quicksilver](https://www.capitalone.com/credit-cards/) | [PNG](https://ecm.capitalone.com/WCM/card/products/quicksilver_cardart.png) |
+| face_usbank_sea | [U.S. Bank Visa 借记卡 · Sea Turtle](https://www.usbank.com/bank-accounts/checking-accounts/debit-cards.html) | [JPG](https://www.usbank.com/content/dam/usbank/en/images/illustrations/illustration-cardart-sea-turtle-3x2.jpg) |
+| face_usbank_beach | [U.S. Bank Visa 借记卡 · Serene Beach](https://www.usbank.com/bank-accounts/checking-accounts/debit-cards.html) | [JPG](https://www.usbank.com/content/dam/usbank/en/images/illustrations/illustration-cardart-serene-beach-3x2.jpg) |
+| face_dbs_union | [DBS 银联白金借记卡](https://www.dbs.com.sg/personal/cards/debit-cards/default.page) | [WEBP](https://www.dbs.com.sg/iwov-resources/media/images/redesign/cards/card-comparator-card-face/dbs-unionpay-platinum-debit.webp) |

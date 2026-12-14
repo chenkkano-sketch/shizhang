@@ -14,8 +14,7 @@ final class ThemeColors {
                     + "[+−-]?[0-9][0-9,]*(?:\\.[0-9]+)?");
 
     static SharedPreferences settings(Context context) {
-        // Keep one historical file for the activity and background services, regardless of applicationId.
-        return context.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        return DemoMode.storage(context, "MainActivity");
     }
 
     static boolean dark(Context context) {

@@ -299,7 +299,9 @@ final class OverviewPanel extends LinearLayout {
             addInset(footer, 16, 16, 70);
         }
         if (demo) {
-            TextView note = text("以上是虚构的示例账目，可点顶部提示条\n或在 钱包 › 设置 › 数据 里清空。", 12, MUTED, false);
+            TextView note = text(DemoMode.enabled(getContext())
+                    ? "正在展示独立的示例账本。\n可在「钱包 › 设置 › 数据」切回原账本。"
+                    : "以上是虚构的示例账目，可点顶部提示条\n或在 钱包 › 设置 › 数据 里清空。", 12, MUTED, false);
             note.setGravity(Gravity.CENTER);
             note.setLineSpacing(dp(3), 1f);
             addInset(note, 16, 19, -2);
@@ -417,10 +419,11 @@ final class OverviewPanel extends LinearLayout {
         pad(banner, 13, 0, 12, 0);
         TextView spark = text("✧", 19, BLUE, true);
         banner.addView(spark, new LayoutParams(dp(20), -2));
-        TextView title = text("当前账本含有示例数据", 12, MUTED, true);
+        boolean presenting = DemoMode.enabled(getContext());
+        TextView title = text(presenting ? "正在使用示例数据" : "当前账本含有示例数据", 12, MUTED, true);
         title.setSingleLine(true);
         banner.addView(title, new LayoutParams(0, -2, 1));
-        TextView action = text("清空整个账本 ›", 12, BLUE, true);
+        TextView action = text(presenting ? "演示设置 ›" : "清空整个账本 ›", 12, BLUE, true);
         action.setSingleLine(true);
         banner.addView(action);
         banner.setOnClickListener(v -> actions.clearDemo());
@@ -471,7 +474,7 @@ final class OverviewPanel extends LinearLayout {
             LedgerPages.WalletProjection projection, Actions actions) {
         if (accounts.isEmpty()) return;
         Context context = getContext();
-        SharedPreferences display = context.getSharedPreferences("ledger-display", Context.MODE_PRIVATE);
+        SharedPreferences display = DemoMode.storage(context, "ledger-display");
         LinearLayout row = line();
         row.setClipChildren(false);
         row.setClipToPadding(false);
@@ -499,8 +502,9 @@ final class OverviewPanel extends LinearLayout {
             List<Ledger.Entry> current, SharedPreferences display, Actions actions) {
         Context context = getContext();
         boolean dark = ThemeColors.dark(context);
-        WalletArtwork.Palette palette = WalletArtwork.palette(account.name, account.icon, index, account.color,
-                account.colorEnd, account.darkText, dark);
+        CardFace face = CardFace.of(account);
+        WalletArtwork.Palette palette = face == null ? WalletArtwork.palette(account.name, account.icon, index,
+                account.color, account.colorEnd, account.darkText, dark) : WalletArtwork.printed(face);
         boolean pale = palette.darkText;
         if (pale && palette.stacked != null && Color.luminance(palette.surface[1]) > .65f) {
             palette = new WalletArtwork.Palette(palette.stacked, palette.stacked, palette.overlapped, pale);
@@ -509,6 +513,7 @@ final class OverviewPanel extends LinearLayout {
         int soft = pale ? 0xff647287 : 0xf1ffffff;
         int radius = dp(25);
         AccountHighlight highlight = new AccountHighlight(context, account.id, display, palette, radius);
+        highlight.artwork.setPrint(face, CardPrint.Mode.OVERVIEW);
         highlight.setOnClickListener(v -> actions.wallet(account.id));
         WalletArtwork.shadow(highlight, radius, dp(8), dp(5), dark ? Color.BLACK : palette.surface[1]);
 

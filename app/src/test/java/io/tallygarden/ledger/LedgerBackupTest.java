@@ -11,6 +11,7 @@ import java.util.Collections;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
 public final class LedgerBackupTest {
@@ -144,6 +145,46 @@ public final class LedgerBackupTest {
         row.remove("note");
         Ledger.Entry empty = read(backup.toString()).entries.get(0);
         assertEquals("美团", ReceiptPresentation.from(null, empty, null).title);
+    }
+
+    @Test public void walletFaceCanBeChangedAndClearedWithoutLosingOtherCardFields() throws Exception {
+        JSONObject original = new JSONObject(BACKUP);
+        original.getJSONArray("methods").getJSONObject(0).put("face", "cmb_classic").put("mark", "visa")
+                .put("region", "HK").put("limit", 5000).put("dueDay", 18).put("custom", "保留");
+        LedgerBackup.Snapshot snapshot = read(original.toString());
+        assertEquals("cmb_classic", snapshot.accounts.get(0).cardTerms.face);
+
+        for (String face : new String[]{"plain", null}) {
+            Ledger.Account card = snapshot.accounts.get(0);
+            Ledger.CardTerms old = card.cardTerms;
+            Ledger.CardTerms changed = new Ledger.CardTerms(old.mark, old.region, old.limit, old.dueDay, face);
+            snapshot.accounts.set(0, new Ledger.Account(card.id, card.name, card.opening, card.type, card.suffix,
+                    card.currency, card.icon, card.color, card.trackBalance, card.colorEnd, card.darkText, changed));
+            String exported = write(snapshot);
+            JSONObject row = new JSONObject(exported).getJSONArray("methods").getJSONObject(0);
+            assertEquals("保留", row.getString("custom"));
+            if (face == null) assertFalse(row.has("face"));
+            snapshot = read(exported);
+            Ledger.CardTerms restored = snapshot.accounts.get(0).cardTerms;
+            assertEquals(face, restored.face);
+            assertEquals("visa", restored.mark);
+            assertEquals("HK", restored.region);
+            assertEquals(Long.valueOf(500000), restored.limit);
+            assertEquals(Integer.valueOf(18), restored.dueDay);
+        }
+    }
+
+    @Test public void walletFaceWorksWithoutCreditTermsOrAnOriginalRow() throws Exception {
+        LedgerBackup.Snapshot snapshot = read(BACKUP);
+        assertNull(snapshot.accounts.get(0).cardTerms.face);
+        Ledger.CardTerms face = new Ledger.CardTerms(null, null, null, null, "wechat");
+        assertFalse(face.isEmpty());
+        snapshot.accounts.add(new Ledger.Account(2, "零钱", 0, "钱包", "", "CNY", "微信", 0, true, null, null, face));
+        String exported = write(snapshot);
+        assertFalse(new JSONObject(exported).getJSONArray("methods").getJSONObject(0).has("face"));
+        Ledger.CardTerms restored = read(exported).accounts.get(1).cardTerms;
+        assertEquals("wechat", restored.face);
+        assertNull(restored.mark);
     }
 
     @Test public void preservesWalletOrderAndAccountLinksAfterReordering() throws Exception {

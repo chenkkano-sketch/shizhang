@@ -29,7 +29,7 @@ final class SettingsSecrets {
     private final SharedPreferences preferences;
 
     SettingsSecrets(Context context) {
-        preferences = context.getSharedPreferences(VAULT, Context.MODE_PRIVATE);
+        preferences = DemoMode.storage(context, VAULT);
     }
 
     boolean configured(String provider) {

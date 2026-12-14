@@ -48,7 +48,7 @@ final class AiGateway {
             + "缺少必要数据时只追问最需要补充的一项，不编造流水或声称已记账。";
 
     private static SharedPreferences preferences(Context context) {
-        return context.getApplicationContext().getSharedPreferences("assistant_transport", Context.MODE_PRIVATE);
+        return DemoMode.storage(context, "assistant_transport");
     }
 
     static Config config(Context context) {

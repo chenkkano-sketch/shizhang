@@ -95,7 +95,7 @@ final class SearchPage {
                     + "截图 截屏 识别 全部应用 OCR 自动修正 管理商家记忆 商户 分类 资产账户 无障碍 记账后自动删除截图 稳定运行设置 允许后台运行 允许自启动 应用后台锁定 关闭省电模式 无限制"),
             new Shortcut(Action.DATA, "导入和导出数据", "设置 › 数据 · 微信和支付宝账单", "export", 0xff525861, 0xffe8e9e9, false,
                     "备份 恢复 微信账单导入 支付宝账单导入 导入微信账单 导入支付宝账单 CSV XLSX"),
-            new Shortcut(Action.APPEARANCE, "外观设置", "设置 › 外观", "moon", INDIGO, 0xffebebfa, false, "深色 主题 天气 保护膜")
+            new Shortcut(Action.APPEARANCE, "外观设置", "设置 › 外观", "moon", INDIGO, 0xffebebfa, false, "深色 主题 天气 保护膜 真实钱币模式 纸币 硬币")
     };
 
     private final Activity host;

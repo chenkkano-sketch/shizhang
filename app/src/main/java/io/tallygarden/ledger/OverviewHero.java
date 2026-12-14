@@ -31,6 +31,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.ScrollView;
 
@@ -128,6 +129,10 @@ final class OverviewHero extends View {
     private final Typeface regular, medium, semibold, number, fraction, rulerRegular, rulerSelected;
     private final ExchangeRates rates;
     private final String baseCurrency;
+    private final CashDeck cash;
+    private ValueAnimator entrance, legendAnimator;
+    private float entryProgress = 1, labelProgress;
+    private boolean numericLegend, entered;
     private Consumer<LocalDate> onTicketClick;
     private Consumer<LocalDate> onDatePreview;
 
@@ -171,8 +176,8 @@ final class OverviewHero extends View {
         rulerSelected = ReferenceAssets.numbers(context, 700);
         categories = new CategoryCatalog(context);
         rates = new ExchangeRates(context);
-        String suggested = ThemeColors.settings(context).getString(ReplicaSettings.BASE_CURRENCY, "CNY");
-        baseCurrency = rates.hasRate(suggested) ? suggested : "CNY";
+        baseCurrency = currentCurrency();
+        cash = useCash() ? new CashDeck(context, baseCurrency, dark) : null;
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         topInteractionInset = Math.round(TOP_INTERACTION_INSET_DP * getResources().getDisplayMetrics().density);
         for (Ledger.Entry entry : entries) {
@@ -205,9 +210,24 @@ final class OverviewHero extends View {
         return selectedDate;
     }
 
+    private String currentCurrency() {
+        String selected = ThemeColors.settings(getContext()).getString(ReplicaSettings.BASE_CURRENCY, "CNY");
+        return rates.hasRate(selected) ? selected : "CNY";
+    }
+
+    private boolean useCash() {
+        return !hidden && ThemeColors.settings(getContext()).getBoolean(ReplicaSettings.REAL_MONEY, false)
+                && CashBreakdown.supports(baseCurrency);
+    }
+
+    boolean lightCashBackground() {
+        return cash != null && !dark;
+    }
+
     boolean canReuse(LocalDate date, LocalDate currentDay) {
         return today == currentDay.toEpochDay() && dark == ThemeColors.dark(getContext())
                 && hidden == ThemeColors.hidden(getContext()) && settle == null
+                && baseCurrency.equals(currentCurrency()) && (cash != null) == useCash()
                 && selectedDate.equals(date) && datePosition == positionOf(date.toEpochDay());
     }
 
@@ -235,12 +255,16 @@ final class OverviewHero extends View {
         if (id != today && !entriesByDay.containsKey(id) && !upcoming.containsKey(id)) {
             long nearby = nearestDay(positionOf(id));
             if (Math.abs(nearby - id) > 1) {
-                return dark ? PageBackdrop.DARK_OVERVIEW_IDLE : PageBackdrop.OVERVIEW_IDLE;
+                return lightCashBackground() ? CASH_IDLE
+                        : dark ? PageBackdrop.DARK_OVERVIEW_IDLE : PageBackdrop.OVERVIEW_IDLE;
             }
             id = nearby;
         }
-        return colorsFor(id).backdrop;
+        TicketColors colors = colorsFor(id);
+        return lightCashBackground() ? colors.lightCash : colors.backdrop;
     }
+
+    private static final int[] CASH_IDLE = {0xfff8fafc, 0xffe8ebf0, 0xffdee3eb, 0xffd6dbe1};
 
     private TicketColors colorsFor(long day) {
         Day summary = summaries.get(day);
@@ -256,11 +280,15 @@ final class OverviewHero extends View {
     }
 
     private static final class TicketColors {
-        final int[] backdrop;
+        final int[] backdrop, lightCash;
         final PorterDuffColorFilter front, back;
 
         TicketColors(int[] backdrop, boolean dark) {
             this.backdrop = backdrop;
+            lightCash = new int[]{OverviewPalette.shade(backdrop[0], 243, 251),
+                    OverviewPalette.shade(backdrop[1], 220, 240),
+                    OverviewPalette.shade(backdrop[2], 205, 227),
+                    OverviewPalette.shade(backdrop[3], 194, 221)};
             // Reuse the two neutral paper textures, including their shadow and perforations.
             front = new PorterDuffColorFilter(OverviewPalette.shade(backdrop[1], dark ? 209 : 240, 255),
                     PorterDuff.Mode.MULTIPLY);
@@ -302,9 +330,10 @@ final class OverviewHero extends View {
         return space;
     }
 
-    // Only share the unprinted paper textures. The first layout checks the new view's width.
+    // Share only artwork, never a previous day's amounts or denomination counts.
     void inheritPapers(OverviewHero previous) {
         if (previous == null || previous.getContext() != getContext() || previous.dark != dark) return;
+        if (cash != null) cash.inheritArtwork(previous.cash);
         if (getWidth() != 0 && getWidth() != previous.paperWidth) return;
         paperWidth = previous.paperWidth;
         System.arraycopy(previous.papers, 0, papers, 0, papers.length);
@@ -318,14 +347,61 @@ final class OverviewHero extends View {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (entered || !hasLegend()) return;
+        entered = true;
+        animateCashIn();
+    }
+
+    private void animateCashIn() {
+        if (entrance != null) entrance.cancel();
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            entryProgress = 1;
+            invalidate();
+            return;
+        }
+        entrance = ValueAnimator.ofFloat(0, 1);
+        entrance.setDuration(525);
+        entrance.setInterpolator(null);
+        entrance.addUpdateListener(frame -> {
+            entryProgress = (float) frame.getAnimatedValue();
+            invalidate();
+        });
+        entrance.start();
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         if (getWidth() <= 0 || getHeight() <= topInteractionInset) return;
         int save = canvas.save();
         canvas.translate(0, topInteractionInset);
         canvas.scale(getWidth() / WIDTH, (getHeight() - topInteractionInset) / HEIGHT);
-        drawDeck(canvas);
+        if (cash != null) drawCash(canvas);
+        else drawDeck(canvas);
         drawRuler(canvas, dateAt(datePosition));
         canvas.restoreToCount(save);
+    }
+
+    private void drawCash(Canvas canvas) {
+        float center = deckPosition(datePosition);
+        int left = Math.max(0, (int) Math.floor(center));
+        int right = Math.min(receiptDays.size() - 1, (int) Math.ceil(center));
+        for (int slot = left; slot <= right; slot++) {
+            float offset = slot - center;
+            if (Math.abs(offset) >= .99f) continue;
+            CashDeck.Page page = receipt(receiptDays.get(slot)).cashPage;
+            if (page != null) {
+                cash.draw(canvas, page, offset, ticketPress, entryProgress, labelProgress);
+            } else {
+                // No money to depict. Keep the original empty-day action or exact sub-coin receipt.
+                int save = canvas.save();
+                canvas.translate(offset * 965, 0);
+                canvas.rotate(offset * 9, CENTER, DECK_PIVOT);
+                drawDeckCard(canvas, slot, 0);
+                canvas.restoreToCount(save);
+            }
+        }
     }
 
     private void drawDeck(Canvas canvas) {
@@ -504,13 +580,13 @@ final class OverviewHero extends View {
             float opacity = edgeOpacity(x);
             boolean major = tick % 5 == 0;
             paint.setStrokeWidth(major ? 5.3f : 3.3f);
-            paint.setColor(whiteWithAlpha((major ? .92f : .44f) * opacity));
+            paint.setColor(rulerColor((major ? .92f : .44f) * opacity));
             canvas.drawLine(x, RULER_TOP, x, RULER_TOP + (major ? 48 : 24), paint);
         }
 
         paint.setStrokeWidth(7.7f);
         paint.setColor(NEEDLE);
-        canvas.drawLine(CENTER, TICKET_BOTTOM + 8, CENTER, RULER_TOP + 58, paint);
+        canvas.drawLine(CENTER, cash == null ? TICKET_BOTTOM + 8 : 725, CENTER, RULER_TOP + 58, paint);
 
         for (long date = day - 5; date <= day + 5; date++) {
             float x = CENTER + (positionOf(date) - datePosition) * DATE_STEP;
@@ -523,7 +599,7 @@ final class OverviewHero extends View {
                     : Integer.toString(labelDate.getDayOfMonth());
             Typeface rulerTypeface = labelDate.getDayOfMonth() == 1 ? regular
                     : (selected ? rulerSelected : rulerRegular);
-            setText(43, rulerTypeface, whiteWithAlpha((selected ? 1 : .93f) * opacity));
+            setText(43, rulerTypeface, rulerColor((selected ? 1 : .93f) * opacity));
             canvas.drawText(caption, x, 868, paint);
             if (date == today) {
                 paint.setStyle(Paint.Style.STROKE);
@@ -531,7 +607,7 @@ final class OverviewHero extends View {
                 canvas.drawCircle(x, 895, 9.1f, paint);
                 paint.setStyle(Paint.Style.FILL);
             } else if (entriesByDay.containsKey(date)) {
-                paint.setColor(whiteWithAlpha(.86f * opacity));
+                paint.setColor(rulerColor(.86f * opacity));
                 canvas.drawCircle(x, 895, 6.2f, paint);
             } else if (upcoming.containsKey(date)) {
                 paint.setStyle(Paint.Style.STROKE);
@@ -555,8 +631,9 @@ final class OverviewHero extends View {
         return t * t * (3 - 2 * t);
     }
 
-    private static int whiteWithAlpha(float opacity) {
-        return Color.argb(Math.round(255 * opacity), 255, 248, 238);
+    private int rulerColor(float opacity) {
+        return lightCashBackground() ? Color.argb(Math.round(255 * opacity), 54, 62, 76)
+                : Color.argb(Math.round(255 * opacity), 255, 248, 238);
     }
 
     private Receipt receipt(long day) {
@@ -570,13 +647,22 @@ final class OverviewHero extends View {
             int count = summary.visibleCount();
             String merchant = summary.merchant();
             String title = count == 1 ? merchant : merchant + " 等 " + count + " 笔";
-            String caption = summary.totals.income.signum() > 0
-                    ? "收入 " + (hidden ? "••••" : "+" + ExchangeRates.format(
-                            rates.displayCents(summary.totals.income, baseCurrency), baseCurrency))
-                    : count > 1 ? count + " 笔" : "";
-            receipt = new Receipt(title, date.format(TICKET_DATE),
-                    rates.displayCents(summary.totals.expense, baseCurrency), caption,
-                    renderMerchant(summary.badges()), false);
+            boolean income = cash != null && summary.totals.expenses == 0;
+            long amount = rates.displayCents(income ? summary.totals.income : summary.totals.expense, baseCurrency);
+            String caption = count > 1 && cash == null ? count + " 笔" : "";
+            CashDeck.Page alternate = null;
+            if (!income && summary.totals.income.signum() > 0) {
+                long earned = hidden ? 0 : rates.displayCents(summary.totals.income, baseCurrency);
+                caption = hidden ? "收入 ••••" : "收入 +" + ExchangeRates.format(earned, baseCurrency);
+                if (cash != null && amount > 0 && earned > 0) {
+                    int incomes = summary.totals.count - summary.totals.expenses;
+                    CashDeck.Page page = cash.new Page(earned, integerFormat.format(earned / 100), decimals(earned),
+                            "收入", "共 " + incomes + " 笔", "⇄   支出 " + ExchangeRates.format(amount, baseCurrency));
+                    if (page.hasCash()) alternate = page;
+                }
+            }
+            receipt = new Receipt(title, date.format(TICKET_DATE), amount, caption, summary.badges(),
+                    false, income, alternate);
         } else if (due != null) {
             Ledger.Rule first = due.get(0).rule;
             String title = first.name + (due.size() > 1 ? " 等 " + due.size() + " 笔" : "");
@@ -588,9 +674,9 @@ final class OverviewHero extends View {
             String caption = due.size() == 1 && !first.currency.equals(baseCurrency)
                     ? (hidden ? "••••" : ExchangeRates.format(Math.abs(first.nativeCents), first.currency)) : "";
             receipt = new Receipt(title, date.format(TICKET_DATE) + " · 待扣", rates.displayCents(amount, baseCurrency), caption,
-                    renderMerchant(Collections.singletonList(scheduledBadges.get(day))), true);
+                    Collections.singletonList(scheduledBadges.get(day)), true, false, null);
         } else {
-            receipt = new Receipt("今天还没记账", date.format(TICKET_DATE), 0, "点一下，记一笔", null, false);
+            receipt = new Receipt("今天还没记账", date.format(TICKET_DATE), 0, "点一下，记一笔", null, false, false, null);
         }
         receipts.put(day, receipt);
         return receipt;
@@ -750,7 +836,8 @@ final class OverviewHero extends View {
                 downDeckPosition = deckPosition(datePosition);
                 dragging = false;
                 if (!rulerTouch && !suppressTicketClick) {
-                    postDelayed(showTicketPress, ViewConfiguration.getTapTimeout());
+                    if (cash != null) animatePress(true);
+                    else postDelayed(showTicketPress, ViewConfiguration.getTapTimeout());
                 }
                 velocity = VelocityTracker.obtain();
                 velocity.addMovement(event);
@@ -796,7 +883,7 @@ final class OverviewHero extends View {
                     if (rulerTouch) {
                         float baseX = event.getX() * WIDTH / getWidth();
                         animateTo(nearestDay(datePosition + (baseX - CENTER) / DATE_STEP));
-                    } else if (!blockedClick) {
+                    } else if (!blockedClick && !handleCashTap()) {
                         performClick();
                     }
                 } else {
@@ -821,6 +908,56 @@ final class OverviewHero extends View {
         moveRuler(resistBounds(position), true);
     }
 
+    private boolean hasLegend() {
+        return cash != null && receipt(nearestDay(datePosition)).cashPage != null;
+    }
+
+    private boolean handleCashTap() {
+        if (!hasLegend()) return false;
+        float y = (downY - topInteractionInset) * HEIGHT / Math.max(1, getHeight() - topInteractionInset);
+        if (y >= 416 && y < 535) {
+            toggleLegend();
+            return true;
+        }
+        return y >= 642 && toggleFlow();
+    }
+
+    private boolean toggleFlow() {
+        if (cash == null) return false;
+        long day = nearestDay(datePosition);
+        Receipt r = receipt(day);
+        if (r.alternate == null) return false;
+        cancelSettle();
+        CashDeck.Page current = r.cashPage;
+        r.cashPage = r.alternate;
+        r.alternate = current;
+        commitDate(day);
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        animateCashIn();
+        return true;
+    }
+
+    private void toggleLegend() {
+        cancelSettle();
+        commitDate(nearestDay(datePosition));
+        numericLegend = !numericLegend;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if (legendAnimator != null) legendAnimator.cancel();
+        float target = numericLegend ? 1 : 0;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            labelProgress = target;
+            invalidate();
+            return;
+        }
+        legendAnimator = ValueAnimator.ofFloat(labelProgress, target);
+        legendAnimator.setDuration(195);
+        legendAnimator.addUpdateListener(frame -> {
+            labelProgress = (float) frame.getAnimatedValue();
+            invalidate();
+        });
+        legendAnimator.start();
+    }
+
     private void animatePress(boolean pressed) {
         if (!pressed) removeCallbacks(showTicketPress);
         float target = pressed ? 1f : 0f;
@@ -832,8 +969,8 @@ final class OverviewHero extends View {
             return;
         }
         pressAnimator = ValueAnimator.ofFloat(ticketPress, target);
-        pressAnimator.setDuration(pressed ? 95 : 175);
-        pressAnimator.setInterpolator(DRAG_SETTLE);
+        pressAnimator.setDuration(pressed ? 95 : cash == null ? 175 : 330);
+        pressAnimator.setInterpolator(cash != null && !pressed ? new OvershootInterpolator(1.6f) : DRAG_SETTLE);
         pressAnimator.addUpdateListener(frame -> {
             ticketPress = (float) frame.getAnimatedValue();
             invalidate();
@@ -864,6 +1001,13 @@ final class OverviewHero extends View {
             float drift = -speed * rulerDaysPerPixel() * .19f;
             return nearestDay(datePosition + Math.max(-12, Math.min(12, drift)));
         }
+        if (cash != null) {
+            // An ordinary flick advances one day. Reserve multi-day travel for a deliberate long drag.
+            float drag = travel * cardsPerPixel();
+            float projected = drag + Math.max(-.78f, Math.min(.78f, speed * cardsPerPixel() * .15f));
+            float limit = Math.max(1, Math.round(Math.abs(drag)));
+            return dayAtDeck(downDeckPosition - Math.max(-limit, Math.min(limit, projected)));
+        }
         float drift = Math.max(-MAX_DECK_FLING,
                 Math.min(MAX_DECK_FLING, speed * cardsPerPixel() * DECK_FLING_SECONDS));
         return dayAtDeck(downDeckPosition - travel * cardsPerPixel() - drift);
@@ -874,7 +1018,7 @@ final class OverviewHero extends View {
     }
 
     private float cardsPerPixel() {
-        return WIDTH / (DECK_STEP * getWidth());
+        return WIDTH / ((cash == null ? DECK_STEP : 540f) * getWidth());
     }
 
     private float resistBounds(float position) {
@@ -966,7 +1110,7 @@ final class OverviewHero extends View {
         float deckStart = deckPosition(datePosition);
         float deckTarget = deckPosition(target);
         boolean deckMotion = releasedDeck && deckStart >= 0 && deckStart <= receiptDays.size() - 1;
-        boolean sparseLanding = deckMotion && crossesSparseLanding(deckStart, Math.round(deckTarget));
+        boolean sparseLanding = cash == null && deckMotion && crossesSparseLanding(deckStart, Math.round(deckTarget));
         boolean settleInDeck = deckMotion && !sparseLanding;
         float from = settleInDeck ? deckStart : datePosition;
         float to = settleInDeck ? deckTarget : target;
@@ -976,7 +1120,10 @@ final class OverviewHero extends View {
                 : Math.min(530L, 168L + Math.round(remaining * 33));
         TimeInterpolator interpolation = sparseLanding ? SPARSE_DECK_SETTLE : releasedDeck ? DECK_SETTLE : DRAG_SETTLE;
         float remainingCards = Math.abs(deckStart - deckTarget);
-        if (settleInDeck && remainingCards > 1.35f && remainingCards < MAX_DECK_FLING) {
+        if (cash != null && releasedDeck) {
+            duration = 270L + Math.round(Math.min(1, remainingCards) * 145);
+            interpolation = DRAG_SETTLE;
+        } else if (settleInDeck && remainingCards > 1.35f && remainingCards < MAX_DECK_FLING) {
             long approach = duration + Math.min(120L, Math.round((remainingCards - 1.35f) * 100));
             float reboundDays = Math.min(.022f, (remainingCards - 1.35f) * .019f);
             long reboundDuration = reboundDays >= .005f ? ORDINARY_REBOUND_DURATION_MS : 0L;
@@ -1073,6 +1220,11 @@ final class OverviewHero extends View {
         Ledger.Occurrence scheduled = upcomingOn(selectedDate);
         String body = summary != null ? summary.visibleCount() + " 笔流水"
                 : scheduled != null ? scheduled.rule.name + " 待扣" : "没有流水，记一笔";
+        if (cash != null) {
+            Receipt selected = receipt(selectedDate.toEpochDay());
+            if (selected.cashPage != null) body = selected.cashPage.description;
+            else if (!selected.empty) body += "，" + ExchangeRates.symbol(baseCurrency) + selected.integer + selected.decimal;
+        }
         setContentDescription(selectedDate.format(TICKET_DATE) + "，" + body);
     }
 
@@ -1082,10 +1234,24 @@ final class OverviewHero extends View {
         node.setScrollable(true);
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
         node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+        if (hasLegend()) {
+            if (receipt(nearestDay(datePosition)).alternate != null) {
+                node.addAction(new AccessibilityNodeInfo.AccessibilityAction(R.id.cash_switch_flow, "切换收入和支出"));
+            }
+            node.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                    numericLegend ? AccessibilityNodeInfo.ACTION_COLLAPSE : AccessibilityNodeInfo.ACTION_EXPAND,
+                    numericLegend ? "显示钱币缩略图" : "显示文字面额"));
+        }
     }
 
     @Override
     public boolean performAccessibilityAction(int action, Bundle arguments) {
+        if (action == R.id.cash_switch_flow) return toggleFlow();
+        if (action == (numericLegend ? AccessibilityNodeInfo.ACTION_COLLAPSE : AccessibilityNodeInfo.ACTION_EXPAND)
+                && hasLegend()) {
+            toggleLegend();
+            return true;
+        }
         if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
             return advance(-1);
         }
@@ -1114,6 +1280,10 @@ final class OverviewHero extends View {
     protected void onDetachedFromWindow() {
         cancelSettle();
         releaseTouch();
+        if (entrance != null) entrance.cancel();
+        if (legendAnimator != null) legendAnimator.cancel();
+        entryProgress = 1;
+        labelProgress = numericLegend ? 1 : 0;
         if (pressAnimator != null) pressAnimator.cancel();
         ticketPress = 0;
         super.onDetachedFromWindow();
@@ -1123,17 +1293,24 @@ final class OverviewHero extends View {
         final String title, date, integer, decimal, caption;
         TitleLayout titleLayout;
         final Bitmap badge;
+        CashDeck.Page cashPage, alternate;
         final boolean empty, pending;
 
-        Receipt(String title, String date, long amount, String caption, Bitmap badge, boolean pending) {
+        Receipt(String title, String date, long amount, String caption, List<Badge> badges,
+                boolean pending, boolean income, CashDeck.Page alternate) {
             this.title = title;
             this.date = date;
             integer = integerFormat.format(amount / 100);
             decimal = decimals(amount);
-            this.caption = caption;
-            this.badge = badge;
-            empty = badge == null;
+            empty = badges == null;
             this.pending = pending;
+            CashDeck.Page page = cash == null || empty ? null : cash.new Page(amount, integer, decimal,
+                    pending ? "待扣" : income ? "收入" : "支出", title, alternate == null ? caption : "⇄   " + caption);
+            cashPage = page != null && page.hasCash() ? page : null;
+            this.alternate = cashPage == null ? null : alternate;
+            this.caption = page != null && amount > 0 && cashPage == null && caption.isEmpty()
+                    ? "无对应现金面额" : caption;
+            badge = empty || cashPage != null ? null : renderMerchant(badges);
         }
     }
 

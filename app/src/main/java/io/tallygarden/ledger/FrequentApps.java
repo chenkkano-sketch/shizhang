@@ -71,16 +71,22 @@ final class FrequentApps {
     private final SharedPreferences storage;
 
     FrequentApps(Context context) {
-        storage = context.getApplicationContext().getSharedPreferences(STORAGE, Context.MODE_PRIVATE);
+        this(context, DemoMode.enabled(context));
+    }
+
+    private FrequentApps(Context context, boolean demo) {
+        storage = DemoMode.storage(context, STORAGE, demo);
     }
 
     // A receipt list may request hundreds of icons. Index once per settings change.
     private static final class Index {
+        final SharedPreferences storage;
         final String source;
         final List<Item> items;
         final Map<String, Item> byName = new HashMap<>();
 
-        Index(String source) {
+        Index(SharedPreferences storage, String source) {
+            this.storage = storage;
             this.source = source;
             List<Item> order;
             try {
@@ -97,15 +103,21 @@ final class FrequentApps {
     private Index index() {
         String raw = storage.getString(ORDER, null);
         Index found = cached;
-        if (found == null || !java.util.Objects.equals(found.source, raw)) cached = found = new Index(raw);
+        if (found == null || found.storage != storage || !java.util.Objects.equals(found.source, raw)) {
+            cached = found = new Index(storage, raw);
+        }
         return found;
     }
 
     List<Item> items() { return new ArrayList<>(index().items); }
 
     static Item find(Context context, String name) {
+        return find(context, name, DemoMode.enabled(context));
+    }
+
+    static Item find(Context context, String name, boolean demo) {
         if (name == null || name.isEmpty() || name.length() > 48) return null;
-        return new FrequentApps(context).index().byName.get(name);
+        return new FrequentApps(context, demo).index().byName.get(name);
     }
 
     void save(List<Item> order) {
@@ -218,17 +230,27 @@ final class FrequentApps {
 
     static Bitmap bitmap(Context context, Item item) {
         if (!item.icon.startsWith(IMAGE)) return ReferenceAssets.brand(context, item.icon);
-        return customBitmap(item.iconKey, () -> item.icon);
+        return customBitmap(DemoMode.enabled(context), item.iconKey, () -> item.icon);
     }
 
-    static Bitmap customBitmap(String iconKey, Supplier<String> readIcon) {
-        if (iconKey == null || !iconKey.startsWith(IMAGE)) return null;
-        Bitmap cached = Images.CACHE.get(iconKey);
+    static Bitmap customBitmap(boolean demo, String iconKey, Supplier<String> readIcon) {
+        if (iconKey == null || !IMAGE_KEY.matcher(iconKey).matches()) return null;
+        // A receipt can carry only an image reference. Never satisfy that lookup from the other book.
+        return cachedBitmap(DemoMode.storageName(iconKey, demo), readIcon);
+    }
+
+    static Bitmap embeddedBitmap(String icon) {
+        // Category photos supply the full image data, not a reference to a ledger row.
+        return cachedBitmap(icon, () -> icon);
+    }
+
+    private static Bitmap cachedBitmap(String cacheKey, Supplier<String> readIcon) {
+        Bitmap cached = Images.CACHE.get(cacheKey);
         if (cached != null) return cached;
         String icon = readIcon.get();
         if (!isImageData(icon)) return null;
         Bitmap bitmap = decodeImage(icon);
-        if (bitmap != null) Images.CACHE.put(iconKey, bitmap);
+        if (bitmap != null) Images.CACHE.put(cacheKey, bitmap);
         return bitmap;
     }
 }
