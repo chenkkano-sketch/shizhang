@@ -61,6 +61,26 @@ public final class LedgerBackupTest {
         assertEquals(506L, restored.entries.get(1).cents);
     }
 
+    @Test public void refundReferencesSurviveRenumberingAndReverseOrder() throws Exception {
+        LedgerBackup.Snapshot book = read(BACKUP);
+        Ledger.Entry charge = book.entries.get(0);
+        Ledger.Entry cash = new Refunds(charge, Collections.emptyList()).create(500, charge.date, charge.time, "退部分");
+        book.entries.add(0, new Ledger.Entry(902, cash.cents, cash.account, 0, cash.date, "退款", cash.note,
+                cash.time, 0, cash.nativeCents, cash.currency, cash.accountCents, "", "", "", cash.refundOf));
+        String json = write(book);
+        LedgerBackup.Snapshot copy = read(json);
+        Ledger.Entry refund = copy.entries.get(0);
+        assertEquals("退部分", refund.note);
+        assertEquals(copy.entries.get(1).id, refund.refundOf);
+        assertEquals(730, new Refunds(copy.entries.get(1), copy.entries).remaining());
+        LedgerBackup.Snapshot restored = read(write(copy));
+        assertEquals(restored.entries.get(1).id, restored.entries.get(0).refundOf);
+        JSONObject broken = new JSONObject(json);
+        String key = broken.getJSONArray("txns").getJSONObject(0).getString("id");
+        broken.getJSONObject("_shizhang").getJSONObject("txns").getJSONObject(key).put("refundOf", "missing");
+        assertThrows(IOException.class, () -> read(broken.toString()));
+    }
+
     @Test public void subcategoryRoundTripsSeparatelyFromParentMerchantAndRecurringLinks() throws Exception {
         JSONObject backup = new JSONObject(BACKUP);
         JSONObject txns = backup.getJSONObject("_shizhang").getJSONObject("txns");
@@ -185,6 +205,92 @@ public final class LedgerBackupTest {
         Ledger.CardTerms restored = read(exported).accounts.get(1).cardTerms;
         assertEquals("wechat", restored.face);
         assertNull(restored.mark);
+    }
+
+    @Test public void decorationsCanBeSetChangedAndClearedIndependentlyOfTheLegacyMark() throws Exception {
+        JSONObject original = new JSONObject(BACKUP);
+        original.getJSONArray("methods").getJSONObject(0).put("face", "cmb_classic").put("mark", "visa")
+                .put("region", "HK").put("limit", 5000).put("dueDay", 18);
+        LedgerBackup.Snapshot snapshot = read(original.toString());
+        assertNull(snapshot.accounts.get(0).cardTerms.chip);
+        assertNull(snapshot.accounts.get(0).cardTerms.network);
+        String[][] choices = {{"gold", "unionpay"}, {"silver", "visa"}, {null, "mastercard"},
+                {"rose", "jcb"}, {"black", null}, {"gold", "amex"}, {null, null}};
+        for (String[] choice : choices) {
+            Ledger.Account card = snapshot.accounts.get(0);
+            Ledger.CardTerms old = card.cardTerms;
+            Ledger.CardTerms changed = new Ledger.CardTerms(old.mark, old.region, old.limit, old.dueDay, old.face,
+                    choice[0], choice[1]);
+            snapshot.accounts.set(0, new Ledger.Account(card.id, card.name, card.opening, card.type, card.suffix,
+                    card.currency, card.icon, card.color, card.trackBalance, card.colorEnd, card.darkText, changed));
+            String exported = write(snapshot);
+            JSONObject root = new JSONObject(exported);
+            assertEquals(3, root.getInt("version"));
+            JSONObject row = root.getJSONArray("methods").getJSONObject(0);
+            assertEquals(choice[0] != null, row.has("chip"));
+            assertEquals(choice[1] != null, row.has("network"));
+            snapshot = read(exported);
+            Ledger.CardTerms restored = snapshot.accounts.get(0).cardTerms;
+            assertEquals(choice[0], restored.chip);
+            assertEquals(choice[1], restored.network);
+            assertEquals("visa", restored.mark);
+            assertEquals("cmb_classic", restored.face);
+            assertEquals("HK", restored.region);
+            assertEquals(Long.valueOf(500000), restored.limit);
+            assertEquals(Integer.valueOf(18), restored.dueDay);
+        }
+    }
+
+    @Test public void decorationsWorkWithoutOtherCardFieldsAndDoNotLeakToOtherAccounts() throws Exception {
+        LedgerBackup.Snapshot snapshot = read(BACKUP);
+        Ledger.CardTerms chip = new Ledger.CardTerms(null, null, null, null, null, "rose", null);
+        Ledger.CardTerms network = new Ledger.CardTerms(null, null, null, null, null, null, "jcb");
+        assertFalse(chip.isEmpty());
+        assertFalse(network.isEmpty());
+        snapshot.accounts.add(new Ledger.Account(2, "零钱", 0, "钱包", "", "CNY", "", 0, true, null, null, chip));
+        snapshot.accounts.add(new Ledger.Account(3, "旅行", 0, "钱包", "", "CNY", "", 0, true, null, null, network));
+        LedgerBackup.Snapshot restored = read(write(snapshot));
+        assertNull(restored.accounts.get(0).cardTerms.chip);
+        assertNull(restored.accounts.get(0).cardTerms.network);
+        assertEquals("rose", restored.accounts.get(1).cardTerms.chip);
+        assertNull(restored.accounts.get(1).cardTerms.network);
+        assertNull(restored.accounts.get(2).cardTerms.chip);
+        assertEquals("jcb", restored.accounts.get(2).cardTerms.network);
+        assertNull(restored.accounts.get(2).cardTerms.mark);
+    }
+
+    @Test public void customTitleDoesNotRenameAccountAndClearingRemovesItFromRetainedJson() throws Exception {
+        LedgerBackup.Snapshot snapshot = read(BACKUP);
+        String name = snapshot.accounts.get(0).name;
+        assertEquals(name, snapshot.accounts.get(0).cardTerms.displayTitle(name));
+        for (String value : new String[]{"  招商银行  ", "江南 · 家庭备用金", "  "}) {
+            Ledger.Account account = snapshot.accounts.get(0);
+            Ledger.CardTerms terms = new Ledger.CardTerms(null, null, null, null, null, null, null, value);
+            boolean reset = value.trim().isEmpty();
+            assertEquals(reset, terms.isEmpty());
+            snapshot.accounts.set(0, new Ledger.Account(account.id, account.name, account.opening, account.type,
+                    account.suffix, account.currency, account.icon, account.color, account.trackBalance,
+                    account.colorEnd, account.darkText, terms));
+            String json = write(snapshot);
+            assertEquals(!reset, new JSONObject(json).getJSONArray("methods").getJSONObject(0).has("cardTitle"));
+            snapshot = read(json);
+            Ledger.Account restored = snapshot.accounts.get(0);
+            assertEquals(name, restored.name);
+            assertEquals(reset ? name : value.trim(), restored.cardTerms.displayTitle(name));
+        }
+        assertNull(Ledger.CardTerms.cleanTitle("一行\n两行"));
+        assertNull(Ledger.CardTerms.cleanTitle("12345678901234567890123456789012345678901"));
+    }
+
+    @Test public void unknownDecorationsRemainInTheBackupWithoutBeingDisplayed() throws Exception {
+        JSONObject original = new JSONObject(BACKUP);
+        original.getJSONArray("methods").getJSONObject(0).put("chip", "future-metal").put("network", "future-card");
+        LedgerBackup.Snapshot snapshot = read(original.toString());
+        assertNull(snapshot.accounts.get(0).cardTerms.chip);
+        assertNull(snapshot.accounts.get(0).cardTerms.network);
+        JSONObject row = new JSONObject(write(snapshot)).getJSONArray("methods").getJSONObject(0);
+        assertEquals("future-metal", row.getString("chip"));
+        assertEquals("future-card", row.getString("network"));
     }
 
     @Test public void preservesWalletOrderAndAccountLinksAfterReordering() throws Exception {

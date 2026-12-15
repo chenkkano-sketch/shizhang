@@ -26,8 +26,7 @@ final class PaymentWindowText {
             "已完成|已送达|订单已送到指定位置|已取餐|待取餐|待自提|已接单|正在备餐|备餐中|配送中|正在配送|骑手已取餐|"
             + "已支付|已付款|支付成功|付款成功|交易成功");
     private static final Pattern ORDER_FIELD = Pattern.compile(
-            "订单信息|订单号|订单编号|下单时间|取[餐单]码|商品明细|价格明细|费用明细|闪购专送|闪购准时达");
-    private static final Pattern FLASH = Pattern.compile("闪购|饿了么|商家正在备餐|骑手已取餐|订单已送到指定位置");
+            "订单信息|订单号|订单编号|下单时间|取[餐单]码|商品明细|价格明细|费用明细|" + OrderText.DELIVERY_BADGE);
     private static final Pattern SUMMARY = Pattern.compile(
             "(?:价格明细|费用明细|总优惠|共优惠|优惠总额)[\\s:¥元\\d.,+\\-∧∨^]*实付|订单实付|合计实付|实付合计|实际支付");
     private static final Pattern DEBIT = Pattern.compile("(?m)^(?:-|¥\\s*-|支出)\\s*¥?\\s*\\d");
@@ -59,17 +58,15 @@ final class PaymentWindowText {
 
     static PaymentPage parse(String pkg, String raw) {
         if (!candidate(pkg, raw)) return null;
-        String text = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+        String text = OrderText.normalize(Normalizer.normalize(raw, Normalizer.Form.NFKC)
                 .replace('\r', '\n').replace('−', '-').replace('—', '-')
                 .replaceAll("[\\u200B-\\u200F\\uFEFF]", "").replaceAll("[\\p{Z}\\t]+", " ")
                 .replaceAll("(?m)^ +| +$", "").replaceAll("(?<=[一-龥()]) +(?=[一-龥()])", "")
-                .replaceAll("实\\s*付", "实付").replaceAll("总\\s*优\\s*惠", "总优惠")
-                .replaceAll("(?<=实付)[:\\s]*[Yy](?=\\s*\\d)", "¥")
-                .replaceAll("(?<=\\d)\\s*[.·。•]\\s*(?=\\d)", ".")
+                .replaceAll("实\\s*付", "实付").replaceAll("总\\s*优\\s*惠", "总优惠"))
                 .replaceAll("(?<!\\d\\d)(?<=\\d) +(?=\\d(?!\\d))", "");
         String compact = text.replaceAll("\\s+", "");
         if (LIST.matcher(compact).find() || BLOCKED.matcher(compact).find()) return null;
-        if (PaymentPage.TAOBAO.equals(pkg) && !FLASH.matcher(compact).find()) {
+        if (PaymentPage.TAOBAO.equals(pkg) && !OrderText.FLASH.matcher(compact).find()) {
             return TaobaoOrder.parse(text);
         }
         if (SPLIT_NUMBER.matcher(text).find()) return null;

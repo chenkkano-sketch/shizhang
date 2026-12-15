@@ -343,6 +343,21 @@
 | zoom | [App Store（us）](https://apps.apple.com/us/app/id546505307)「Zoom Workplace」7.2.6 · Zoom Communications, Inc. · us.zoom.videomeetings | https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/8e/8d/83/8e8d8334-d896-6873-9823-8a7ac6d41b3d/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.png |
 | zuoyebang | [App Store（cn）](https://apps.apple.com/cn/app/id803781859)「作业帮-原题精讲 教材同步学」14.56.0 · Guangzhou Polar Future Culture Technology Co., Ltd · com.baidu.homework | https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/fd/94/af/fd94afef-6c2f-cf56-f965-f733e59a2693/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/256x256bb.png |
 
+## 1.4.1 钱包卡面与可选装饰
+
+2026-12-14 更新。下方 1.4 的卡面原图只作为设计参考。新版以 16 张高清插画和 12 款应用内绘制的图案替换银行产品展示图与支付底图。默认不含银行名称、标志、芯片或卡组织标志。新增款式均为主题再设计。
+
+| 新增主题 | 设计参考 |
+|---|---|
+| 鎏金牡丹 | [工商银行 · 牡丹卡的由来](https://www.icbc.com.cn/ICBC/%E7%89%A1%E4%B8%B9%E5%8D%A1/%E5%93%81%E5%91%B3%E7%89%A1%E4%B8%B9/%E5%93%81%E5%91%B3%E7%89%A1%E4%B8%B9/%E7%89%A1%E4%B8%B9%E5%8D%A1%E7%9A%84%E7%94%B1%E6%9D%A5.htm) |
+| 青绿江山 | [农业银行 · 青绿江山卡](https://www.abchina.com/cn/aboutabc/Green_finance/GF_report/202403/P020250411312519664922.pdf#page=31) |
+| 春日铃兰 | [邮储银行 · 绿卡通鲜花主题卡](https://www.psbc.com/cn/grfw/yxk/jjkqjf/jjkztk/202603/t20260306_402776.html) |
+| 天坛映霞 | [中国银行 · 长城支付卡北京风貌系列](https://www.bankofchina.com/aboutboc/ab5/200811/t20081124_14291.html) |
+| 金葵朝阳、蓝银葵花 | [招商银行 · 一卡通](https://www.cmbchina.com/personal/allinonecard/CardInfo.aspx?guid=80e1a8e6-a246-4a79-93fe-919b5e2f80d6) |
+| 太平洋潮汐 | [交通银行 · 太平洋借记卡](https://m.bankcomm.com/wap/shtml/wap/cn/15421/15427/15452/15457/list.shtml) |
+
+四种芯片由应用绘制。Visa、Mastercard 沿用表中的 visa_mark 与 mastercard_mark。其余可选标志根据 Wikimedia Commons 上的[银联](https://commons.wikimedia.org/wiki/File:UnionPay_logo.svg)、[JCB](https://commons.wikimedia.org/wiki/File:JCB_logo.svg)、[美国运通](https://commons.wikimedia.org/wiki/File:American_Express_logo_%282018%29.svg) 转换为 Android 矢量资源，存放在 res/drawable/card_*.xml。商标归各权利人所有。
+
 ## 1.4 国内银行图标与卡面
 
 2026-12-14 收录。采用各银行公开展示的无卡号、无姓名产品图，在本机绘制时裁去展示图外围留白。

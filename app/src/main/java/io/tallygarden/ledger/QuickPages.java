@@ -182,10 +182,11 @@ final class QuickPages {
         LinearLayout line = row();
         padding(line, 16, 0, 11, 2);
         line.setClipChildren(false);
+        line.setClipToPadding(false);
         for (Template item : templates) {
             LinearLayout tile = row();
             tile.setBackground(shape(WHITE, 18));
-            tile.setElevation(dp(3));
+            WalletArtwork.shadow(tile, dp(18), 0, dp(3), ThemeColors.dark(host) ? Color.BLACK : 0xff757886);
             padding(tile, 12, 8, 14, 8);
             tile.addView(icon(item), new LinearLayout.LayoutParams(dp(33), dp(33)));
             gap(tile, 12);
@@ -235,17 +236,19 @@ final class QuickPages {
         return tile;
     }
 
-    void management(LinearLayout parent, Runnable back) {
+    void management(LinearLayout parent, Runnable back, View backdrop) {
         LinearLayout content = column();
         padding(content, 16, 10, 16, 30);
         content.setClipChildren(false);
         content.setClipToPadding(false);
         LinearLayout heading = row();
+        heading.setClipChildren(false);
+        heading.setClipToPadding(false);
         padding(heading, 2, 0, 2, 0);
-        View backButton = circleGlass("back", "返回", back);
+        View backButton = circleGlass("back", "返回", back, backdrop);
         heading.addView(backButton, new LinearLayout.LayoutParams(dp(46), dp(46)));
         heading.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1));
-        View plus = circleGlass("plus", "添加随手记", () -> edit(null));
+        View plus = circleGlass("plus", "添加随手记", () -> edit(null), backdrop);
         heading.addView(plus, new LinearLayout.LayoutParams(dp(46), dp(46)));
         add(content, heading, 0, 46);
         TextView title = text("随手记", 33, INK, true);
@@ -435,11 +438,10 @@ final class QuickPages {
         }
     }
 
-    private View circleGlass(String icon, String description, Runnable action) {
+    private View circleGlass(String icon, String description, Runnable action, View backdrop) {
         GlassSurface surface = new GlassSurface(host, 23);
-        surface.setTint(ThemeColors.surface(host, 0xf5ffffff));
-        surface.setBackground(shape(WHITE, 23));
-        WalletArtwork.shadow(surface, dp(23), 0, dp(12), 0xff96969d);
+        surface.styleControl(false);
+        surface.setBackdrop(backdrop);
         surface.addView(new ToolIcon(host, icon, ThemeColors.text(host, INK)),
                 new FrameLayout.LayoutParams(-1, -1));
         surface.setContentDescription(description);
@@ -612,6 +614,7 @@ final class QuickPages {
             }
             sheet.setFocusableInTouchMode(true);
             sheet.requestFocus();
+            DialogMotion.sheet(dialog, sheet);
             dialog.show();
             if (window != null) {
                 int screen = host.getWindow().getDecorView().getHeight();

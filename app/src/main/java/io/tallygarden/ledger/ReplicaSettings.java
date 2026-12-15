@@ -76,6 +76,7 @@ final class ReplicaSettings {
 
     static final String WEATHER_ENABLED = "calendar_weather";
     static final String FILM_ENABLED = "wallet_protection_film";
+    static final String PREDICTIVE_BACK = "predictive_back";
     static final String REAL_MONEY = "overview_real_money";
     static final String VIBRATION = "vibration";
     static final String THEME = "appearance_theme";
@@ -129,6 +130,7 @@ final class ReplicaSettings {
     private static final String[] ASSET_CODES = {"USDT", "USDC", "BTC", "ETH", "SOL", "BNB"};
 
     private final Activity host;
+    private View pageBackdrop;
     private final SharedPreferences prefs;
     private final Consumer<Page> open;
     private final Runnable back;
@@ -157,7 +159,8 @@ final class ReplicaSettings {
         this.values = values;
     }
 
-    void build(LinearLayout parent, Page page) {
+    void build(LinearLayout parent, Page page, View backdrop) {
+        this.pageBackdrop = backdrop;
         this.parent = parent;
         this.current = page;
         build();
@@ -213,8 +216,8 @@ final class ReplicaSettings {
         toolbar.setClipChildren(false);
         toolbar.setClipToPadding(false);
         GlassSurface button = new GlassSurface(host, 24);
-        button.setTint(dark ? 0x392c2c32 : 0xefffffff);
-        button.setSoftShadow(9, 0xff514656);
+        button.styleControl(false);
+        button.setBackdrop(pageBackdrop);
         Icon arrow = new Icon("back", ink);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         button.addView(arrow, new FrameLayout.LayoutParams(-1, -1));
@@ -233,7 +236,7 @@ final class ReplicaSettings {
         LinearLayout ledger = card(20);
         link(ledger, "book", "记账", "每月预算、分类、常用平台、周期账单", "", () -> open.accept(Page.LEDGER));
         if (!presenting) {
-            link(ledger, "scan", "自动记账", "主动识别支付和订单、截屏记账", AutoBooking.status(host),
+            link(ledger, "scan", "自动记账", "主动识别、悬浮球和截屏记账", AutoBooking.status(host),
                     () -> open.accept(Page.AUTO_BOOKING));
             boolean reminderAllowed = reminderAllowed();
             link(ledger, reminderAllowed ? "bell" : "warning", "账单提醒",
@@ -256,7 +259,7 @@ final class ReplicaSettings {
         link(app, "database", "数据", presenting ? "正在使用示例数据，原账本已隐藏" : "示例数据、备份、微信和支付宝账单导入",
                 presenting ? "演示中" : "", () -> open.accept(Page.DATA));
         link(app, "theme", "外观", "深色模式、真实钱币、日历天气、保护膜", themeLabel(), () -> open.accept(Page.APPEARANCE));
-        link(app, "device", "体验", "震动反馈", prefs.getBoolean(VIBRATION, true) ? "开着" : "关着",
+        link(app, "device", "体验", "震动反馈、预测性返回", "",
                 () -> open.accept(Page.EXPERIENCE));
         link(app, "info", "关于" + host.getString(R.string.app_name), "版本、更新记录与许可", "", () -> open.accept(Page.ABOUT));
     }
@@ -305,15 +308,16 @@ final class ReplicaSettings {
     private void showAutoBooking() {
         AutoBookingService.onStatusChanged(refreshAutoBooking);
         boolean active = AutoBooking.active(host);
+        boolean floating = AutoBooking.floating(host);
         boolean enabled = AutoBooking.enabled(host);
         boolean images = AutoBooking.hasImages(host);
         boolean service = AutoBooking.serviceEnabled(host);
         LinearLayout group = card(20);
-        recognitionOption(group, "scan", "主动识别", "读取微信支付、支付宝、美团外卖、淘宝闪购（饿了么）和淘宝购物的可见文字，识别实付金额。无需照片权限。",
+        recognitionOption(group, "scan", "主动识别", "识别微信支付、支付宝、美团、淘宝和饿了么的已付账单。提示中点「记账」直接保存，点「修改」先核对。",
                 active, true,
                 "手机解锁后，盔盔记账会通过无障碍服务读取微信、支付宝、美团、美团外卖、淘宝（含闪购）和饿了么的可见文字。"
                         + "判断是否为账单时，也可能读到聊天等其他页面的内容。\n\n"
-                        + "仅在本机分析，不保存或上传页面原文，也不操作这些应用。识别到支出后先询问是否记账。读取窗口画面和常用商家一键记账都需要另行开启。",
+                        + "仅在本机分析，不保存或上传页面原文，也不操作这些应用。识别到支出后显示金额、日期、分类和账户。点「记账」直接保存，点「修改」可先调整。自动读取画面需要另行开启。",
                 checked -> setRecognition(AutoBooking.ACTIVE, checked));
         boolean supportsWindowCapture = Build.VERSION.SDK_INT >= 34;
         recognitionOption(group, "target", "画面辅助识别",
@@ -326,6 +330,15 @@ final class ReplicaSettings {
                         + "画面和识别原文仅在本机内存中处理，不另存、不上传，无需相册权限。ML Kit 会向 Google 发送性能和使用统计。\n\n"
                         + "识别后先询问是否记账。关闭此功能或「主动识别」即可撤销画面读取授权。",
                 checked -> setRecognition(AutoBooking.WINDOW_OCR, checked));
+        recognitionOption(group, "floating", "悬浮球记账",
+                "进入淘宝、支付宝、京东、美团或拼多多时显示。点球识别，拖到左右边缘收成白条，点白条展开。",
+                floating, true,
+                "手机解锁时，通过无障碍服务判断前台应用，只在淘宝、支付宝、京东、美团和拼多多中显示透明悬浮球。可单独开启，无需照片权限。\n\n"
+                        + (supportsWindowCapture
+                        ? "点球后读取当前窗口的可见文字。金额不明确或没有商家线索时，尝试截取这一个窗口在本机识别。画面可能包含其他订单或收货信息。ML Kit 会发送性能和使用统计。\n\n"
+                        : "点球后读取当前窗口的可见文字。此系统版本不支持单独截取应用窗口，识别不到的内容可手动补填。\n\n")
+                        + "画面和识别原文不另存、不上传。点商家栏可选择店名或手动填写。核对后点「完成」入账。关闭此开关即停用悬浮球。",
+                checked -> setRecognition(AutoBooking.FLOATING, checked));
         toggle(group, "film", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
             AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
             build();
@@ -347,31 +360,31 @@ final class ReplicaSettings {
 
         LinearLayout corrections = card(18);
         boolean correcting = MerchantCorrections.enabled(host);
-        toggle(corrections, "spark", "自动修正", "沿用同一商家上次的支出分类和账户。关闭后保留记忆，同时关闭一键记账。",
+        toggle(corrections, "spark", "自动修正", "保存支出时记住原识别店名和你的修改。下次自动修正同一错名，沿用商家分类和账户。关闭后保留记忆，同时关闭一键记账。",
                 correcting, true, checked -> {
                     MerchantCorrections.setEnabled(host, checked);
                     build();
                 });
         recognitionOption(corrections, "book", "常用商家一键记账", correcting
-                        ? "已有商家记忆，且在这家店记过至少两笔支出，就能沿用分类和账户直接保存。旧记录也算，信息不全时仍需核对。"
+                        ? "截屏提示中点「是」，已有商家记忆且记过至少两笔的支出可直接保存。信息不全时仍需核对。"
                         : "请先开启「自动修正」，再单独开启一键记账。",
                 MerchantCorrections.quickEnabled(host), correcting,
                 "如果账本中已有同一商家的至少两笔支出，且已记住这家店的分类和账户，就能一键记账。旧记录也计入，开启后立即生效。\n\n"
-                        + "点主动识别提示的「记账」或截屏提示的「是」，会按本次识别的金额和记忆中的分类、账户直接保存，跳过核对表单。保存成功后会显示简短提示。\n\n"
+                        + "点截屏提示的「是」，会按本次识别的金额和记忆中的分类、账户直接保存，跳过核对表单。保存成功后会显示简短提示。\n\n"
                         + "如果无法确认商家、金额、分类或账户，仍会打开表单请你核对。\n\n"
                         + "若已开启「记账后自动删除截图」，截屏一键记账成功后也会永久删除本次截图，不再询问。",
                 checked -> {
                     MerchantCorrections.setQuickEnabled(host, checked);
                     build();
                 });
-        link(corrections, "app-order", "管理商家记忆", "查看、修改或删除，不影响已有流水。", "",
+        link(corrections, "app-order", "管理商家记忆", "添加店名纠错，管理分类和账户，不影响已有流水。", "",
                 () -> open.accept(Page.MERCHANT_MEMORY));
 
         LinearLayout permissions = card(18);
         link(permissions, "device", "无障碍服务", service ? "按上方开启的方式识别，在当前应用上方显示记账提示。"
                         : "在系统无障碍设置中开启「" + host.getString(R.string.auto_booking_service) + "」。",
                 service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
-                (active || enabled) && !service ? ORANGE : ink);
+                (active || enabled || floating) && !service ? ORANGE : ink);
         if (enabled) {
             link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏。"
                             : "截屏记账需要「允许所有照片」，仅选部分照片无法检测新截屏。",
@@ -379,17 +392,21 @@ final class ReplicaSettings {
                     () -> AutoBooking.requestImages(host), images ? ink : ORANGE);
         }
 
-        if (service && (active || enabled && images)) {
+        if (service && (active || floating || enabled && images)) {
             boolean watchingPages = AutoBookingService.isWatchingPages();
             boolean watchingScreenshots = AutoBookingService.isWatchingScreenshots();
-            boolean watching = watchingPages || watchingScreenshots;
-            boolean partial = watching && ((active && !watchingPages) || (enabled && !watchingScreenshots));
+            boolean watchingFloating = AutoBookingService.isWatchingFloating();
+            boolean watching = watchingPages || watchingScreenshots || watchingFloating;
+            boolean partial = watching && ((active && !watchingPages) || (enabled && !watchingScreenshots)
+                    || (floating && !watchingFloating));
             String time = AutoBookingService.lastCaptureTime();
             String help = watchingPages ? "主动识别已连接，可打开一笔微信支付账单试试。" : "";
+            if (watchingFloating) help += "进入支持的应用即可看到右侧悬浮球。";
             if (watchingScreenshots) help += time.isEmpty() ? "可以直接在本页截屏，检查是否弹出询问。"
                     : "最近检测到截屏的时间为 " + time + "。";
             if (partial) help += !images && enabled ? "截屏记账还需照片权限。"
-                    : (watchingPages ? "截屏记账" : "主动识别") + "未连接，请重新开启无障碍服务。";
+                    : (floating && !watchingFloating ? "悬浮球" : active && !watchingPages ? "主动识别" : "截屏记账")
+                    + "未连接，请重新开启无障碍服务。";
             link(permissions, "send", watching ? "测试右侧提示" : "重新连接服务",
                     watching ? help : "服务未连接，请在系统无障碍设置中关闭后再开启。",
                     partial ? "部分开启" : watching ? "监听中" : "未连接", () -> {
@@ -404,9 +421,12 @@ final class ReplicaSettings {
         LinearLayout details = card(18);
         line(details, "info", "主动识别范围", "开启后读取上述应用的可见文字，可能包括非账单页面。另行开启「画面辅助识别」后，疑似支付或订单页面才会触发窗口截取。受保护的窗口可能无法识别。画面和原文仅在本机内存中处理，不上传、不另存。",
                 "", null, null, false, ink, false);
+        line(details, "floating", "悬浮球使用说明", "可拖动调整位置，点白条只会展开。点球识别后会打开核对表单，无法确定金额时请手动填写。"
+                        + (supportsWindowCapture ? "文字不足时可读取当前窗口画面，不写入相册。" : "此系统版本仅支持文字识别。"),
+                "", null, null, false, ink, false);
         line(details, "film", "手动截屏识别范围", "通过相册检测你保存的截屏，也支持小米系统的截屏预览信号。选择「是」后才在本机读取这张截图。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
-        line(details, "book", "确认与保存", "一键记账成功后会显示保存提示。打开核对表单时，可点金额上方的铅笔修改商家。核对金额、分类、账户和备注后，点「完成」保存。返回或下拉顶部白条可放弃未保存的修改。",
+        line(details, "book", "确认与保存", "主动识别提示中点「记账」直接保存，点「修改」可先调整。核对表单中点「完成」保存，返回或下拉顶部白条放弃。保存后，概览和日历会定位到入账日期。",
                 "", null, null, false, ink, false);
     }
 
@@ -578,7 +598,7 @@ final class ReplicaSettings {
             previews.addView(example, item);
         }
         add(group, previews, 0);
-        toggle(group, "money", "真实钱币模式", "概览顶部按本位币显示纸币和硬币。藏起金额时，钱币也会隐藏。",
+        toggle(group, "money", "真实钱币模式", "概览顶部按本位币显示纸币和硬币。下拉面板可放大钱币，轻点把手恢复。藏起金额时，钱币也会隐藏。",
                 prefs.getBoolean(REAL_MONEY, false), true, enabled -> setBoolean(REAL_MONEY, enabled, false));
         toggle(group, "hidden", "藏起全部金额", "所有页面的金额都换成 ••••，给别人看手机时用。概览「本月支出」旁边的眼睛也能一键开关",
                 prefs.getBoolean(HIDE_AMOUNTS, false), true, enabled -> setBoolean(HIDE_AMOUNTS, enabled, false));
@@ -590,6 +610,11 @@ final class ReplicaSettings {
 
     private void showExperience() {
         LinearLayout group = card(20);
+        toggle(group, "back", "预测性返回", Build.VERSION.SDK_INT >= 34
+                        ? "从屏幕侧边向内拖动，按住可完整预览上一页。松手返回，往回滑可取消。需开启系统手势导航。"
+                        : "Android 14 及以上支持侧滑预览上一页。当前系统使用普通返回。",
+                prefs.getBoolean(PREDICTIVE_BACK, true), Build.VERSION.SDK_INT >= 34,
+                enabled -> setBoolean(PREDICTIVE_BACK, enabled, false));
         toggle(group, "device", "震动反馈", "拨动刻度尺、按记账键盘、盖章时的轻震",
                 prefs.getBoolean(VIBRATION, true), true, enabled -> setBoolean(VIBRATION, enabled, false));
     }
@@ -783,7 +808,7 @@ final class ReplicaSettings {
         link(group, "", "MiSans", "", "字体声明", () -> showLicenseAsset("MiSans", "MiSans-NOTICE.txt"));
         link(group, "", "Nunito", "", "OFL", () -> showLicenseAsset("Nunito", "Nunito-OFL.txt"));
         link(group, "", "Tabler Icons", "", "MIT", () -> showLicenseAsset("Tabler Icons", "Tabler-MIT.txt"));
-        TextView credits = text("银行卡面来自发行银行的产品展示页。商家、银行与支付平台图标来自各自官网、App Store 等公开渠道。图片与商标归各权利人所有，仅供个人使用。", 13, muted, REGULAR);
+        TextView credits = text("卡面参考银行公开展示的主题重新绘制。商家、银行、支付平台与卡组织图标来自各自官网、App Store 和 Wikimedia Commons 等公开渠道。商标归各权利人所有，卡面装饰仅供个人使用。", 13, muted, REGULAR);
         credits.setLineSpacing(dp(3), 1);
         padding(credits, 14, 0, 14, 0);
         add(parent, credits, 14);
@@ -824,11 +849,11 @@ final class ReplicaSettings {
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         dialog.setContentView(screen);
+        DialogMotion.page(dialog, screen);
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) {
             window.setLayout(-1, -1);
-            window.setBackgroundDrawable(new ColorDrawable(panel));
             window.setStatusBarColor(panel);
             window.setNavigationBarColor(panel);
             if (Build.VERSION.SDK_INT >= 30 && window.getInsetsController() != null) {
@@ -1666,6 +1691,13 @@ final class ReplicaSettings {
                     poly(canvas, 4, 15, 4, 19, 8, 19);
                     poly(canvas, 16, 19, 20, 19, 20, 15);
                     canvas.drawLine(7, 12, 17, 12, paint);
+                    break;
+                case "floating":
+                    canvas.drawCircle(12, 12, 9.3f, paint);
+                    poly(canvas, 9, 8, 12, 11.5f, 15, 8);
+                    canvas.drawLine(9.2f, 11.6f, 14.8f, 11.6f, paint);
+                    canvas.drawLine(9.2f, 14, 14.8f, 14, paint);
+                    canvas.drawLine(12, 11.6f, 12, 16.6f, paint);
                     break;
                 case "book":
                     canvas.drawRoundRect(5, 4, 19, 20, 1.5f, 1.5f, paint);

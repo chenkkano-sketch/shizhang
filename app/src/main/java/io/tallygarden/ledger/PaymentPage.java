@@ -25,15 +25,40 @@ final class PaymentPage {
 
     private PaymentPage(String source, String platform, String icon, String categoryId,
                         String text, long cents, String merchant, String product) {
+        this(source, platform, icon, categoryId, text, new AutoBillParser.Result(cents, product, false, merchant));
+    }
+
+    PaymentPage(String source, String platform, String icon, String categoryId, String text,
+                AutoBillParser.Result bill) {
         this.source = source;
         this.platform = platform;
         this.icon = icon;
         this.categoryId = categoryId;
-        this.bill = new AutoBillParser.Result(cents, product, false, merchant);
+        this.bill = MerchantSuggestions.enrich(text, bill);
         this.time = readTime(text);
         // Only used to distinguish two purchases from the same store. Never put IDs in the ledger.
         Matcher id = ORDER_ID.matcher(text);
         this.orderHash = id.find() ? id.group(1).hashCode() : 0;
+    }
+
+    private PaymentPage(PaymentPage page, AutoBillParser.Result combined) {
+        source = page.source;
+        platform = page.platform;
+        icon = page.icon;
+        categoryId = page.categoryId;
+        time = page.time;
+        orderHash = page.orderHash;
+        bill = combined;
+    }
+
+    PaymentPage withSuggestions(List<String> names) {
+        if (names.isEmpty()) return this;
+        return new PaymentPage(this, new AutoBillParser.Result(bill.cents, bill.remark, bill.income,
+                bill.merchant, MerchantSuggestions.merge(bill.merchantSuggestions, names)));
+    }
+
+    PaymentPage withBill(AutoBillParser.Result reviewed) {
+        return bill == reviewed ? this : new PaymentPage(this, reviewed);
     }
 
     private static final Pattern EXCLUDED = Pattern.compile(
@@ -50,9 +75,9 @@ final class PaymentPage {
             "订单已完成|已完成|交易成功|支付成功|付款成功|已支付|已付款|待发货|已发货|待收货|已签收|"
             + "待取餐|待自提|已取餐|已送达|已送餐|订单已送到指定位置|已接单|正在备餐|备餐中|配送中|正在配送|骑手已取餐");
     private static final Pattern ORDER_PROOF = Pattern.compile(
-            "订单详情|订单信息|订单编号|订单号|商品明细|商品总价|下单时间|取[单餐]码|配送费|闪购专送|闪购准时达");
+            "订单详情|订单信息|订单编号|订单号|商品明细|商品总价|下单时间|取[单餐]码|配送费|" + OrderText.DELIVERY_BADGE);
     private static final Pattern FLASH = Pattern.compile(
-            "淘宝闪购|闪购专送|闪购准时达|(?m:^闪购)|饿了么|商家正在备餐|骑手已取餐|订单已送到指定位置");
+            "淘宝闪购|(?m:^闪购)|饿了么|商家正在备餐|骑手已取餐|订单已送到指定位置|" + OrderText.DELIVERY_BADGE);
     private static final Pattern ORDER_ID = Pattern.compile(
             "(?:交易单号|交易号|订单编号|订单号|订单信息(?:\\s*共\\d+项)?)[:\\s]*([A-Za-z0-9_-]{8,64})");
     private static final Pattern TIME = Pattern.compile(
@@ -92,18 +117,21 @@ final class PaymentPage {
 
     static PaymentPage parse(String pkg, String visible) {
         if (!PACKAGES.contains(pkg) || visible == null || visible.isEmpty() || visible.length() > 12_000) return null;
-        String text = Normalizer.normalize(visible, Normalizer.Form.NFKC)
+        String text = normalize(visible);
+        if (EXCLUDED.matcher(text).find() || OrderText.brokenPaid(text)) return null;
+        if (WECHAT.equals(pkg) || ALIPAY.equals(pkg)) return wallet(WECHAT.equals(pkg), text);
+        return order(pkg, text);
+    }
+
+    static String normalize(String visible) {
+        return OrderText.normalize(Normalizer.normalize(visible, Normalizer.Form.NFKC)
                 .replace('−', '-').replace('—', '-').replace('\r', '\n')
                 .replaceAll("[\\u200B-\\u200F\\uFEFF]", "").replaceAll("[ \\t]+", " ")
                 // Grouped accessibility descriptions often use commas between fields.
                 .replaceAll("(?<!\\d),|,(?!\\d)", "\n")
                 .replaceAll("(?m)^ +| +$", "").replaceAll("\\n+", "\n")
-                .replaceAll("(?<=\\d)\\s*\\.\\s*(?=\\d)", ".")
                 .replaceAll("(?<=[\\p{L})]) +(?=-[¥\\d])|(?<=\\d) +(?=交易成功|当前状态|支付成功|付款成功)", "\n")
-                .replaceAll("(?<=\\))\\n外卖订单", "外卖订单").trim();
-        if (EXCLUDED.matcher(text).find()) return null;
-        if (WECHAT.equals(pkg) || ALIPAY.equals(pkg)) return wallet(WECHAT.equals(pkg), text);
-        return order(pkg, text);
+                .replaceAll("(?<=\\))\\n外卖订单", "外卖订单").trim());
     }
 
     private static PaymentPage wallet(boolean wechat, String text) {
@@ -141,13 +169,14 @@ final class PaymentPage {
     private static PaymentPage order(String pkg, String text) {
         if (!ORDER_STATUS.matcher(text).find() || !ORDER_PROOF.matcher(text).find()) return null;
         boolean meituan = MEITUAN.equals(pkg) || WAIMAI.equals(pkg);
-        boolean flash = !meituan && (ELEME.equals(pkg) || FLASH.matcher(text).find());
+        boolean flash = !meituan && (ELEME.equals(pkg) || FLASH.matcher(text.replace(" ", "")).find());
         long cents = flash || meituan ? summaryPrice(text) : 0;
         if (cents == 0) cents = uniquePrice(TOTAL, text);
         if (cents == 0 && meituan) cents = uniquePrice(MEAL, text);
         if (cents <= 0) return null;
         // Reuse the shop-badge rules, never the generic OCR price or arbitrary order notes.
         String merchant = clean(AutoBillParser.parse(CONTACT.matcher(text).replaceAll("")).merchant);
+        if (MerchantSuggestions.address(merchant)) return null;
         if (meituan) return new PaymentPage("美团外卖", "美团外卖", "meituanwaimai", "food", text, cents, merchant, "");
         if (flash) return new PaymentPage("淘宝闪购", "淘宝闪购", "eleme", "food", text, cents, merchant, "");
         return new PaymentPage("淘宝购物", "淘宝", "taobao", "shopping", text, cents, merchant, "");
@@ -191,7 +220,7 @@ final class PaymentPage {
         return match.find() ? clean(match.group(1)) : "";
     }
 
-    private static String clean(String raw) {
+    static String clean(String raw) {
         String value = raw.trim().replaceFirst("[>›»〉》 ]+$", "").replace(" · ", "·");
         return value.length() > 64 || PRIVATE_OR_UI.matcher(value).find()
                 || NON_PAYMENT.matcher(value).find() ? "" : value;

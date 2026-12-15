@@ -19,6 +19,11 @@ final class FrequentAppStrip extends HorizontalScrollView {
 
     FrequentAppStrip(Context host, List<FrequentApps.Item> apps, float scale, int inset, boolean dark,
                      Consumer<FrequentApps.Item> select) {
+        this(host, apps, scale, inset, dark, true, select);
+    }
+
+    FrequentAppStrip(Context host, List<FrequentApps.Item> apps, float scale, int inset, boolean dark, boolean captions,
+                     Consumer<FrequentApps.Item> select) {
         super(host);
         this.scale = scale;
         ink = ThemeColors.text(dark, 0xff1c1c1e);
@@ -34,23 +39,25 @@ final class FrequentAppStrip extends HorizontalScrollView {
             LinearLayout cell = new LinearLayout(host);
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setTag(app);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setGravity(captions ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER);
             cell.setClipChildren(false);
-            cell.setPadding(0, px(16), 0, 0);
+            cell.setPadding(0, captions ? px(16) : 0, 0, 0);
             FrequentAppIcon logo = new FrequentAppIcon(host);
             logo.bind(app);
             cell.addView(logo, new LinearLayout.LayoutParams(px(146), px(146)));
-            TextView label = new TextView(host);
-            label.setText(app.name);
-            label.setTextColor(secondary);
-            label.setIncludeFontPadding(false);
-            label.setGravity(Gravity.CENTER);
-            label.setSingleLine();
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            label.setAutoSizeTextTypeUniformWithConfiguration(px(28), px(34), 1, TypedValue.COMPLEX_UNIT_PX);
-            LinearLayout.LayoutParams caption = new LinearLayout.LayoutParams(px(180), px(56));
-            caption.topMargin = px(2);
-            cell.addView(label, caption);
+            if (captions) {
+                TextView label = new TextView(host);
+                label.setText(app.name);
+                label.setTextColor(secondary);
+                label.setIncludeFontPadding(false);
+                label.setGravity(Gravity.CENTER);
+                label.setSingleLine();
+                label.setEllipsize(TextUtils.TruncateAt.END);
+                label.setAutoSizeTextTypeUniformWithConfiguration(px(28), px(34), 1, TypedValue.COMPLEX_UNIT_PX);
+                LinearLayout.LayoutParams caption = new LinearLayout.LayoutParams(px(180), px(56));
+                caption.topMargin = px(2);
+                cell.addView(label, caption);
+            }
             cell.setOnClickListener(view -> select.accept(app));
             TransactionEditor.pressScale(cell, .92f);
             cells.addView(cell, new LinearLayout.LayoutParams(px(192), -1));
@@ -67,7 +74,7 @@ final class FrequentAppStrip extends HorizontalScrollView {
             cell.setSelected(selected);
             cell.setContentDescription(selected ? "取消选择" + app.name : "选择" + app.name);
             ((FrequentAppIcon) cell.getChildAt(0)).setSelectionColor(selected ? color : 0);
-            ((TextView) cell.getChildAt(1)).setTextColor(selected ? ink : secondary);
+            if (cell.getChildCount() > 1) ((TextView) cell.getChildAt(1)).setTextColor(selected ? ink : secondary);
             if (reveal) post(() -> {
                 if (cell.isSelected() && (cell.getLeft() < getScrollX() || cell.getRight() > getScrollX() + getWidth())) {
                     scrollTo(cell.getLeft() - (getWidth() - cell.getWidth()) / 2, 0);

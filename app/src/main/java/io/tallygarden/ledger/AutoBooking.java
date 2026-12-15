@@ -16,6 +16,8 @@ import android.provider.Settings;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Toast;
 
+import java.time.LocalDate;
+
 /** Device permissions and opt-in stay separate from imported ledger preferences. */
 final class AutoBooking {
     private static final String SETTINGS = "auto_booking";
@@ -23,8 +25,23 @@ final class AutoBooking {
     static final String ENABLED = "enabled";
     static final String ACTIVE = "recognize_payment_pages";
     static final String WINDOW_OCR = "payment_window_ocr";
-    // Main-thread only. An overlay can save while the ledger activity remains resumed.
-    static int revision;
+    static final String FLOATING = "floating_bill";
+    static final String PENDING_DAY = "last_saved_day";
+
+    // The service can save with the activity paused, still in focus, or not running at all.
+    // Only a committed entry gets a landing date. Consume it once, even across a cold start.
+    static void recorded(Context context, LocalDate day) {
+        servicePreferences(context).edit().putLong(PENDING_DAY, day.toEpochDay()).apply();
+    }
+
+    static LocalDate takeRecordedDay(Context context) {
+        if (DemoMode.enabled(context)) return null;
+        SharedPreferences prefs = servicePreferences(context);
+        if (!prefs.contains(PENDING_DAY)) return null;
+        long day = prefs.getLong(PENDING_DAY, 0);
+        prefs.edit().remove(PENDING_DAY).apply();
+        return LocalDate.ofEpochDay(day);
+    }
 
     static SharedPreferences preferences(Context context) {
         return DemoMode.storage(context, SETTINGS);
@@ -48,8 +65,12 @@ final class AutoBooking {
                 && servicePreferences(context).getBoolean(WINDOW_OCR, false);
     }
 
+    static boolean floating(Context context) {
+        return !DemoMode.enabled(context) && servicePreferences(context).getBoolean(FLOATING, false);
+    }
+
     static boolean anyEnabled(Context context) {
-        return enabled(context) || active(context);
+        return enabled(context) || active(context) || floating(context);
     }
 
     static boolean serviceEnabled(Context context) {
@@ -72,7 +93,8 @@ final class AutoBooking {
         if (enabled(context) && !hasImages(context)) return watching ? "部分开启" : "待授权";
         if (!watching) return "未连接";
         if ((enabled(context) && !AutoBookingService.isWatchingScreenshots())
-                || (active(context) && !AutoBookingService.isWatchingPages())) return "部分开启";
+                || (active(context) && !AutoBookingService.isWatchingPages())
+                || (floating(context) && !AutoBookingService.isWatchingFloating())) return "部分开启";
         return "监听中";
     }
 

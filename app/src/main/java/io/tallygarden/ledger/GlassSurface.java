@@ -10,6 +10,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.RadialGradient;
 import android.graphics.RuntimeShader;
@@ -45,7 +46,7 @@ class GlassSurface extends FrameLayout {
     private ValueAnimator pressAnimator;
     private int tint = 0x66ffffff;
     private float thickness = 1f, lowerRim, rimWidth = 1f, whiteRim, whiteSpread = 1f;
-    private float colorDetail, pressGain = 1f;
+    private float colorDetail, pressGain = 1f, foregroundScale = .69f;
     private float frost = 6.6f, bend = 10f, touchX, touchY, pressure;
 
     GlassSurface(Context context, float radiusDp) {
@@ -61,9 +62,55 @@ class GlassSurface extends FrameLayout {
         setBackdropSample(source == null ? null : new SceneSample(this, source, frost));
     }
 
+    /** Editors have a plain paper background and no scene to refract. */
+    static GlassSurface editorBack(Context context, int diameter, Runnable action) {
+        float size = diameter / context.getResources().getDisplayMetrics().density;
+        GlassSurface back = new GlassSurface(context, size / 2);
+        back.setTint(0xf2ffffff);
+        back.setSoftShadow(size * 8 / 46, 0xff514656);
+        back.setContentDescription("返回");
+        back.setOnClickListener(view -> action.run());
+        View arrow = new View(context) {
+            private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+            {
+                ink.setColor(ThemeColors.text(context, 0xff1c1c1e));
+                ink.setStyle(Paint.Style.STROKE);
+                ink.setStrokeCap(Paint.Cap.ROUND);
+                ink.setStrokeJoin(Paint.Join.ROUND);
+                ink.setStrokeWidth(1.85f);
+                path.moveTo(20, 12);
+                path.lineTo(4, 12);
+                path.lineTo(11, 5);
+                path.moveTo(4, 12);
+                path.lineTo(11, 19);
+            }
+            @Override protected void onDraw(Canvas canvas) {
+                canvas.scale(getWidth() / 24f, getHeight() / 24f);
+                canvas.drawPath(path, ink);
+            }
+        };
+        arrow.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int glyph = Math.round(diameter * 59f / 138);
+        back.addView(arrow, new LayoutParams(glyph, glyph, android.view.Gravity.CENTER));
+        return back;
+    }
+
+    /** The search lens optics, scaled for toolbar controls and high-contrast white symbols. */
+    void styleControl(boolean brightIcon) {
+        setTint(brightIcon ? (dark ? 0x3f292736 : 0x24ffffff) : dark ? 0x40272833 : 0x32ffffff);
+        setOptics(4.2f, 11.5f);
+        setThickness(1.12f);
+        setRimWidth(.72f);
+        setWhiteRim(brightIcon ? .78f : 1f, brightIcon ? .4f : .85f);
+        setColorDetail(.55f);
+        setLowerRim(.32f);
+        setSoftShadow(dark ? 2.5f : 4.5f, dark ? Color.BLACK : 0xff564e5c);
+    }
+
     void setBackdropSample(SceneSample sample) {
         this.sample = sample;
-        // Plain buttons (including the assistant's back button) only use the tinted fallback.
+        // Compile optics only on controls that have a background to refract.
         if (sample != null && Build.VERSION.SDK_INT >= 33 && optics == null) optics = new RuntimeShader(SOURCE);
         if (sample == null) {
             for (int i = 0; i < sampledBitmaps.length; i++) {
@@ -119,10 +166,15 @@ class GlassSurface extends FrameLayout {
     }
 
     void refractForeground(View source, View fallback) {
+        refractForeground(source, fallback, .69f);
+    }
+
+    void refractForeground(View source, View fallback, float scale) {
         // The moving tab lens gets its shared sample after the labels are installed.
         if (Build.VERSION.SDK_INT < 33) return;
         foreground = source;
         foregroundFallback = fallback;
+        foregroundScale = scale;
         refreshForeground();
     }
 
@@ -265,6 +317,7 @@ class GlassSurface extends FrameLayout {
             optics.setFloatUniform("whiteSpread", whiteSpread);
             optics.setFloatUniform("colorDetail", detailBackdrop == null ? 0f : colorDetail);
             optics.setFloatUniform("foregroundEnabled", foregroundRendered ? 1f : 0f);
+            optics.setFloatUniform("foregroundScale", foregroundScale);
             optics.setFloatUniform("tint", Color.red(tint) / 255f, Color.green(tint) / 255f,
                     Color.blue(tint) / 255f, Color.alpha(tint) / 255f);
             optics.setFloatUniform("touch", touchX, touchY, pressure * pressGain);
@@ -552,6 +605,7 @@ class GlassSurface extends FrameLayout {
             "uniform float whiteSpread;",
             "uniform float colorDetail;",
             "uniform float foregroundEnabled;",
+            "uniform float foregroundScale;",
             "uniform float4 tint;",
             "uniform float3 touch;",
             "float distanceToEdge(float2 xy) {",
@@ -752,7 +806,7 @@ class GlassSurface extends FrameLayout {
             "            float diffuse = (0.56 + 0.34 * lower) * flank * neutral * (1.0 - 0.54 * pulledShadow);",
             "            color = mix(color, half3(0.995, 0.995, 1.0), half(diffuse));",
             "        }",
-            "        float2 label = size * 0.5 + (xy - size * 0.5) * 0.69",
+            "        float2 label = size * 0.5 + (xy - size * 0.5) * foregroundScale",
             "                       + normal * dp * (9.2 * bevel * bevel + 1.3 * rim) + delta * (0.035 * stress);",
             "        float2 fringe = normal * dp * (2.0 * bevel * bevel * bevel) * (1.0 - 0.47 * flank);",
             "        half4 redInk = foreground.eval(label - fringe);",

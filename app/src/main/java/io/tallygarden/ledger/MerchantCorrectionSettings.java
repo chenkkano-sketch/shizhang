@@ -49,11 +49,18 @@ final class MerchantCorrectionSettings {
 
     private static final class Item {
         final String key;
+        final MerchantNames.Change spelling;
         Rule rule;
 
         Item(Rule rule) {
             this.rule = rule;
+            spelling = null;
             key = MerchantCorrections.key(rule.merchant);
+        }
+
+        Item(MerchantNames.Change spelling) {
+            this.spelling = spelling;
+            key = MerchantCorrections.key(spelling.source) + "\n" + MerchantCorrections.key(spelling.target);
         }
     }
 
@@ -69,6 +76,7 @@ final class MerchantCorrectionSettings {
                     if ("CNY".equals(account.currency)) accounts.put(account.id, account.name);
                 }
                 accounts.put(Ledger.UNASSIGNED_ACCOUNT, Ledger.UNASSIGNED_ACCOUNT_NAME);
+                for (MerchantNames.Change spelling : MerchantNames.list(ledger)) items.add(new Item(spelling));
                 for (Rule rule : MerchantCorrections.list(ledger)) items.add(new Item(rule));
             }
         }
@@ -101,7 +109,7 @@ final class MerchantCorrectionSettings {
         search.setTextSize(16);
         search.setTextColor(ink);
         search.setHintTextColor(muted);
-        search.setHint("搜索商家");
+        search.setHint("搜索店名或识别错的名称");
         search.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         search.setOnEditorActionListener((view, id, event) -> {
@@ -121,6 +129,16 @@ final class MerchantCorrectionSettings {
         summary.setGravity(Gravity.CENTER_VERTICAL);
         count.setPadding(dp(9), 0, 0, 0);
         summary.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView add = text("添加纠错", 14, dark ? 0xff81b9ff : 0xff0966e9, 600);
+        add.setMinHeight(dp(48));
+        add.setPadding(dp(9), 0, dp(9), 0);
+        add.setGravity(Gravity.CENTER);
+        add.setOnClickListener(view -> {
+            if (data == null) return;
+            hideKeyboard();
+            spelling(null);
+        });
+        summary.addView(add, new LinearLayout.LayoutParams(-2, -2));
         clear.setVisibility(View.INVISIBLE);
         clear.setMinHeight(dp(48));
         clear.setPadding(dp(9), 0, dp(9), 0);
@@ -144,7 +162,9 @@ final class MerchantCorrectionSettings {
         list.setDividerHeight(dp(6));
         list.setOnItemClickListener((view, row, position, id) -> {
             hideKeyboard();
-            edit(adapter.getItem(position));
+            Item item = adapter.getItem(position);
+            if (item.spelling != null) spelling(item);
+            else edit(item);
         });
         parent.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         empty.setGravity(Gravity.CENTER);
@@ -207,11 +227,11 @@ final class MerchantCorrectionSettings {
                 if (item.key.contains(query)) matches.add(item);
             }
             int total = data.items.size();
-            count.setText(query.isEmpty() ? "已记住 " + total + " 家" : "找到 " + matches.size() + " 家 · 共 " + total + " 家");
+            count.setText(query.isEmpty() ? "共 " + total + " 条记忆" : "找到 " + matches.size() + " 条");
             clear.setVisibility(total == 0 ? View.INVISIBLE : View.VISIBLE);
             empty.setText(total > 0 ? "没有找到匹配的商家" : MerchantCorrections.enabled(host)
-                    ? "暂无商家记忆。通过主动识别或截屏记账保存一笔带商家名称的支出，分类和账户就会出现在这里。"
-                    : "暂无商家记忆。开启「自动修正」后，保存支出时就能记住商家的分类和账户。");
+                    ? "暂无商家记忆。自动记账时改正店名并保存支出，或点「添加纠错」提前设置。"
+                    : "暂无商家记忆。开启「自动修正」后，记账时会记住店名纠错、分类和账户。");
             notifyDataSetChanged();
         }
 
@@ -221,7 +241,7 @@ final class MerchantCorrectionSettings {
 
         @Override public View getView(int position, View recycled, ViewGroup parent) {
             MerchantRow row = recycled == null ? new MerchantRow() : (MerchantRow) recycled;
-            row.bind(getItem(position).rule);
+            row.bind(getItem(position));
             return row;
         }
     }
@@ -254,22 +274,31 @@ final class MerchantCorrectionSettings {
             addView(icon("\uea61", 17), new LinearLayout.LayoutParams(dp(18), dp(24)));
         }
 
-        void bind(Rule rule) {
-            name.setText(rule.merchant);
-            detail.setText(data.categories.getOrDefault(rule.categoryId, "分类不可用")
+        void bind(Item item) {
+            Rule rule = item.rule;
+            String merchant = rule == null ? item.spelling.target : rule.merchant;
+            if (rule == null) {
+                String source = item.spelling.source;
+                String oneLine = source + "  →  " + merchant;
+                int width = list.getWidth() > 0 ? list.getWidth() : LedgerModal.hostWidth(host) - dp(48);
+                int available = Math.max(dp(80), width - dp(110));
+                name.setText(name.getPaint().measureText(oneLine) <= available ? oneLine
+                        : TextUtils.ellipsize(source, name.getPaint(), available, TextUtils.TruncateAt.END) + "\n→  " + merchant);
+            } else name.setText(merchant);
+            detail.setText(rule == null ? "店名纠错" : data.categories.getOrDefault(rule.categoryId, "分类不可用")
                     + " · " + data.accounts.getOrDefault(rule.accountId, "账户不可用"));
-            Bitmap logo = ReferenceAssets.merchantIcon(host, rule.merchant);
+            Bitmap logo = ReferenceAssets.merchantIcon(host, merchant);
             if (logo != null) {
                 badge.setText("");
                 badge.setBackground(round(Color.WHITE, 12));
                 badge.setForeground(new BitmapDrawable(getResources(), logo));
             } else {
-                int color = LETTER_COLORS[Math.floorMod(rule.merchant.hashCode(), LETTER_COLORS.length)];
+                int color = LETTER_COLORS[Math.floorMod(merchant.hashCode(), LETTER_COLORS.length)];
                 badge.setForeground(null);
                 badge.setBackground(round((dark ? 0x66000000 : 0x1c000000) | color, 12));
                 badge.setTextColor(dark ? 0xfff5f5f6 : 0xff000000 | color);
-                badge.setText(rule.merchant.isEmpty() ? "店"
-                        : rule.merchant.substring(0, rule.merchant.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT));
+                badge.setText(merchant.isEmpty() ? "店"
+                        : merchant.substring(0, merchant.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT));
             }
         }
     }
@@ -301,6 +330,74 @@ final class MerchantCorrectionSettings {
     }
 
     private int dp(int value) { return Math.round(host.getResources().getDisplayMetrics().density * value); }
+
+    private EditText nameField(LedgerModal editor, String label, String value, boolean last) {
+        TextView caption = editor.text(label, 13, editor.muted, false);
+        caption.setPadding(dp(6), 0, 0, 0);
+        editor.body.addView(caption, spaced(last ? 14 : 0));
+        EditText field = new EditText(host);
+        field.setSingleLine();
+        field.setContentDescription(label);
+        field.setImeOptions((last ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_ACTION_NEXT)
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(80)});
+        editor.styleInput(field);
+        field.setHint(last ? "请输入正确店名" : "请输入识别有误的店名");
+        field.setText(value);
+        field.setSelection(field.length());
+        editor.body.addView(field, spaced(6));
+        return field;
+    }
+
+    private void spelling(Item existing) {
+        LedgerModal editor = new LedgerModal(host, existing == null ? "添加店名纠错" : "修改店名纠错");
+        EditText source = nameField(editor, "识别到的店名", existing == null ? "" : existing.spelling.source, false);
+        EditText target = nameField(editor, "修正为", existing == null ? "" : existing.spelling.target, true);
+        TextView hint = editor.text(MerchantCorrections.enabled(host)
+                ? "下次识别到相同店名时自动修正。已有账单保持原样。"
+                : "「自动修正」已关闭，重新开启后生效。", 13, editor.muted, false);
+        hint.setPadding(dp(6), 0, dp(6), 0);
+        editor.body.addView(hint, spaced(12));
+        if (existing != null) {
+            TextView remove = editor.text("删除这条纠错", 15, editor.danger, true);
+            remove.setGravity(Gravity.CENTER);
+            remove.setMinHeight(dp(48));
+            remove.setBackground(editor.press(Color.TRANSPARENT, 14));
+            remove.setOnClickListener(view -> LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这条纠错？",
+                    "以后识别到「" + existing.spelling.source + "」时将不再自动改名。已保存的流水会保留。", "取消", "删除", () -> {
+                        if (change(ledger -> MerchantNames.remove(ledger.getWritableDatabase(), existing.spelling.source))) {
+                            data.items.remove(existing);
+                            adapter.filter();
+                            editor.dismiss();
+                        }
+                    }));
+            editor.body.addView(remove, spaced(8));
+        }
+        Runnable save = () -> {
+            MerchantNames.Change next = new MerchantNames.Change(source.getText().toString(), target.getText().toString());
+            if (!next.valid()) {
+                hint.setTextColor(editor.danger);
+                hint.setText("请填写两个不同的店名，不能包含换行或分隔符「 · 」。");
+                return;
+            }
+            if (change(ledger -> MerchantNames.update(ledger, existing == null ? null : existing.spelling, next))) {
+                if (existing != null) data.items.remove(existing);
+                data.items.add(0, new Item(next));
+                search.setText("");
+                adapter.filter();
+                list.setSelection(0);
+                editor.dismiss();
+            }
+        };
+        editor.actions("取消", "保存", false, save);
+        target.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            save.run();
+            return true;
+        });
+        editor.show();
+        editor.focus(existing == null ? source : target);
+    }
 
     private void edit(Item item) {
         Rule rule = item.rule;

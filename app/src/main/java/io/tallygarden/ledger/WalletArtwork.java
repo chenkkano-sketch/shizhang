@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -16,6 +17,7 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -149,6 +151,25 @@ final class WalletArtwork {
                 : new TransactionEditor.AccountDrawable(fallbackName, image);
     }
 
+    /** The badge belongs to the account. Changing the background or card title leaves it intact. */
+    static ImageView cardBadge(Context context, String icon, String name, int side) {
+        ImageView badge = new ImageView(context);
+        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        boolean photo = icon.startsWith("content:");
+        Bitmap image = photo ? accountPhoto(context, icon, side * 2)
+                : ReferenceAssets.brand(context, icon, CardFace.brand(name));
+        GradientDrawable rim = new GradientDrawable();
+        rim.setColor(Color.WHITE);
+        rim.setCornerRadius(side * .5f);
+        badge.setBackground(rim);
+        badge.setClipToOutline(true);
+        int inset = photo && image != null ? 0 : Math.max(1, Math.round(side * .085f));
+        badge.setPadding(inset, inset, inset, inset);
+        badge.setScaleType(ImageView.ScaleType.FIT_XY);
+        badge.setImageDrawable(new TransactionEditor.AccountDrawable(name, image));
+        return badge;
+    }
+
     static Bitmap accountImage(Context context, Ledger.Account account) {
         if (account == null || account.icon.isEmpty()) return null;
         return account.icon.startsWith("content:") ? accountPhoto(context, account.icon, 128)
@@ -192,20 +213,6 @@ final class WalletArtwork {
         } catch (IOException | SecurityException | IllegalArgumentException error) {
             return null;
         }
-    }
-
-    static ImageView cardMark(Context context, String mark) {
-        ImageView view = new ImageView(context);
-        setCardMark(view, mark);
-        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return view;
-    }
-
-    static void setCardMark(ImageView view, String mark) {
-        Bitmap image = ReferenceAssets.brand(view.getContext(), mark == null ? null : mark + "_mark");
-        view.setImageBitmap(image);
-        view.setVisibility(image == null ? View.GONE : View.VISIBLE);
     }
 
     static void press(View view, boolean down) {
@@ -489,8 +496,19 @@ final class WalletArtwork {
     }
 
     static final class Card extends View {
-        private static final Bitmap GRAIN = Bitmap.createBitmap(
-                new int[]{0, 0x07ffffff, 0x0244252a, 0x0544252a}, 4, 1, Bitmap.Config.ARGB_8888);
+        private static final Bitmap GRAIN = satinGrain();
+
+        private static Bitmap satinGrain() {
+            // Fine, non-directional speckle for the polymer layer. Bake it once at screen resolution.
+            int[] pixels = new int[96 * 96];
+            java.util.Random noise = new java.util.Random(141);
+            for (int i = 0; i < pixels.length; i++) {
+                int value = noise.nextInt(12) - noise.nextInt(12);
+                pixels[i] = Math.abs(value) << 24 | (value > 0 ? 0xffffff : 0x091324);
+            }
+            return Bitmap.createBitmap(pixels, 96, 96, Bitmap.Config.ARGB_8888);
+        }
+
         private static final Bitmap PACKED_GRAIN = Bitmap.createBitmap(
                 new int[]{0x07ffffff, 0x062a4574}, 2, 1, Bitmap.Config.ARGB_8888);
         private static final int[] FOCUSED_RED = {0xffe05467, 0xffb72e43, 0xff901024};
@@ -505,7 +523,9 @@ final class WalletArtwork {
         };
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF card = new RectF();
-        private final Path surface = new Path(), mistCover = new Path();
+        private final Path surface = new Path(), mistCover = new Path(), bevel = new Path();
+        private Shader laminate, edgeLight, cutEdge;
+        private float edgeUnit;
         private Palette palette;
         private final float corner;
         private final int tabSpace;
@@ -519,6 +539,8 @@ final class WalletArtwork {
         private CardFace face;
         private CardPrint.Mode mode;
         private boolean engraved;
+        private String chip, network;
+        private final RectF ornament = new RectF();
         private float compact, overlap, releasePhase = -1f;
         private boolean focusedShadow;
 
@@ -541,8 +563,38 @@ final class WalletArtwork {
             if (face == design && mode == display) return;
             face = design;
             mode = display;
-            print = design == null ? null : new CardPrint(getContext(), design, display);
+            print = design == null ? null : new CardPrint(this, design, display);
             invalidate();
+        }
+
+        void setFullPrint(boolean full) {
+            setPrint(face, full ? CardPrint.Mode.WALLET : CardPrint.Mode.STACK);
+        }
+
+        void setDecorations(String chip, String network) {
+            this.chip = chip;
+            this.network = network;
+            invalidate();
+        }
+
+        private void drawDecorations(Canvas canvas, float stack) {
+            if (stack >= 1f || chip == null && network == null) return;
+            float w = card.width(), h = card.height();
+            float scale = Math.min(w / 360f, h / 226f);
+            int save = stack > 0f ? canvas.saveLayerAlpha(card, Math.round(255 * (1 - stack))) : canvas.save();
+            if (chip != null) {
+                // The digital wallet wordmark occupies the left part of this row.
+                float x = w * (face != null && face.group == CardFace.Group.PAY ? .32f : .06f);
+                float y = h * .31f;
+                ornament.set(x, y, x + 42 * scale, y + 32 * scale);
+                CardDecoration.drawChip(canvas, chip, ornament);
+            }
+            if (network != null) {
+                float right = w * .946f, bottom = h * .935f;
+                ornament.set(right - 57 * scale, bottom - 36 * scale, right, bottom);
+                CardDecoration.drawNetwork(getContext(), canvas, network, ornament);
+            }
+            canvas.restoreToCount(save);
         }
 
         void setClassicBank(String type) {
@@ -586,6 +638,20 @@ final class WalletArtwork {
             float r = Math.min(corner, height * .5f);
             surface.rewind();
             surface.addRoundRect(card, r, r, Path.Direction.CW);
+            // A shallow, asymmetrical bevel leaves a little more core visible along the lower edge.
+            edgeUnit = Math.max(1f, Math.min(w / 330f, getResources().getDisplayMetrics().density));
+            float u = edgeUnit;
+            bevel.rewind();
+            bevel.addRoundRect(u, u, w - u, height - 1.85f * u, r - u, r - u, Path.Direction.CW);
+            cutEdge = new LinearGradient(0, 0, w * .08f, height,
+                    new int[]{0x30242633, 0x170b1222, 0x40142334, 0x8d09111f},
+                    new float[]{0, .34f, .84f, 1f}, Shader.TileMode.CLAMP);
+            edgeLight = new LinearGradient(0, 0, w, height * .74f,
+                    new int[]{0xe6fffffb, 0x50ffffff, 0xabfffaf0, 0x22dbeaff, 0x83f4faff, 0x46ffffff},
+                    new float[]{0, .17f, .32f, .61f, .84f, 1}, Shader.TileMode.CLAMP);
+            laminate = new LinearGradient(0, 0, w * .9f, w * .29f,
+                    new int[]{0x08ffffff, 0x00ffffff, 0x19fffdf7, 0x03ffffff, 0x02091824, 0x0cffffff, 0x00ffffff},
+                    new float[]{0, .12f, .30f, .36f, .55f, .82f, 1}, Shader.TileMode.CLAMP);
             topLight = new LinearGradient(0, 0, 0, height * .33f,
                     new int[]{0x20fff9fa, 0x0ffff9fa, 0x00fff9fa},
                     new float[]{0f, .46f, 1f}, Shader.TileMode.CLAMP);
@@ -695,6 +761,10 @@ final class WalletArtwork {
                 paint.setShader(packedReflection);
                 canvas.drawPath(surface, paint);
             }
+            drawDecorations(canvas, stack);
+            paint.setShader(laminate);
+            paint.setAlpha(Math.round(255 * (1 - .76f * stack)));
+            canvas.drawPath(surface, paint);
             drawMistBlueFilm(canvas);
             drawReleaseLight(canvas, paint, card, surface, releasePhase);
             if (compact < 1f) {
@@ -707,12 +777,17 @@ final class WalletArtwork {
                 paint.setShader(packedGrain);
                 canvas.drawPath(surface, paint);
             }
-            paint.setShader(null);
-            int edgeAlpha = Color.luminance(palette.surface[1]) > .50
-                    ? Math.round(220 - (dark ? 0 : 74 * compact)) : focusedRed ? 110 : 85;
-            paint.setColor(edgeAlpha << 24 | 0x00ffffff);
-            paint.setStrokeWidth(focusedRed ? 1.65f : 1.45f);
             paint.setStyle(Paint.Style.STROKE);
+            paint.setAlpha(255);
+            paint.setShader(cutEdge);
+            paint.setStrokeWidth(1.6f * edgeUnit);
+            canvas.drawPath(bevel, paint);
+            paint.setStrokeWidth(.65f * edgeUnit);
+            paint.setShader(edgeLight);
+            canvas.drawPath(bevel, paint);
+            paint.setShader(null);
+            paint.setColor(0x4d0b1120);
+            paint.setStrokeWidth(.56f * edgeUnit);
             canvas.drawPath(surface, paint);
         }
 
@@ -727,7 +802,7 @@ final class WalletArtwork {
             int state = canvas.save();
             canvas.clipPath(mistCover);
             paint.setShader(mistBlue);
-            paint.setAlpha(Math.round((1f - compact) * (1f - overlap) * 255f));
+            paint.setAlpha(Math.round((1f - compact) * (1f - overlap) * 148f));
             canvas.drawPath(surface, paint);
             canvas.restoreToCount(state);
         }
@@ -856,7 +931,9 @@ final class WalletArtwork {
         private static final int[] SILVER_LOOSE_SHEET = {0xb2e7eaf0, 0xaddadfe7, 0xa3ced3de};
         private final boolean paleSurface, dark, softRedEdge, mistBlueFilm, silverFilm;
         private final int exposedGloss;
-        private Shader gloss, reflection, overlapReflection, lip, silverGlaze;
+        private Shader gloss, reflection, overlapReflection, lip, silverGlaze, spectrum, seam;
+        private final Matrix reflectionShift = new Matrix();
+        private final Path seal = new Path();
         private float progress, lift, compact, overlap, departure = -1f;
         private boolean handle, miniGrip, capsule;
 
@@ -890,7 +967,7 @@ final class WalletArtwork {
             silverFilm = !dark && silver;
             int spread = Math.max(Color.red(color), Math.max(Color.green(color), Color.blue(color)))
                     - Math.min(Color.red(color), Math.min(Color.green(color), Color.blue(color)));
-            exposedGloss = warmFilm(color) ? 0x40fffdfc : spread < 24 && !paleSurface ? 0x30f8f8fd : 0;
+            exposedGloss = warmFilm(color) ? 0x17fffdfc : spread < 24 && !paleSurface ? 0x16f8f8fd : 0;
             density = getResources().getDisplayMetrics().density;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
@@ -938,9 +1015,21 @@ final class WalletArtwork {
             float r = Math.min(corner, height * .5f);
             cardPath.rewind();
             cardPath.addRoundRect(bounds, r, r, Path.Direction.CW);
+            float inset = Math.min(1.65f * density, r * .24f);
+            seal.rewind();
+            seal.addRoundRect(inset, inset, w - inset, height - inset, r - inset, r - inset, Path.Direction.CW);
+            seam = new LinearGradient(0, 0, w * .87f, height,
+                    new int[]{0xb8ffffff, 0x33cde8fd, 0x12fcfffa, 0x49f7fbff, 0xabffffff, 0x28dce2ff},
+                    new float[]{0, .20f, .38f, .59f, .81f, 1}, Shader.TileMode.CLAMP);
+            // Two narrow interference fringes alongside the much softer reflected light.
+            spectrum = new LinearGradient(0, 0, w * .9f, height * .55f,
+                    new int[]{0x00ffffff, 0x00d2f5ff, 0x1eb1e6ff, 0x40fffded, 0x20ffcec4, 0x00fff0ea,
+                            0x00fff3db, 0x12ffe4b9, 0x32ecfffb, 0x11b7dafa, 0x00ececff},
+                    new float[]{0, .345f, .368f, .377f, .382f, .406f, .81f, .845f, .855f, .868f, .905f},
+                    Shader.TileMode.CLAMP);
             gloss = new LinearGradient(0, 0, w * .95f, height * .12f,
-                    paleSurface ? new int[]{0x0affffff, 0x0efcfdff, 0x0bffffff, 0x0bf4f7ff}
-                            : new int[]{0x0afff5f8, 0x1cfff7f8, 0x36fff8fa, 0x35ffffff},
+                    paleSurface ? new int[]{0x07ffffff, 0x0bf4faff, 0x08ffffff, 0x0ae6f1ff}
+                            : new int[]{0x03fff5f8, 0x10fff7f8, 0x15fff8fa, 0x1affffff},
                     new float[]{0, .22f, .55f, 1}, Shader.TileMode.CLAMP);
             reflection = new LinearGradient(0, 0, w * .90f, height * .55f,
                     silverFilm ? new int[]{0x00f4f7ff, 0x07f4f7ff, 0x3df8f9ff, 0x21f4f7ff, 0x00f4f7ff,
@@ -952,7 +1041,7 @@ final class WalletArtwork {
                     Shader.TileMode.CLAMP);
             if (silverFilm) {
                 silverGlaze = new LinearGradient(0, height * 1.08f, w * .95f, 0,
-                        new int[]{0x10f7f7fd, 0x18f7f7fd, 0x31f7f7fd, 0x3ef7f7fd, 0x3cf7f7fd},
+                        new int[]{0x08f7f7fd, 0x0ff7f7fd, 0x15f7f7fd, 0x20f7f7fd, 0x15f7f7fd},
                         new float[]{0f, .12f, .36f, .72f, 1f}, Shader.TileMode.CLAMP);
             }
             overlapReflection = new LinearGradient(0, 0, w * .90f, height * .58f,
@@ -1010,11 +1099,19 @@ final class WalletArtwork {
                 }
             }
             if (compact < 1f) {
-                float strength = (1f - compact) * (paleSurface ? 170 : 255) * faceSheen;
+                float strength = (1f - compact) * (paleSurface ? 147 : 183) * faceSheen;
+                reflectionShift.setTranslate(-progress * w * .18f, lift * .15f);
+                reflection.setLocalMatrix(reflectionShift);
                 if (overlap < 1f) {
                     paint.setShader(reflection);
                     paint.setAlpha(Math.round((1f - overlap) * strength));
                     canvas.drawPath(cover, paint);
+                    if (!capsule && !miniGrip) {
+                        spectrum.setLocalMatrix(reflectionShift);
+                        paint.setShader(spectrum);
+                        paint.setAlpha(Math.round((1f - compact) * (1f - overlap) * (paleSurface ? 148f : 186f)));
+                        canvas.drawPath(cover, paint);
+                    }
                 }
                 if (overlap > 0f) {
                     paint.setShader(overlapReflection);
@@ -1028,10 +1125,16 @@ final class WalletArtwork {
             canvas.clipPath(cover);
             paint.setShader(lip);
             paint.setColor(Color.WHITE);
-            if (!dark && compact > 0f) paint.setAlpha(Math.round(255 * (1f - .38f * compact)));
+            paint.setAlpha(Math.round((capsule ? 255 : 122) * (1f - .25f * compact)));
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(d * .82f);
+            paint.setStrokeWidth(d * (capsule ? .82f : .52f));
             canvas.drawPath(cardPath, paint);
+            if (!capsule) {
+                paint.setShader(seam);
+                paint.setAlpha(Math.round(182f * (1 - .64f * compact)));
+                paint.setStrokeWidth(Math.max(1f, d * .46f));
+                canvas.drawPath(seal, paint);
+            }
             paint.setShader(null);
             canvas.restoreToCount(saved);
             if (progress > .004f) {
@@ -1059,6 +1162,18 @@ final class WalletArtwork {
             paint.setStyle(Paint.Style.FILL);
             float gradientWidth = Math.max(1f, middle - lipCenter);
             float gradientRise = (top - foot) * gradientWidth / height;
+            // The translucent lifted sheet casts a short, soft shadow onto the newly exposed surface.
+            float reach = Math.min(12 * density, lipWidth * .21f);
+            if (reach > .5f) {
+                int saved = canvas.save();
+                canvas.clipPath(cardPath);
+                paint.setShader(new LinearGradient(middle - reach * .35f, height * .5f, middle + reach,
+                        height * .5f + 1.35f * reach * (top - foot) / height,
+                        new int[]{0x00122639, 0x4d102136, 0x1d102136, 0x00122639},
+                        new float[]{0, .265f, .49f, 1}, Shader.TileMode.CLAMP));
+                canvas.drawPath(cardPath, paint);
+                canvas.restoreToCount(saved);
+            }
             paint.setShader(new LinearGradient(lipCenter, height * .5f, lipCenter + gradientWidth, height * .5f + gradientRise,
                     capsule && !dark ? CAPSULE_CURL : silverFilm ? SILVER_CURL : mistBlueFilm ? MIST_CURL : WARM_CURL,
                     new float[]{0f, .34f, .64f, .79f, .89f, .96f, 1f}, Shader.TileMode.CLAMP));
@@ -1136,10 +1251,11 @@ final class WalletArtwork {
             grip.close();
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
-            paint.setShader(new LinearGradient(x, y, x + 16 * d, y + d,
-                    silver ? 0x48727a8d : blue ? 0x42517acf : 0x38fff3ef,
-                    silver ? 0xe0e6eaf3 : blue ? 0xd8d3e0ff : 0xe0fff3ef,
-                    Shader.TileMode.CLAMP));
+            paint.setShader(new LinearGradient(x, y - 9 * d, x + 10 * d, y + 10 * d,
+                    silver ? new int[]{0xdcebf1ff, 0x9db3bfce, 0xeeffffff, 0xbea3b0c5}
+                            : blue ? new int[]{0xd7d4ebff, 0xb9acc5ed, 0xeaf3f9ff, 0xda9baeda}
+                            : new int[]{0xd9ffefe3, 0xabc9c3c6, 0xedfffffd, 0xc6d3c2bd},
+                    new float[]{0, .36f, .66f, 1}, Shader.TileMode.CLAMP));
             paint.setAlpha(Math.round(fade * 255));
             canvas.drawPath(grip, paint);
             paint.setShader(null);
@@ -1148,16 +1264,19 @@ final class WalletArtwork {
             paint.setColor(silver ? 0xeef2f5fa : blue ? 0xd8d0dfff : 0xd8fff2ef);
             paint.setAlpha(Math.round(fade * (silver ? 233 : 216)));
             canvas.drawPath(grip, paint);
-            paint.setStrokeWidth(d * .86f);
+            paint.setStrokeWidth(d * .85f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
             for (int i = 0; i < 3; i++) {
                 float notch = x + (3.5f + i * 3.2f) * d;
-                paint.setColor(silver ? 0xff8191a8 : blue ? 0xff5c83cb : 0xffbc6a7d);
+                float depth = (5.2f - .84f * i) * d;
+                paint.setColor(silver ? 0xff6e7d94 : blue ? 0xff5071a6 : 0xff8b7b77);
                 paint.setAlpha(Math.round(fade * 210));
-                canvas.drawLine(notch, y - 4.8f * d, notch, y + 4.8f * d, paint);
+                canvas.drawLine(notch, y - depth, notch, y + depth, paint);
                 paint.setColor(0xc5ffffff);
                 paint.setAlpha(Math.round(fade * 197));
-                canvas.drawLine(notch + .8f * d, y - 4.8f * d, notch + .8f * d, y + 4.8f * d, paint);
+                canvas.drawLine(notch + .8f * d, y - depth, notch + .8f * d, y + depth, paint);
             }
+            paint.setStrokeCap(Paint.Cap.BUTT);
             canvas.restoreToCount(state);
         }
     }

@@ -112,7 +112,8 @@ final class OverviewInsights extends LinearLayout {
             }
         }
         if (count == 0) {
-            return netAssetsCard(accounts.size(), projection.netAssets(accounts, debts, rates, currency).cents, currency);
+            WalletTotals totals = new WalletTotals(accounts, projection.balances, debts, code -> rates.relative(code, currency));
+            return netAssetsCard(accounts.size(), totals.value(WalletTotals.Metric.NET), currency);
         }
         long amount = total.setScale(0, RoundingMode.HALF_EVEN).longValue();
         String formatted = ThemeColors.mask(context, ExchangeRates.format(amount, currency));

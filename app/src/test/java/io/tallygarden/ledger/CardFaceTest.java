@@ -15,12 +15,32 @@ public class CardFaceTest {
             assertTrue(keys.add(face.id));
             assertSame(face, CardFace.resolve(face.id, "content://photo", "支付宝", "其他",
                     0, null, "mastercard"));
-            assertTrue(face.crop.length == 0 || face.crop.length == 4);
-            if (face.group != CardFace.Group.PAY) products.add(face.group.name() + face.credit);
+            assertFalse(face.title.contains("银行"));
+            if (face.group == CardFace.Group.PAY) {
+                assertEquals(face == CardFace.WECHAT ? "微信支付" : "支付宝", face.title);
+            } else {
+                assertFalse(face.title.contains(face.issuer));
+                products.add(face.group.name() + face.credit);
+            }
         }
         assertEquals(4, products.size());
         assertNull(CardFace.resolve(CardFace.CLASSIC, "微信", "", "钱包", 0, null, null));
         assertNull(CardFace.resolve("future_face", "cmbc", "", "信用卡", 0, null, null));
+    }
+
+    @Test public void allPatternsCanBeUsedForUnrelatedAccountTypesAndBrands() {
+        Set<String> domestic = new HashSet<>();
+        for (CardFace face : CardFace.values()) {
+            if (face.group == CardFace.Group.CHINA) domestic.add(face.id);
+            for (String type : new String[]{"储蓄卡", "借记卡", "信用卡", "钱包", "花呗白条", "其他"}) {
+                assertSame(face, CardFace.resolve(face.id, "abc", "旅行", type, 0xff010203, 0xff040506, "visa"));
+            }
+        }
+        assertEquals(18, domestic.size());
+        assertSame(CardFace.LANDSCAPE, CardFace.suggested(CardFace.brand("农行"), "储蓄卡"));
+        assertSame(CardFace.COMM_WAVE, CardFace.suggested(CardFace.brand("交行"), "借记卡"));
+        assertSame(CardFace.FLOWERS, CardFace.suggested(CardFace.brand("邮储"), "储蓄卡"));
+        assertSame(CardFace.CMB_SUN, CardFace.suggested(CardFace.brand("招行"), "储蓄卡"));
     }
 
     @Test public void previousStockWalletDesignsUpgradeWithoutReplacingCustomGradientsOrPhotos() {

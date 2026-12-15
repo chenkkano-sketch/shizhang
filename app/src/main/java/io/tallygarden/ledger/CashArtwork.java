@@ -50,10 +50,9 @@ final class CashArtwork {
         yuan = "CNY".equals(currency);
     }
 
-    private Bitmap decode(int id, int sample) {
+    private Bitmap decode(int id) {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inScaled = false;
-        options.inSampleSize = sample;
         return BitmapFactory.decodeResource(resources, id, options);
     }
 
@@ -61,9 +60,12 @@ final class CashArtwork {
     private Bitmap render(CashBreakdown.Piece piece) {
         RectF face = piece.coin ? DISC : NOTE;
         int pad = piece.coin ? RIM : MARGIN;
-        Bitmap image = Bitmap.createBitmap((int) face.width() + pad * 2, (int) face.height() + pad * 2,
-                Bitmap.Config.ARGB_8888);
+        // A single coin can span close to half the screen when the panel is down.
+        int resolution = piece.coin ? 2 : 1;
+        Bitmap image = Bitmap.createBitmap(((int) face.width() + pad * 2) * resolution,
+                ((int) face.height() + pad * 2) * resolution, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(image);
+        c.scale(resolution, resolution);
         c.translate(pad, pad);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         if (piece.coin) {
@@ -76,11 +78,8 @@ final class CashArtwork {
                 Path clip = new Path();
                 clip.addCircle(r, r, r, Path.Direction.CW);
                 c.clipPath(clip);
-                // Half resolution still gives each 196 px disc over 215 px of detail.
-                if (coins == null) coins = decode(R.raw.cash_cny_coins, 2);
-                Rect src = specimen(piece.cents);
-                src.set(src.left / 2, src.top / 2, src.right / 2, src.bottom / 2);
-                c.drawBitmap(coins, src, face, p);
+                if (coins == null) coins = decode(R.raw.cash_cny_coins);
+                c.drawBitmap(coins, specimen(piece.cents), face, p);
             } else {
                 ForeignCashArt.drawCoin(c, currency, piece);
             }
@@ -89,7 +88,7 @@ final class CashArtwork {
             p.setShadowLayer(21, 1, 9, yuan ? 0x39362822 : 0x50362822);
             c.drawRect(-2, -2, NOTE_WIDTH + 2, NOTE_HEIGHT + 3, p);
             p.clearShadowLayer();
-            if (sheet == null) sheet = decode(yuan ? R.raw.cash_cny : R.raw.cash_world, 1);
+            if (sheet == null) sheet = decode(yuan ? R.raw.cash_cny : R.raw.cash_world);
             if (yuan) {
                 c.drawBitmap(sheet, specimen(piece.cents), NOTE, p);
                 prints.put(piece.cents, new YuanPrint(c, image, pad, piece.cents / 100));

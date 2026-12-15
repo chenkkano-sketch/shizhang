@@ -11,6 +11,9 @@ import android.os.Build;
 import android.widget.ImageView;
 
 /** Shared white frame, with room inside the view for the shadow on all four sides. */
+// The app uses the platform Material theme, including the system gallery placeholder.
+// AppCompat is only a transitive dependency and its widgets require an AppCompat theme.
+@android.annotation.SuppressLint("AppCompatCustomView")
 final class FrequentAppIcon extends ImageView {
     private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);

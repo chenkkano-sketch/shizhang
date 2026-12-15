@@ -77,7 +77,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-public final class MainActivity extends Activity implements TransactionEditor.CategoryHost {
+public final class MainActivity extends Activity {
     private static final int PAPER = 0xfff0f0f2, WHITE = 0xfffefefe, INK = 0xff1b1b1d;
     private static final int MUTED = 0xff65666d;
     private static final int GREEN = 0xff147b38, PALE = 0xffefeff2, BLUE = 0xff0966e9;
@@ -88,6 +88,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     private static final DateTimeFormatter SHORT_DAY = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
     private static final int OVERVIEW_HEADER_HEIGHT = 94;
     private static final int OVERVIEW_DRAWER_INSET_DP = 34;
+    private static final int OVERVIEW_DRAWER_GAP_DP = 17;
     private static final int NAV_HEIGHT = 64;
 
     private static final int EXPORT_BACKUP = 410, IMPORT_BACKUP = 411;
@@ -125,12 +126,13 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     private boolean annualReport;
     private int[] overviewPalette;
     private FrameLayout root, outgoingTabScene;
+    private PageHost pageHost;
     private BackdropScene scene;
     private ValueAnimator tabSceneAnimator;
     private Runnable tabSceneCompletion;
     private LinearLayout navigationBar;
     private PageBackdrop backdrop;
-    private ScrollView scroll;
+    private PageScroll scroll;
     private NavigationTabs navLens;
     private GlassSurface searchLens;
     private GlassSurface.SceneSample navigationSample;
@@ -151,7 +153,14 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     private List<Ledger.Rule> rules;
     private JSONObject primaryArchive;
     private boolean primaryDemo, resumed;
-    private int autoBookingRevision;
+    private final SharedPreferences.OnSharedPreferenceChangeListener bookingChanges = (prefs, key) -> {
+        // A non-focusable payment prompt can commit without a pause or a focus change.
+        if (AutoBooking.PENDING_DAY.equals(key) && prefs.contains(key) && hasWindowFocus()) {
+            getWindow().getDecorView().post(() -> {
+                if (!isFinishing() && !isDestroyed() && hasWindowFocus() && followAutoBooking()) render();
+            });
+        }
+    };
 
     @Override
     public void onCreate(Bundle saved) {
@@ -198,6 +207,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         } else if (!presenting && saved == null && LedgerReminders.isReminderIntent(getIntent())) {
             screen = Screen.BILLS;
         }
+        followAutoBooking();
         render();
         if (!presenting && newDemoWorkbook && saved == null) root.post(() -> LedgerReminders.requestFirstRunPermission(this));
         if (saved != null && scroll != null && (screen != Screen.PRIMARY || tab != 0)) {
@@ -241,6 +251,11 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     @Override
     protected void onDestroy() {
+        if (pageHost != null) {
+            pageHost.finish();
+            pageHost.clearHistory();
+        }
+        if (outgoingTabScene != null) finishTabScene(outgoingTabScene);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
@@ -264,11 +279,11 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             return;
         }
         AutoBookingService.refreshPermissions();
-        boolean refreshBooking = resumed && (autoBookingRevision != AutoBooking.revision
-                || screen == Screen.SETTINGS && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
+        AutoBooking.servicePreferences(this).registerOnSharedPreferenceChangeListener(bookingChanges);
+        boolean refreshBooking = followAutoBooking() || resumed && screen == Screen.SETTINGS
+                && (settingsPage == ReplicaSettings.Page.AUTO_BOOKING
                 || settingsPage == ReplicaSettings.Page.STABILITY
-                || settingsPage == ReplicaSettings.Page.ROOT));
-        autoBookingRevision = AutoBooking.revision;
+                || settingsPage == ReplicaSettings.Page.ROOT);
         if (resumed) primaryArchive = null;
         resumed = true;
         boolean posted = prefs().getBoolean(ReplicaSettings.AUTO_POST, true) && ledger.postDue(LocalDate.now()) > 0;
@@ -299,6 +314,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     @Override
     protected void onPause() {
+        AutoBooking.servicePreferences(this).unregisterOnSharedPreferenceChangeListener(bookingChanges);
         unregisterReceiver(dateChanges);
         super.onPause();
     }
@@ -314,11 +330,20 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && autoBookingRevision != AutoBooking.revision) {
-            autoBookingRevision = AutoBooking.revision;
-            primaryArchive = null;
-            render();
-        }
+        if (hasFocus && followAutoBooking()) render();
+    }
+
+    private boolean followAutoBooking() {
+        if (presenting) return false;
+        LocalDate saved = AutoBooking.takeRecordedDay(this);
+        if (saved == null) return false;
+        // Keep the current tab or settings screen. Both date views must agree when reopened.
+        primaryArchive = null;
+        retainedDrawer = null;
+        if (pageHost != null) pageHost.clearHistory();
+        overviewDay = selectedDay = saved;
+        month = YearMonth.from(saved);
+        return true;
     }
 
     // Legacy devices call this directly. updateBackNavigation also registers it with Android 13+.
@@ -350,8 +375,51 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         // Search closes together with its keyboard in one gesture.
         int priority = screen == Screen.SEARCH ? OnBackInvokedDispatcher.PRIORITY_OVERLAY
                 : OnBackInvokedDispatcher.PRIORITY_DEFAULT;
-        backCallback = this::onBackPressed;
+        backCallback = Build.VERSION.SDK_INT >= 34 && prefs().getBoolean(ReplicaSettings.PREDICTIVE_BACK, true)
+                ? new GestureBack() : this::onBackPressed;
         dispatcher.registerOnBackInvokedCallback(priority, backCallback);
+    }
+
+    private String route(Screen page, ReplicaSettings.Page settings, int section) {
+        if (page == Screen.PRIMARY) return "tab/" + section;
+        return page == Screen.SETTINGS ? "settings/" + settings.name() : page.name();
+    }
+
+    private ReplicaSettings.Page parentSetting() {
+        if (settingsPage == ReplicaSettings.Page.STABILITY || merchantMemoryPage())
+            return ReplicaSettings.Page.AUTO_BOOKING;
+        if (settingsPage == ReplicaSettings.Page.CHANGELOG || settingsPage == ReplicaSettings.Page.LICENSES)
+            return ReplicaSettings.Page.ABOUT;
+        return settingsPage == ReplicaSettings.Page.ROOT || screenHistory.peek() == Screen.SEARCH
+                ? null : ReplicaSettings.Page.ROOT;
+    }
+
+    private String backDestination() {
+        if (screen == Screen.PRIMARY) return route(Screen.PRIMARY, settingsPage, 0);
+        if (screen == Screen.SETTINGS && parentSetting() != null)
+            return route(screen, parentSetting(), tab);
+        return route(screenHistory.isEmpty() ? Screen.PRIMARY : screenHistory.peek(), settingsPage, tab);
+    }
+
+    @android.annotation.TargetApi(34)
+    private final class GestureBack implements android.window.OnBackAnimationCallback {
+        @Override public void onBackStarted(android.window.BackEvent event) {
+            if (!ValueAnimator.areAnimatorsEnabled() || pageHost == null) return;
+            if (outgoingTabScene != null) finishTabScene(outgoingTabScene);
+            pageHost.begin(backDestination(), event.getSwipeEdge() == android.window.BackEvent.EDGE_RIGHT);
+        }
+
+        @Override public void onBackProgressed(android.window.BackEvent event) {
+            pageHost.seek(event.getProgress());
+        }
+
+        @Override public void onBackCancelled() {
+            pageHost.cancelPreview();
+        }
+
+        @Override public void onBackInvoked() {
+            onBackPressed();
+        }
     }
 
     @Override
@@ -402,7 +470,6 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         boolean withNav = screen == Screen.PRIMARY;
         boolean reuseNav = switchingPrimaryTab && withNav && navLens != null;
         switchingPrimaryTab = false;
-        int walletOffset = wallet ? walletScrollPosition : 0;
         boolean mainOverview = withNav && tab == 0;
         boolean openingFromOverview = direction > 0 && overviewHeader != null
                 && (screen == Screen.BILLS || screen == Screen.QUICK);
@@ -424,7 +491,13 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             overviewDisplay = DemoMode.storage(this, "ledger-display").getAll();
         }
         if (outgoingTabScene != null) finishTabScene(outgoingTabScene);
-        BackdropScene outgoing = reuseNav || returningToOverview ? scene : null;
+        BackdropScene outgoing = reuseNav ? scene : null;
+        String destination = route(screen, settingsPage, tab);
+        if (outgoing != null) {
+            pageHost.finish();
+            if (overviewHeader != null) pageHost.remember(route(Screen.PRIMARY, settingsPage, 0), outgoing);
+            pageHost.tab(destination);
+        }
         if (outgoing == null) {
             root = new FrameLayout(this);
             root.setClipChildren(false);
@@ -469,7 +542,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
                     @Override public void action(SearchPage.Action action) { searchAction(action); }
                 }).show(content);
             } else {
-                new AuxPages(this, entries, accounts, rules, budget(), originalTransactions).assistant(content, this::closeScreen);
+                new AuxPages(this, entries, accounts, rules, budget(), originalTransactions).assistant(content, this::closeScreen, backdrop);
             }
             insetTarget = content;
         } else {
@@ -483,9 +556,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             if (mainOverview) {
                 buildOverview(content);
                 pageScroll.drawer = overviewDrawer;
+                pageScroll.hero = overviewHero;
                 pageScroll.restoreDrawerPosition = overviewScrollPosition;
-                // Keep the deck and ruler stationary. Counter-scrolling a child with translationY
-                // can publish its new transform one frame before the ScrollView's new offset.
+                // Measure the deck first. Its transparent touch area in the scroll layer then
+                // reserves the exact same height, including any extra room for cash.
                 FrameLayout body = new FrameLayout(this);
                 body.addView(overviewHero, new FrameLayout.LayoutParams(-1, -2));
                 body.addView(pageScroll, new FrameLayout.LayoutParams(-1, -1));
@@ -516,7 +590,9 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
                 if (statusFade != null) statusFade.setAlpha(Math.min(1f, y / (float) dp(38)));
                 refreshNavigation();
                 if (wallet && v == scroll) walletScrollPosition = y;
-                if (mainOverview && v == scroll) overviewScrollPosition = y;
+                if (mainOverview && v == scroll && pageScroll.drawerStops != null) {
+                    overviewScrollPosition = pageScroll.drawerStops.save(y);
+                }
             });
         }
         if (reuseNav) navLens.commitSelection(tab);
@@ -530,26 +606,18 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
         backdrop.setRefreshListener(this::refreshSceneGlass);
         applyInsets(root, insetTarget, mainOverview, edgeContent ? content : null, wallet ? 14 : report || calendar ? 0 : 10);
-        if (outgoing == null) setContentView(root);
+        if (outgoing == null) {
+            if (pageHost == null) {
+                pageHost = new PageHost(this);
+                setContentView(pageHost);
+            }
+            pageHost.show(root, destination, direction, wallet);
+        }
         updateBackNavigation();
         root.requestApplyInsets();
         updateSystemBars();
         if (outgoing != null) {
             animateTabScene(outgoing);
-        } else if (direction != 0 && ValueAnimator.areAnimatorsEnabled()) {
-            insetTarget.setTranslationX(dp(direction > 0 ? 26 : -18));
-            insetTarget.setAlpha(.82f);
-            insetTarget.animate().translationX(0f).alpha(1f).setDuration(direction > 0 ? 265 : 225)
-                    .setInterpolator(new PathInterpolator(.22f, .76f, .25f, 1f))
-                    .setUpdateListener(animation -> refreshNavigation()).start();
-        }
-        if (walletOffset > 0) {
-            ScrollView walletScroll = scroll;
-            walletScroll.post(() -> {
-                if (walletScroll != scroll) return;
-                walletScroll.scrollTo(0, walletOffset);
-                walletScrollPosition = walletScroll.getScrollY();
-            });
         }
     }
 
@@ -813,9 +881,14 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
     private void addOverviewHeader() {
         LinearLayout header = row();
+        // Let the circular glass buttons cast their shadows into the header margins.
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
         header.setGravity(Gravity.TOP);
         padding(header, 22, 13, 16, 0);
         FrameLayout titleStack = new FrameLayout(this);
+        titleStack.setPivotX(0);
+        titleStack.setPivotY(0);
         titleStack.setClipChildren(false);
         titleStack.setClipToPadding(false);
         previousOverviewLabels = overviewLabelColumn();
@@ -829,11 +902,13 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         header.addView(titleStack, new LinearLayout.LayoutParams(0, -2, 1));
         int iconInk = overviewHero.lightCashBackground() ? 0xff222630 : Color.WHITE;
         GlassSurface assistant = glassButton("assistant", "助手", iconInk, 46, this::openAssistant);
+        assistant.styleControl(iconInk == Color.WHITE);
         assistant.setTint(overviewGlassTint());
         assistant.setBackdrop(backdrop);
         header.addView(assistant);
         space(header, 14);
         GlassSurface add = glassButton("add", "记一笔", iconInk, 46, () -> editEntry(null));
+        add.styleControl(iconInk == Color.WHITE);
         add.setTint(overviewGlassTint());
         add.setBackdrop(backdrop);
         header.addView(add);
@@ -985,8 +1060,12 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         private static final float WALLET_PULL_DIAMETER_DP = 41f;
         private float lastY;
         private OverviewPanel drawer;
+        private OverviewHero hero;
+        private OverviewDrawer drawerStops;
         private int restoreDrawerPosition;
+        private int restoreWalletOffset;
         private int interruptedTarget = -1;
+        private final Runnable finishCashFling = this::finishCashFling;
         private VelocityTracker drawerVelocity;
         private boolean drawerDragged;
         private final Path drawerViewport = new Path();
@@ -1002,6 +1081,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
         PageScroll(boolean wallet) {
             super(MainActivity.this);
+            restoreWalletOffset = wallet ? walletScrollPosition : 0;
             java.util.Arrays.fill(drawerCorners, 0, 4, dp(OverviewPanel.DRAWER_RADIUS_DP));
             pullViewport = wallet ? new FrameLayout(MainActivity.this) : null;
             int pullSize = dp(WALLET_PULL_DIAMETER_DP);
@@ -1025,14 +1105,37 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int saved = drawerStops == null ? restoreDrawerPosition : drawerStops.save(getScrollY());
             super.onLayout(changed, left, top, right, bottom);
-            if (drawer == null) return;
-            if (restoreDrawerPosition != 0) {
-                scrollTo(0, restoreDrawerPosition < 0 ? overviewDrawerOffset(drawer) : restoreDrawerPosition);
-                restoreDrawerPosition = 0;
-                if (this == scroll) overviewScrollPosition = getScrollY();
+            // Restore before the first draw. Posting this produces one frame at the top
+            // when a freshly loaded wallet replaces the page visible under the gesture.
+            if (restoreWalletOffset > 0 && getHeight() > 0) {
+                scrollTo(0, restoreWalletOffset);
+                restoreWalletOffset = 0;
+                if (this == scroll) walletScrollPosition = getScrollY();
             }
+            if (drawer == null) return;
+            int pinned = drawer.getTop() - dp(OVERVIEW_DRAWER_INSET_DP);
+            if (drawerStops == null || drawerStops.rest != hero.cashTravel() || drawerStops.pinned != pinned) {
+                drawerStops = new OverviewDrawer(hero.cashTravel(), pinned);
+                scrollTo(0, drawerStops.restore(saved));
+                if (this == scroll) overviewScrollPosition = drawerStops.save(getScrollY());
+            }
+            updateDrawer();
+        }
+
+        private void updateDrawer() {
             drawer.setPinnedOffset(Math.max(0, pinnedDrawerOffset()));
+            if (hero.showsCash()) {
+                hero.setDrawerScroll(getScrollY());
+                if (hero == overviewHero && overviewLabels != null) {
+                    View labels = (View) overviewLabels.getParent();
+                    float size = 1f - .18f * hero.cashReveal();
+                    labels.setScaleX(size);
+                    labels.setScaleY(size);
+                }
+                drawer.setCashReveal(getScrollY(), hero.cashTravel());
+            }
         }
 
         @Override protected void dispatchDraw(Canvas canvas) {
@@ -1056,9 +1159,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             if (drawer != null && action == MotionEvent.ACTION_DOWN) {
                 if (pinnedDrawerOffset() >= 0 && event.getY() < dp(OVERVIEW_DRAWER_INSET_DP)) return false;
                 // Stop an in-flight snap before the next gesture computes its first delta.
+                removeCallbacks(finishCashFling);
                 interruptedTarget = -1;
                 if (drawerAnimator != null && drawerAnimator.isRunning()) {
-                    interruptedTarget = drawerSettleTarget;
+                    interruptedTarget = drawerStops.restore(drawerSettleTarget);
                     drawerAnimator.cancel();
                 }
                 releaseDrawerVelocity();
@@ -1127,21 +1231,20 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
 
         private boolean settleDraggedDrawer(MotionEvent event) {
-            if (drawer == null || !drawerDragged) return false;
+            if (drawerStops == null || !drawerDragged) return false;
             int position = getScrollY();
-            int open = overviewDrawerOffset(drawer);
-            if (position <= 0 || position >= open) return false;
+            if (position <= 0 || position >= drawerStops.pinned) return false;
 
-            float projected = position;
+            float velocity = 0;
             if (drawerVelocity != null && event.getActionMasked() == MotionEvent.ACTION_UP) {
                 drawerVelocity.computeCurrentVelocity(1000);
-                projected -= drawerVelocity.getYVelocity(event.getPointerId(0)) * .16f;
+                velocity = drawerVelocity.getYVelocity(event.getPointerId(0));
             }
             MotionEvent cancel = MotionEvent.obtain(event);
             cancel.setAction(MotionEvent.ACTION_CANCEL);
             super.onTouchEvent(cancel);
             cancel.recycle();
-            animateDrawerTo(this, projected >= open * .5f ? open : 0);
+            animateDrawerTo(this, drawerStops.settle(position, velocity));
             return true;
         }
 
@@ -1149,6 +1252,16 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             if (drawerVelocity == null) return;
             drawerVelocity.recycle();
             drawerVelocity = null;
+        }
+
+        // A fling released deep in the list can coast past the pinned stop after ACTION_UP.
+        // Let ScrollView finish before snapping, so the panel never rests half faded.
+        private void finishCashFling() {
+            if (this != scroll || drawerVelocity != null || drawerAnimator != null && drawerAnimator.isRunning()) return;
+            int y = getScrollY();
+            if (y > 0 && y < drawerStops.pinned && y != drawerStops.rest) {
+                animateDrawerTo(this, drawerStops.settle(y, 0));
+            }
         }
 
         private void beginWalletTouch(MotionEvent event) {
@@ -1272,7 +1385,12 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
 
         @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
             super.onScrollChanged(x, y, oldX, oldY);
-            if (drawer != null) drawer.setPinnedOffset(Math.max(0, pinnedDrawerOffset()));
+            if (drawer != null) updateDrawer();
+            if (drawerStops != null && drawerStops.rest > 0 && drawerVelocity == null
+                    && (drawerAnimator == null || !drawerAnimator.isRunning())) {
+                removeCallbacks(finishCashFling);
+                if (y > 0 && y < drawerStops.pinned && y != drawerStops.rest) postDelayed(finishCashFling, 100);
+            }
             if (pullIndicator == null || y != 0 || oldY <= 0 || !walletFlingToTop || walletPointer != -1) return;
             walletFlingToTop = false;
             View content = getChildAt(0);
@@ -1283,6 +1401,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
 
         @Override protected void onDetachedFromWindow() {
+            removeCallbacks(finishCashFling);
             removeCallbacks(restHeldWallet);
             if (walletRecovery != null) walletRecovery.cancel();
             releaseDrawerVelocity();
@@ -1639,8 +1758,9 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void selectTab(int destination) {
-        if (screen != Screen.PRIMARY && destination == 0) pageMotion = -1;
-        switchingPrimaryTab = screen == Screen.PRIMARY && navLens != null && tab != destination;
+        boolean preview = pageHost != null && pageHost.tracking();
+        if (screen != Screen.PRIMARY || preview) pageMotion = -1;
+        switchingPrimaryTab = !preview && screen == Screen.PRIMARY && navLens != null && tab != destination;
         tab = destination;
         screenHistory.clear();
         screen = Screen.PRIMARY;
@@ -1703,12 +1823,13 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         overviewDisplay = null;
         backdrop.apply(overviewPalette, true);
         add(parent, overviewHero.scrollSpace(scroll), 0);
-        add(parent, overviewDrawer, 17);
+        add(parent, overviewDrawer, OVERVIEW_DRAWER_GAP_DP);
     }
 
     private void createOverview(LocalDate today) {
         JSONObject original = LedgerBackup.retainedTransactions(primaryArchive);
-        OverviewHero hero = new OverviewHero(this, overviewDay, entries, original,
+        int clearance = dp(NAV_HEIGHT + 10 + OverviewPanel.CASH_HANDLE_DP + OVERVIEW_DRAWER_GAP_DP);
+        OverviewHero hero = new OverviewHero(this, clearance, overviewDay, entries, original,
                 Ledger.upcoming(rules, entries, today, today.plusDays(60)), (source, day) -> setOverviewDay(day, source));
         hero.inheritPapers(overviewHero);
         overviewHero = hero;
@@ -1729,7 +1850,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         });
         BookExtras extras = new BookExtras(ledger, rates, accounts, entries, primaryArchive);
         QuickPages quick = quickPages(extras);
-        overviewDrawer = new OverviewPanel(this, primaryDemo, overviewDrawerTint(), budget(),
+        overviewDrawer = new OverviewPanel(this, primaryDemo, hero.showsCash(), overviewDrawerTint(), budget(),
                 entries, accounts, rules, extras.debts(), original, new OverviewPanel.Actions() {
             @Override public void toggleDrawer() { animateDrawer(); }
             @Override public void clearDemo() {
@@ -1759,27 +1880,24 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void animateDrawer() {
-        if (overviewDrawer == null || scroll == null) return;
-        int open = overviewDrawerOffset(overviewDrawer);
-        animateDrawerTo(scroll, scroll.getScrollY() >= open * .53f ? 0 : open);
+        if (scroll == null || scroll.drawerStops == null) return;
+        scroll.interruptedTarget = -1;
+        animateDrawerTo(scroll, scroll.drawerStops.tap(scroll.getScrollY()));
     }
 
-    private void animateDrawerTo(ScrollView target, int to) {
+    private void animateDrawerTo(PageScroll target, int to) {
+        if (target != scroll) return;
         if (drawerAnimator != null) drawerAnimator.cancel();
         if (!ValueAnimator.areAnimatorsEnabled()) {
             target.scrollTo(0, to);
             return;
         }
-        drawerSettleTarget = to;
+        drawerSettleTarget = target.drawerStops.save(to);
         drawerAnimator = ValueAnimator.ofInt(target.getScrollY(), to);
         drawerAnimator.setDuration(320);
         drawerAnimator.setInterpolator(new PathInterpolator(.21f, .88f, .25f, 1f));
         drawerAnimator.addUpdateListener(frame -> target.scrollTo(0, (int) frame.getAnimatedValue()));
         drawerAnimator.start();
-    }
-
-    private int overviewDrawerOffset(View drawer) {
-        return drawer.getTop() - dp(OVERVIEW_DRAWER_INSET_DP);
     }
 
     private void changeMonth(int shift) {
@@ -2012,7 +2130,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void buildQuick(LinearLayout parent) {
-        quickPages().management(parent, this::closeScreen);
+        quickPages().management(parent, this::closeScreen, backdrop);
     }
 
     private BookExtras bookExtras() {
@@ -2095,7 +2213,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void buildDebts(LinearLayout parent) {
-        debtPages().list(parent, this::closeScreen);
+        debtPages().list(parent, this::closeScreen, backdrop);
     }
 
     private void buildDebtDetail(LinearLayout parent) {
@@ -2105,7 +2223,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             buildDebts(parent);
             return;
         }
-        debtPages().detail(parent, debt, book.debtHistory(debt), this::closeScreen);
+        debtPages().detail(parent, debt, book.debtHistory(debt), this::closeScreen, backdrop);
     }
 
     private DebtPages.Debt findDebt(List<DebtPages.Debt> debts, long id) {
@@ -2213,14 +2331,6 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         CategoryPages.show(this, ledger, false, this::render);
     }
 
-    @Override public void manageEntryCategories(boolean income, Runnable refresh) {
-        CategoryPages.show(this, ledger, income, () -> {
-            // A rename changes existing receipts even if the editor is later cancelled.
-            render();
-            refresh.run();
-        });
-    }
-
     private int categoryCount() {
         CategoryCatalog catalog = new CategoryCatalog(this);
         return catalog.all(false).size() + catalog.all(true).size();
@@ -2236,7 +2346,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             if (page != settingsPage) pageMotion = 1;
             settingsPage = page;
             render();
-        }, this::backFromSettings, this::settingsAction, this::settingsValue).build(parent, settingsPage);
+        }, this::backFromSettings, this::settingsAction, this::settingsValue).build(parent, settingsPage, backdrop);
     }
 
     private void backFromSettings() {
@@ -2244,16 +2354,12 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
             InputMethodManager keyboard = getSystemService(InputMethodManager.class);
             if (keyboard != null) keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
         }
-        if (settingsPage == ReplicaSettings.Page.STABILITY || merchantMemoryPage()) {
-            settingsPage = ReplicaSettings.Page.AUTO_BOOKING;
-        } else if (settingsPage == ReplicaSettings.Page.CHANGELOG || settingsPage == ReplicaSettings.Page.LICENSES) {
-            settingsPage = ReplicaSettings.Page.ABOUT;
-        } else if (settingsPage == ReplicaSettings.Page.ROOT || screenHistory.peek() == Screen.SEARCH) {
+        ReplicaSettings.Page parent = parentSetting();
+        if (parent == null) {
             closeScreen();
             return;
-        } else {
-            settingsPage = ReplicaSettings.Page.ROOT;
         }
+        settingsPage = parent;
         pageMotion = -1;
         render();
     }
@@ -2331,6 +2437,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void preferenceChanged(String key) {
+        if (ReplicaSettings.PREDICTIVE_BACK.equals(key)) updateBackNavigation();
+        if (ReplicaSettings.HIDE_AMOUNTS.equals(key) || ReplicaSettings.FILM_ENABLED.equals(key)) {
+            pageHost.clearHistory();
+        }
         if (ReplicaSettings.WEATHER_ENABLED.equals(key)) {
             WeatherStore.setEnabled(this, prefs().getBoolean(key, true));
         } else if (ReplicaSettings.REMINDER_ENABLED.equals(key)) {
@@ -2732,6 +2842,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
                 .put("frequentAppsMode", FrequentApps.mode(this))
                 .put("frequentApps", FrequentApps.encode(apps))
                 .put(MerchantCorrections.BACKUP, MerchantCorrections.backup(MerchantCorrections.list(ledger), wallet))
+                .put(MerchantNames.BACKUP, MerchantNames.backup(MerchantNames.list(ledger)))
                 .put("theme", prefs().getString(ReplicaSettings.THEME, "system"));
         storedBudget().toBackup(settings);
         AiGateway.writeBackupSettings(this, settings);
@@ -2996,8 +3107,22 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         }
         JSONObject original = LedgerBackup.retainedTransactions(archive);
         OverviewEntryDetail.show(this, entry, () -> entries, accounts, rules, original, this::receiptSource, this::receiptPalette, this::repeatEntry,
-                this::editEntry, this::deleteEntry, this::openReceipt, this::openLinkedBill, source);
+                this::editEntry, this::deleteEntry, this::openReceipt, this::openLinkedBill, refundActions, source);
     }
+
+    private final RefundSheet.Actions refundActions = new RefundSheet.Actions() {
+        @Override public void post(Ledger.Entry source, long expectedRemaining, long amount, LocalDate day, String note) {
+            ledger.refund(source, expectedRemaining, amount, day, note);
+            confirmHaptic();
+            render();
+        }
+
+        @Override public void undo(Ledger.Entry credit) {
+            if (credit.refundOf == 0) return;
+            deleteEntry(credit);
+            confirmHaptic();
+        }
+    };
 
     private Ledger.Entry debtPaymentSource(BookExtras book, Ledger.Entry entry) {
         if (book.internalIdForPayment(entry) != 0) return entry;
@@ -3044,7 +3169,8 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         boolean income = payment.nativeCents > 0;
         String action = income ? "撤销已收" : "撤销已扣";
         LedgerModal.confirm(this, LedgerModal.Mark.UNDO, action + "？",
-                occurrence.rule.name + " · " + occurrence.date.format(SHORT_DAY), "返回", action, () -> {
+                occurrence.rule.name + " · " + occurrence.date.format(SHORT_DAY) + "\n"
+                        + Refunds.deletionMessage(payment, entries), "返回", action, () -> {
                     deleteEntry(payment);
                     openOccurrence(occurrence);
                 });
@@ -3088,7 +3214,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         } else if (state.posted != null) {
             colors = receiptPalette(state.posted, LedgerBackup.retainedTransactions(ledger.extras()));
         } else colors = dark ? PageBackdrop.DARK_COOL : PageBackdrop.OVERVIEW_COOL;
-        OverviewEntryDetail.showBill(this, state, () -> entries, accounts, colors, new OverviewEntryDetail.BillActions() {
+        OverviewEntryDetail.showBill(this, state, () -> entries, accounts, colors, refundActions, new OverviewEntryDetail.BillActions() {
             @Override public void post(Ledger.Occurrence occurrence) { postOccurrence(occurrence); }
             @Override public void undo(Ledger.Occurrence occurrence, Ledger.Entry entry) { undoPaidOccurrence(occurrence, entry); }
             @Override public void edit(Ledger.Rule rule) { editRule(rule); }
@@ -3132,6 +3258,10 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
     }
 
     private void editEntry(Ledger.Entry existing) {
+        if (existing != null && existing.refundOf != 0) {
+            openReceipt(existing);
+            return;
+        }
         if (existing == null) {
             editNew(0);
             return;
@@ -3158,7 +3288,7 @@ public final class MainActivity extends Activity implements TransactionEditor.Ca
         boolean repayment = OverviewEntryDetail.isCreditRepayment(source, target, accounts, original);
         TransactionEditor.show(this, accounts, source, editorDay(), receipt, this::saveEditedEntry,
                 () -> deleteEntry(existing), draft -> saveTransfer(existing.transfer, draft, repayment),
-                linkedAccount, this::accountBalance);
+                linkedAccount, this::accountBalance, () -> entries);
     }
 
     private Ledger.Entry transferCompanion(Ledger.Entry entry) {

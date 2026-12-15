@@ -91,7 +91,7 @@ final class PaymentWindowOcr {
             String result = "";
             try {
                 Bitmap bitmap = copy(frame);
-                if (bitmap != null) result = AutoBillOcr.recognize(bitmap);
+                if (bitmap != null) result = AutoBillOcr.recognize(bitmap).text;
             } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError unavailable) {
                 // A failed optional capture must not interrupt the accessibility service.
             }

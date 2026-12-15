@@ -20,22 +20,26 @@ import java.util.function.Consumer;
 
 /** A small, non-focusable prompt. Touches elsewhere still go to the other app. */
 final class AutoBookingPrompt extends LinearLayout {
+    enum Choice { DISMISS, REVIEW, SAVE }
     private final WindowManager windows;
-    private final Consumer<Boolean> onChoice;
+    private final Consumer<Choice> onChoice;
+    private final boolean payment;
     private final Runnable timeout = this::dismiss;
     private boolean shown;
 
     AutoBookingPrompt(Context context, boolean test, Consumer<Boolean> onChoice) {
-        this(context, test, null, onChoice);
+        this(context, test, null, "", choice -> onChoice.accept(choice == Choice.REVIEW));
     }
 
-    AutoBookingPrompt(Context context, PaymentPage page, Consumer<Boolean> onChoice) {
-        this(context, false, page, onChoice);
+    AutoBookingPrompt(Context context, PaymentPage page, String summary, Consumer<Choice> onChoice) {
+        this(context, false, page, summary, onChoice);
     }
 
-    private AutoBookingPrompt(Context context, boolean test, PaymentPage page, Consumer<Boolean> onChoice) {
+    private AutoBookingPrompt(Context context, boolean test, PaymentPage page, String summary,
+                              Consumer<Choice> onChoice) {
         super(context);
         this.onChoice = onChoice;
+        payment = page != null;
         windows = context.getSystemService(WindowManager.class);
         int ink = ThemeColors.text(context, 0xff1b1b1d);
         int paper = ThemeColors.surface(context, 0xfffefefe);
@@ -56,12 +60,14 @@ final class AutoBookingPrompt extends LinearLayout {
         header.addView(label);
         addView(header);
         String heading = test ? "右侧提示显示正常" : "使用自动记账吗？";
-        boolean quick = !test && MerchantCorrections.quickEnabled(context);
+        boolean quick = !test && !payment && MerchantCorrections.quickEnabled(context);
         String subtitle = test ? "这条提示不会记账" : quick ? "符合条件的常用商家将直接保存" : "在本机识别金额和备注";
         if (page != null) {
             String amount = ThemeColors.mask(context, ExchangeRates.format(page.bill.cents, "CNY"));
             heading = (page.bill.income ? "收入 " : "支出 ") + amount;
-            subtitle = page.bill.merchant.isEmpty() ? "请核对这笔账单" : page.bill.merchant;
+            subtitle = !page.bill.merchant.isEmpty() ? page.bill.merchant
+                    : page.bill.merchantSuggestions.isEmpty() ? "未识别商家，点「修改」填写"
+                    : "有 " + page.bill.merchantSuggestions.size() + " 个商家候选，点「修改」选择";
         }
         TextView title = text(heading, 18, ink);
         title.setPadding(0, dp(12), 0, dp(4));
@@ -70,9 +76,11 @@ final class AutoBookingPrompt extends LinearLayout {
         detail.setSingleLine();
         detail.setEllipsize(TextUtils.TruncateAt.END);
         addView(detail);
-        if (quick && page != null && !page.bill.merchant.isEmpty()) {
-            TextView hint = text("符合条件的常用商家将直接保存", 12, muted);
+        if (payment) {
+            TextView hint = text(summary, 12, muted);
             hint.setPadding(0, dp(4), 0, 0);
+            hint.setMaxLines(2);
+            hint.setEllipsize(TextUtils.TruncateAt.END);
             addView(hint);
         }
 
@@ -80,14 +88,21 @@ final class AutoBookingPrompt extends LinearLayout {
         actions.setPadding(0, dp(14), 0, 0);
         if (!test) actions.addView(button(page == null ? "否" : "忽略", ink,
                 ThemeColors.surface(context, 0xffefeff2), this::dismiss));
-        TextView yes = button(test ? "知道了" : page == null ? "是" : "记账", paper, ink, () -> choose(true));
-        if (!test) ((LayoutParams) yes.getLayoutParams()).leftMargin = dp(10);
+        if (payment) {
+            TextView edit = button("修改", ink, ThemeColors.surface(context, 0xffefeff2), () -> choose(Choice.REVIEW));
+            ((LayoutParams) edit.getLayoutParams()).leftMargin = dp(8);
+            actions.addView(edit);
+        }
+        TextView yes = button(test ? "知道了" : payment ? "记账" : "是", paper, ink,
+                () -> choose(payment ? Choice.SAVE : Choice.REVIEW));
+        if (!test) ((LayoutParams) yes.getLayoutParams()).leftMargin = dp(8);
         actions.addView(yes);
         addView(actions);
     }
 
     void show() {
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(dp(230), LayoutParams.WRAP_CONTENT,
+        int width = Math.min(dp(payment ? 272 : 230), getResources().getDisplayMetrics().widthPixels - dp(24));
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(width, LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         // Leave the upper-right corner available for the HyperOS screenshot preview.
@@ -101,7 +116,7 @@ final class AutoBookingPrompt extends LinearLayout {
         } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException unavailable) {
             Toast.makeText(getContext(), "提示显示失败，请重新开启「" + getContext().getString(R.string.auto_booking_service)
                     + "」", Toast.LENGTH_LONG).show();
-            onChoice.accept(false);
+            onChoice.accept(Choice.DISMISS);
             return;
         }
         shown = true;
@@ -115,16 +130,16 @@ final class AutoBookingPrompt extends LinearLayout {
     }
 
     void dismiss() {
-        choose(false);
+        choose(Choice.DISMISS);
     }
 
-    private void choose(boolean accepted) {
+    private void choose(Choice choice) {
         if (!shown) return;
         shown = false;
         removeCallbacks(timeout);
         animate().cancel();
         windows.removeViewImmediate(this);
-        onChoice.accept(accepted);
+        onChoice.accept(choice);
     }
 
     private TextView button(String name, int color, int fill, Runnable action) {

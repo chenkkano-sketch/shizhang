@@ -15,9 +15,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Consumer;
 
 /** Five columns with the selected parent's optional choices immediately below its row. */
@@ -37,11 +35,9 @@ final class EntryCategoryGrid extends LinearLayout {
         setOrientation(VERTICAL);
         setPadding(px(19), px(12), px(19), px(12));
         List<CategoryCatalog.Item> roots = catalog.visible(income);
-        Set<String> withChildren = new HashSet<>();
         List<CategoryCatalog.Item> children = new ArrayList<>();
         for (CategoryCatalog.Item item : catalog.all(income)) {
             if (item.parentId.isEmpty() || item.hidden) continue;
-            withChildren.add(item.parentId);
             if (item.parentId.equals(parent.id)) children.add(item);
         }
         // An existing receipt may have used a category that has since been hidden.
@@ -56,9 +52,9 @@ final class EntryCategoryGrid extends LinearLayout {
                     CategoryCatalog.Item item = roots.get(i);
                     boolean selected = item.id.equals(parent.id);
                     if (selected) selectedRow = row;
-                    tile = cell(item, false, selected, withChildren.contains(item.id), () -> pick.accept(item));
+                    tile = cell(item, false, selected, () -> pick.accept(item));
                 } else if (i == roots.size()) {
-                    tile = cell(null, false, false, false, () -> create.accept(null));
+                    tile = cell(null, false, false, () -> create.accept(null));
                 } else tile = new View(host);
                 row.addView(tile, new LayoutParams(0, -1, 1));
             }
@@ -99,9 +95,9 @@ final class EntryCategoryGrid extends LinearLayout {
                     CategoryCatalog.Item item = children.get(i);
                     boolean selected = chosen != null && item.id.equals(chosen.id);
                     if (selected) selectedChildRow = row;
-                    tile = cell(item, true, selected, false, () -> pick.accept(item));
+                    tile = cell(item, true, selected, () -> pick.accept(item));
                 } else if (i < count) {
-                    tile = cell(null, true, false, false, () -> create.accept(parent));
+                    tile = cell(null, true, false, () -> create.accept(parent));
                 } else tile = new View(getContext());
                 row.addView(tile, new LayoutParams(0, -1, 1));
             }
@@ -126,7 +122,7 @@ final class EntryCategoryGrid extends LinearLayout {
         });
     }
 
-    private View cell(CategoryCatalog.Item item, boolean child, boolean selected, boolean more, Runnable action) {
+    private View cell(CategoryCatalog.Item item, boolean child, boolean selected, Runnable action) {
         LinearLayout cell = new LinearLayout(getContext());
         cell.setOrientation(VERTICAL);
         cell.setClipChildren(false);
@@ -134,7 +130,7 @@ final class EntryCategoryGrid extends LinearLayout {
         String title = item == null ? "新增" : item.name;
         int color = item == null ? GREY : item.color;
         int side = child ? 86 : 104;
-        View badge = new Badge(item == null ? "add" : item.icon, color, item == null ? Color.WHITE : item.background, child, selected, more);
+        View badge = new Badge(item == null ? "add" : item.icon, color, item == null ? Color.WHITE : item.background, child, selected);
         cell.addView(badge, new LayoutParams(px(side), px(side)));
         TextView label = new TextView(getContext());
         label.setText(title);
@@ -161,16 +157,15 @@ final class EntryCategoryGrid extends LinearLayout {
         final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG);
         final String key;
         final int color, background;
-        final boolean child, active, more;
+        final boolean child, active;
 
-        Badge(String key, int color, int background, boolean child, boolean active, boolean more) {
+        Badge(String key, int color, int background, boolean child, boolean active) {
             super(EntryCategoryGrid.this.getContext());
             this.key = key;
             this.color = color;
             this.background = background;
             this.child = child;
             this.active = active;
-            this.more = more;
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -185,22 +180,6 @@ final class EntryCategoryGrid extends LinearLayout {
             float size = getWidth() * (child ? .70f : .65f);
             float offset = center - size / 2;
             TransactionEditor.drawGlyph(canvas, key, brush, color, offset, offset, size);
-            if (more || child && active) {
-                float pos = center * 1.70f;
-                float radius = center * (child ? .34f : .32f);
-                brush.setStyle(Paint.Style.FILL);
-                brush.setColor(Color.WHITE);
-                canvas.drawCircle(pos, pos, radius + px(4), brush);
-                brush.setColor(active ? readable(color) : 0xffa4a6ad);
-                canvas.drawCircle(pos, pos, radius, brush);
-                brush.setColor(Color.WHITE);
-                if (child) {
-                    TransactionEditor.drawGlyph(canvas, "check", brush, Color.WHITE,
-                            pos - radius * .72f, pos - radius * .72f, radius * 1.44f);
-                } else {
-                    for (int i = -1; i <= 1; i++) canvas.drawCircle(pos + i * radius * .48f, pos, radius * .13f, brush);
-                }
-            }
         }
     }
 

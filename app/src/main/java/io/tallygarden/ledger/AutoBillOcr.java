@@ -30,7 +30,17 @@ import java.util.concurrent.TimeoutException;
 final class AutoBillOcr {
     private AutoBillOcr() {}
 
-    static String recognize(Context context, Uri screenshot) throws IOException {
+    static final class Reading {
+        final String text;
+        final boolean restoredDecimal;
+
+        Reading(String text, boolean restoredDecimal) {
+            this.text = text;
+            this.restoredDecimal = restoredDecimal;
+        }
+    }
+
+    static Reading recognize(Context context, Uri screenshot) throws IOException {
         if (screenshot == null || !ContentResolver.SCHEME_CONTENT.equals(screenshot.getScheme())
                 || !MediaStore.AUTHORITY.equals(screenshot.getAuthority())) throw new IOException("无效的截图");
         return recognize(decode(context.getContentResolver(), screenshot));
@@ -38,22 +48,22 @@ final class AutoBillOcr {
 
     // Takes ownership of a mutable, upright bitmap. Window captures are already in
     // window coordinates, so applying the device's display rotation would rotate them twice.
-    static String recognize(Bitmap bitmap) throws IOException {
-        boolean submitted = false;
+    static Reading recognize(Bitmap bitmap) throws IOException {
+        Task<Text> task = null;
         try (TextRecognizer recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build())) {
             normalizeBackground(bitmap);
-            Task<Text> task = recognizer.process(InputImage.fromBitmap(bitmap, 0));
-            // An interrupted wait does not stop ML Kit from reading the bitmap.
-            task.addOnCompleteListener(Runnable::run, ignored -> bitmap.recycle());
-            submitted = true;
-            return readingOrder(Tasks.await(task, 20, TimeUnit.SECONDS));
+            task = recognizer.process(InputImage.fromBitmap(bitmap, 0));
+            return readingOrder(Tasks.await(task, 20, TimeUnit.SECONDS), bitmap);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IOException("识别已取消", error);
         } catch (ExecutionException | TimeoutException | RuntimeException error) {
             throw new IOException("无法识别截图", error);
         } finally {
-            if (!submitted) bitmap.recycle();
+            // Keep pixels for the price check. An interrupted wait does not stop
+            // ML Kit from reading the bitmap, so defer recycling only in that case.
+            if (task == null || task.isComplete()) bitmap.recycle();
+            else task.addOnCompleteListener(Runnable::run, ignored -> bitmap.recycle());
         }
     }
 
@@ -98,16 +108,18 @@ final class AutoBillOcr {
     }
 
     // Receipts often put labels and values in separate text blocks (columns).
-    private static String readingOrder(Text text) {
+    private static Reading readingOrder(Text text, Bitmap bitmap) {
         List<Text.Line> lines = new ArrayList<>();
         for (Text.TextBlock block : text.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
-                if (line.getBoundingBox() == null) return text.getText();
+                if (line.getBoundingBox() == null) return new Reading(text.getText(), false);
                 lines.add(line);
             }
         }
         lines.sort(Comparator.comparingInt(line -> line.getBoundingBox().centerY()));
         StringBuilder result = new StringBuilder();
+        String previous = "";
+        boolean restored = false;
         int start = 0;
         while (start < lines.size()) {
             Rect first = lines.get(start).getBoundingBox();
@@ -120,13 +132,35 @@ final class AutoBillOcr {
             }
             List<Text.Line> row = lines.subList(start, end);
             row.sort(Comparator.comparingInt(line -> line.getBoundingBox().left));
-            if (result.length() > 0) result.append('\n');
+            StringBuilder joined = new StringBuilder();
             for (int i = 0; i < row.size(); i++) {
-                if (i > 0) result.append(' ');
-                result.append(row.get(i).getText());
+                if (i > 0) joined.append(' ');
+                joined.append(row.get(i).getText());
             }
+            String raw = joined.toString();
+            String checked = checkPrice(bitmap, row.get(row.size() - 1).getBoundingBox(), previous, raw);
+            restored |= !raw.equals(checked);
+            if (result.length() > 0) result.append('\n');
+            result.append(checked);
+            previous = checked;
             start = end;
         }
-        return result.toString();
+        return new Reading(result.toString(), restored);
+    }
+
+    // A line may contain the discount as well. Anchor at the right of the last
+    // block and inspect only enough pixels for the final price, never the whole row.
+    static String checkPrice(Bitmap bitmap, Rect last, String previous, String row) {
+        String digits = ReceiptDecimal.digits(previous, row);
+        int height = last.height();
+        if (digits.isEmpty() || height < 10 || height > 150) return row;
+        int x = Math.max(0, last.right - height * (digits.length() + 1));
+        int y = Math.max(0, last.top - height / 5);
+        int w = Math.min(bitmap.getWidth(), last.right + Math.max(2, height / 10)) - x;
+        int h = Math.min(bitmap.getHeight(), last.bottom + height / 5) - y;
+        if (w <= 0 || h <= 0 || w * h > 180_000) return row;
+        int[] pixels = new int[w * h];
+        bitmap.getPixels(pixels, 0, w, x, y, w, h);
+        return ReceiptDecimal.insert(row, digits, ReceiptDecimal.places(pixels, w, h, digits.length()));
     }
 }

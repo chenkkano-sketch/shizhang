@@ -150,6 +150,8 @@ final class CategoryPages {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         }
+        surface.setBackgroundColor(paper);
+        DialogMotion.page(page, surface);
         page.show();
         if (window != null) window.setLayout(-1, -1);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -579,6 +581,7 @@ final class CategoryPages {
                 window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                         | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             }
+            DialogMotion.sheet(popup, panel);
             popup.show();
             if (window != null) {
                 window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);

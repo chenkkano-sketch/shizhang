@@ -2,6 +2,8 @@ package io.tallygarden.ledger;
 
 import java.math.BigDecimal;
 import java.text.Normalizer;
+import java.util.Collections;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,16 +16,22 @@ final class AutoBillParser {
         final String remark;
         final boolean income;
         final String merchant;
+        final List<String> merchantSuggestions;
 
         Result(long cents, String remark, boolean income) {
             this(cents, remark, income, "");
         }
 
         Result(long cents, String remark, boolean income, String merchant) {
+            this(cents, remark, income, merchant, Collections.emptyList());
+        }
+
+        Result(long cents, String remark, boolean income, String merchant, List<String> merchantSuggestions) {
             this.cents = cents;
             this.remark = remark;
             this.income = income;
             this.merchant = merchant;
+            this.merchantSuggestions = merchantSuggestions;
         }
     }
 
@@ -71,10 +79,10 @@ final class AutoBillParser {
             + "(?:商家|商户|店铺|门店)(?=[:\\s]|$))|付款方(?!式)|付款人|转账给|转账-转给|"
             + "商品说明|商品描述|商品名称|商品(?=[:\\s]|$))[:\\s]*(.*)");
     private static final Pattern SHOP = Pattern.compile("(?:店|餐厅|超市|商城|便利蜂|公司|咖啡|食堂|药房)\\)?$");
-    private static final Pattern FLASH_BADGE = Pattern.compile("闪购(?:准时达|专送)$");
+    private static final Pattern FLASH_BADGE = Pattern.compile(OrderText.DELIVERY_BADGE + "$");
     private static final Pattern FLASH_HEADER = Pattern.compile("^(?:淘宝)?闪购.+[>›»〉》]$|" + FLASH_BADGE.pattern());
     private static final Pattern SHOP_BADGE = Pattern.compile(
-            "^(?:淘宝)?闪购 *|[>›»〉》| ]*(?:(?:闪购)?准时达|闪购专送|进店|直播中)[>›»〉》| ]*$|[>›»〉》 ]+$");
+            "^(?:淘宝)?闪购 *|[>›»〉》| ]*(?:" + OrderText.DELIVERY_BADGE + "|准时达|进店|直播中)[>›»〉》| ]*$|[>›»〉》 ]+$");
     private static final Pattern NOISE = Pattern.compile(
             "^(?:无|暂无|完成|返回|支付宝|淘宝|微信|零钱|花呗|转账|详情|更多|交易关闭|收付款|闪购|准时达|专送|进店|评价|客服|添加)$|"
             + "详情|订单号|单号|编号|流水|方式|状态|时间|日期|银行卡|余额|支付成功|交易成功|付款成功|"
@@ -84,11 +92,10 @@ final class AutoBillParser {
             + "依据餐量提供餐具|添加备注|填写备注|[¥@]|(?:[0-9][ -]?){5}|^[^a-zA-Z一-龥]+$");
 
     static Result parse(String text) {
-        String normalized = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC)
+        String normalized = OrderText.normalize(Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC)
                 .replace('−', '-').replace('—', '-').replaceAll("[ \\t]+", " ")
-                .replaceAll("(?m)^[ ]+|[ ]+$", "").replaceAll("¥[\\r\\n]+(?=[0-9])", "¥")
-                .replaceAll("(?<=[0-9])[\\r\\n]+(?=[.·。•] *[0-9])", "").trim();
-        String[] lines = normalized.split("[\\r\\n]+");
+                .replaceAll("(?m)^[ ]+|[ ]+$", "").replaceAll("¥[\\r\\n]+(?=[0-9])", "¥").trim());
+        String[] lines = OrderText.joinBranches(normalized).split("[\\r\\n]+");
         String compact = normalized.replace(" ", "");
         boolean deal = DEAL.matcher(compact).find()
                 || (BUSINESS.matcher(compact).find() && DISTANCE.matcher(compact).find());
@@ -98,8 +105,7 @@ final class AutoBillParser {
         boolean summary = false;
         String previous = "";
         for (int i = 0; i < lines.length; i++) {
-            String line = lines[i].replace(" ", "").replace('。', '.').replace('·', '.').replace('•', '.')
-                    .replaceAll("(?<=实付)[Yy](?=[0-9])", "¥");
+            String line = lines[i].replace(" ", "");
             // If OCR read both labels before either price, the first price is the discount.
             if (summary && SUMMARY_COLUMNS.matcher(previous).find()) {
                 line = previous + line;
@@ -139,7 +145,7 @@ final class AutoBillParser {
             // A split summary may end in an unmatched label, e.g. 总优惠¥25.7 实付 / ¥26.2.
             previous = line.substring(start);
         }
-        if (row < 0 || cents == 0) {
+        if (row < 0 || cents == 0 || OrderText.brokenPaid(normalized)) {
             cents = 0;
             income = false;
             row = -1;
@@ -191,6 +197,7 @@ final class AutoBillParser {
         int bestNote = 0, bestMerchant = 0;
         for (int i = 0; i < lines.length; i++) {
             String value = lines[i];
+            if (FLASH_BADGE.matcher(value.replace(" ", "")).matches()) continue;
             if (i == row && value.contains("¥")) value = value.substring(0, value.indexOf('¥')).trim();
             Matcher field = FIELD.matcher(value);
             if (!field.matches() && value.contains(" ")) {

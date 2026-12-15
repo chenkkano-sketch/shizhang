@@ -29,6 +29,9 @@ final class ReceiptPresentation {
     }
 
     static ReceiptPresentation from(Context context, Ledger.Entry entry, JSONObject transactions) {
+        if (entry.refundOf != 0) {
+            return new ReceiptPresentation(entry.appName.isEmpty() ? "退款到账" : entry.appName + "退款", "", entry.note);
+        }
         String category = entry.transfer == 0 ? entry.categoryPath() : "转账";
         String fallback = entry.appName.isEmpty() ? category : entry.appName;
         JSONObject saved = retained(entry, transactions);

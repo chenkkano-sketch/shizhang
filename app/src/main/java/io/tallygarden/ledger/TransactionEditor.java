@@ -7,6 +7,7 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.database.sqlite.SQLiteConstraintException;
+import android.database.sqlite.SQLiteException;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -135,10 +136,6 @@ final class TransactionEditor {
         }
     }
 
-    interface CategoryHost {
-        void manageEntryCategories(boolean income, Runnable refresh);
-    }
-
     @FunctionalInterface
     interface SaveAction {
         void save(Ledger.Entry entry, String merchant, String remark);
@@ -165,7 +162,7 @@ final class TransactionEditor {
     private Category category;
     private CategoryCatalog.Item subcategory;
     private boolean expanded = true;
-    private TextView categoryChip, manageCategories, platformValue;
+    private PlatformButton platformValue;
     private LocalDate date;
     private LocalTime time;
     private long accountId, destinationId;
@@ -177,17 +174,22 @@ final class TransactionEditor {
     private String repaymentMemo = "";
     private final String originalRemark, originalMerchant;
     private String merchant, appName, appIcon;
-    private TextView merchantLabel, selectedApp;
+    private TextView merchantLabel;
+    private List<String> merchantSuggestions = Collections.emptyList();
+    private MerchantNames.Change merchantReading;
+    private String reviewNote = "";
     private String reviewSource;
     private TextView reviewTitle;
     private Category categoryBeforeCorrection;
     private long accountBeforeCorrection;
+    private boolean pickedCategory, pickedAccount;
     private LinearLayout appBar;
     private FrequentAppStrip appStrip;
     private String amount = "";
     private final AmountExpression expression = new AmountExpression();
     private Hero hero;
-    private FrameLayout heroContent;
+    private FrameLayout heroContent, heroBar;
+    private GlassSurface.SceneSample heroSample;
     private ModeGlass segment;
     private TextView categoryName, amountValue, expressionValue, repaymentEquivalent, dateValue, accountValue;
     private EditText noteValue;
@@ -222,8 +224,15 @@ final class TransactionEditor {
     static Dialog show(Activity host, List<Ledger.Account> accounts, Ledger.Entry existing, LocalDate defaultDay,
                        ReceiptPresentation receipt, SaveAction onSave, Runnable onDelete, Consumer<TransferDraft> onTransfer,
                        long linkedAccountId, LongUnaryOperator balances) {
+        return show(host, accounts, existing, defaultDay, receipt, onSave, onDelete, onTransfer, linkedAccountId,
+                balances, Collections::emptyList);
+    }
+
+    static Dialog show(Activity host, List<Ledger.Account> accounts, Ledger.Entry existing, LocalDate defaultDay,
+                       ReceiptPresentation receipt, SaveAction onSave, Runnable onDelete, Consumer<TransferDraft> onTransfer,
+                       long linkedAccountId, LongUnaryOperator balances, Supplier<List<Ledger.Entry>> history) {
         return new TransactionEditor(host, accounts, existing, defaultDay, receipt, onSave, onDelete, onTransfer,
-                linkedAccountId, balances, EXPENSE, Collections::emptyList).open();
+                linkedAccountId, balances, EXPENSE, history).open();
     }
 
     static Dialog showNew(Activity host, List<Ledger.Account> accounts, Supplier<List<Ledger.Entry>> history, LocalDate date,
@@ -240,10 +249,13 @@ final class TransactionEditor {
 
     static TransactionEditor recognized(Context host, List<Ledger.Account> accounts,
                                Supplier<List<Ledger.Entry>> history,
-                               AutoBillParser.Result result, PaymentPage page, long accountId, SaveAction save,
+                               AutoBillParser.Result result, AutoBillParser.Result raw, PaymentPage page, long accountId, SaveAction save,
                                Consumer<TransferDraft> transfer, LongUnaryOperator balances) {
+        // Payment pages supply their own defaults. Do not read the entire history or infer a
+        // category from an unrelated last purchase just to show a ten-second prompt.
         TransactionEditor editor = new TransactionEditor(host, accounts, null, LocalDate.now(), null, save, null,
-                transfer, accountId, balances, result.income ? INCOME : EXPENSE, history);
+                transfer, accountId, balances, result.income ? INCOME : EXPENSE,
+                page == null ? history : Collections::emptyList);
         editor.reviewSource = page == null ? "截屏记账" : page.source;
         if (page != null) {
             if (page.time != null) {
@@ -253,20 +265,41 @@ final class TransactionEditor {
             FrequentApps.Item app = FrequentApps.find(host, page.platform);
             editor.appName = page.platform;
             editor.appIcon = app == null ? page.icon : app.iconKey;
-            if (!page.categoryId.isEmpty()) {
-                CategoryCatalog.Item item = editor.catalog.find(result.income, page.categoryId);
-                if (item != null && !item.hidden) editor.category = editor.convert(item);
-            }
+            String categoryId = page.categoryId.isEmpty() ? "other" : page.categoryId;
+            CategoryCatalog.Item item = editor.catalog.find(result.income, categoryId);
+            if (item != null && !item.hidden) editor.category = editor.convert(item);
         }
         editor.merchant = result.merchant;
+        editor.merchantReading = new MerchantNames.Change(raw.merchant, result.merchant);
+        // Decide whether a note is a fallback before any personal spelling change.
+        editor.reviewNote = raw.merchant.equals(raw.remark) ? "" : raw.remark;
+        editor.merchantSuggestions = result.merchantSuggestions;
         editor.applyMerchantDefaults();
         if (result.cents > 0) editor.amount = BigDecimal.valueOf(result.cents, 2).toPlainString();
         return editor;
     }
 
-    void showReview(ScreenshotReviewDialog window, AutoBillParser.Result result) {
+    void showReview(ScreenshotReviewDialog window) {
         open(window);
-        if (!result.remark.equals(result.merchant)) noteValue.setText(result.remark);
+        if (!reviewNote.isEmpty()) noteValue.setText(reviewNote);
+    }
+
+    String paymentSummary() {
+        return date + "  ·  " + category.name + "  ·  " + accountName(accountId);
+    }
+
+    MerchantNames.Change merchantReading() { return merchantReading; }
+
+    // The payment prompt already shows the amount, date, account and category. Only its
+    // explicit 记账 action may take this path. Editing uses the very same prepared editor.
+    void saveConfirmedPayment(AutoBillParser.Result result) {
+        if (demoBook || DemoMode.enabled(host) || mode != EXPENSE || result.income
+                || result.cents <= 0 || result.cents > 99_999_999_999L || !"CNY".equals(amountCurrency())) {
+            throw new IllegalArgumentException("请核对金额和账户");
+        }
+        String note = reviewNote.trim();
+        onSave.save(ordinaryEntry(result.cents, note), merchant, note);
+        rememberAccount();
     }
 
     // Use the same prepared date, platform, category, account and note as pressing 完成.
@@ -275,8 +308,9 @@ final class TransactionEditor {
         if (demoBook || DemoMode.enabled(host) || mode != EXPENSE || result.income
                 || result.cents <= 0 || categoryBeforeCorrection == null
                 || accountBeforeCorrection == 0 || !MerchantCorrections.quickEnabled(host)) return false;
-        String note = result.remark.equals(result.merchant) ? "" : result.remark.trim();
-        if (!ledger.trySaveQuickExpense(ordinaryEntry(result.cents, note), merchant, note, history.get())) return false;
+        String note = reviewNote.trim();
+        if (!QuickExpenseText.certainMerchant(merchant)
+                || !ledger.trySaveQuickExpense(ordinaryEntry(result.cents, note), merchant, note, history.get(), merchantReading)) return false;
         rememberAccount();
         return true;
     }
@@ -428,7 +462,7 @@ final class TransactionEditor {
                 ? Collections.emptyList() : new FrequentApps(host).items();
         boolean pinned = !apps.isEmpty() && FrequentApps.FIXED.equals(placement);
         int details = 257;
-        int appHeight = 336, fade = 18;
+        int appHeight = 254, fade = 18;
         // Fit a parent and one row of children even with pinned platform shortcuts.
         int viewport = 396 + fade;
         int required = 741 + viewport + (pinned ? appHeight : 0) + details + 588;
@@ -442,6 +476,7 @@ final class TransactionEditor {
         hero = new Hero();
         root.addView(hero, new LinearLayout.LayoutParams(-1, px(741)));
         heroContent = new FrameLayout(host);
+        heroContent.setClipChildren(false);
         hero.addView(heroContent, new FrameLayout.LayoutParams(px(1080), -1, Gravity.CENTER_HORIZONTAL));
         addHeroContent(allowPlatform);
         categoryScroll = new ScrollView(host);
@@ -505,7 +540,10 @@ final class TransactionEditor {
                     | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
             if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         }
-        if (!bottomSheet) dialog.show();
+        if (!bottomSheet) {
+            DialogMotion.page(dialog, root);
+            dialog.show();
+        }
         if (window != null) window.setLayout(-1, -1);
         attachInsets(root, topClearance);
         return dialog;
@@ -528,6 +566,7 @@ final class TransactionEditor {
                 statusOffset = offset;
                 hero.getLayoutParams().height = px(741) + offset;
                 heroContent.setTranslationY(offset);
+                hero.refreshLenses();
                 hero.requestLayout();
             }
             return insets;
@@ -536,34 +575,30 @@ final class TransactionEditor {
     }
 
     private void addHeroContent(boolean allowPlatform) {
-        GlassButton close = new GlassButton("close");
-        close.setContentDescription("关闭");
-        close.setOnClickListener(view -> dialog.dismiss());
-        place(heroContent, close, 48, 102, 138, 138);
+        heroBar = new FrameLayout(host);
+        heroBar.setClipChildren(false);
+        heroBar.setClipToPadding(false);
+        place(heroContent, heroBar, 0, 102, 1080, 138);
+        heroSample = new GlassSurface.SceneSample(heroBar, hero.surface, 4.2f, .76f, true);
+        GlassSurface close = glassButton("close", "关闭", dialog::dismiss);
+        place(heroBar, close, 48, 0, 138, 138);
         if (existing != null && onDelete != null) {
-            GlassButton delete = new GlassButton("trash");
-            delete.setContentDescription("删除记录");
-            delete.setOnClickListener(view -> confirmDelete());
-            place(heroContent, delete, 897, 102, 138, 138);
+            GlassSurface delete = glassButton("trash", "删除记录", this::confirmDelete);
+            place(heroBar, delete, 897, 0, 138, 138);
         }
         if (repaymentDebt == null) {
             segment = new ModeGlass();
-            place(heroContent, segment, 237, 102, 618, 138);
+            place(heroBar, segment, 237, 0, 618, 138);
         } else {
-            LinearLayout badge = new LinearLayout(host) {
-                private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                private final RectF bounds = new RectF();
-
-                @Override protected void onDraw(Canvas canvas) {
-                    bounds.set(px(1), px(1), getWidth() - px(1), getHeight() - px(1));
-                    drawGlass(canvas, bounds, paint, .30f);
-                }
-            };
-            badge.setWillNotDraw(false);
-            badge.setGravity(Gravity.CENTER);
-            badge.addView(new Glyph("debt-payment", Color.WHITE), new LinearLayout.LayoutParams(px(68), px(68)));
-            badge.addView(text("还款", 46, Color.WHITE, true));
-            place(heroContent, badge, 398, 102, 284, 138);
+            GlassSurface badge = new GlassSurface(host, 30);
+            badge.styleControl(true);
+            badge.setBackdropSample(heroSample);
+            LinearLayout label = row();
+            label.setGravity(Gravity.CENTER);
+            label.addView(new Glyph("debt-payment", Color.WHITE), new LinearLayout.LayoutParams(px(68), px(68)));
+            label.addView(text("还款", 46, Color.WHITE, true));
+            badge.addView(label, new FrameLayout.LayoutParams(-1, -1));
+            place(heroBar, badge, 398, 0, 284, 138);
         }
         heroGlyph = new Glyph(category.icon, Color.WHITE);
         if (allowPlatform) place(heroContent, heroGlyph, 480, 258, 120, 120);
@@ -582,13 +617,13 @@ final class TransactionEditor {
             merchantLabel.setEllipsize(TextUtils.TruncateAt.END);
             merchantLabel.setGravity(Gravity.CENTER);
             merchantLabel.setCompoundDrawablePadding(px(12));
-            Drawable pencil = new LineDrawable("edit", 0xeaffffff);
-            pencil.setBounds(0, 0, px(34), px(34));
-            merchantLabel.setCompoundDrawables(null, null, pencil, null);
-            merchantLabel.setOnClickListener(v -> editMerchant());
+            Drawable indicator = new LineDrawable(reviewSource == null ? "edit" : "dropdown", 0xeaffffff);
+            indicator.setBounds(0, 0, px(36), px(36));
+            merchantLabel.setCompoundDrawables(null, null, indicator, null);
+            merchantLabel.setOnClickListener(v -> chooseMerchant());
             pad(merchantLabel, 28, 0, 28, 0);
-            FrameLayout.LayoutParams label = new FrameLayout.LayoutParams(-2, px(78), Gravity.CENTER_HORIZONTAL);
-            label.topMargin = px(442);
+            FrameLayout.LayoutParams label = new FrameLayout.LayoutParams(-2, px(100), Gravity.CENTER_HORIZONTAL);
+            label.topMargin = px(431);
             heroContent.addView(merchantLabel, label);
         } else {
             place(heroContent, categoryName, 40, 415, 1000, 67);
@@ -624,6 +659,7 @@ final class TransactionEditor {
         if (noteValue.hasFocus()) hideNoteInput();
         undoMerchantDefaults();
         mode = next;
+        pickedCategory = false;
         subcategory = null;
         expanded = true;
         category = mode == TRANSFER ? TRANSFER_CATEGORY : defaultCategory();
@@ -641,12 +677,12 @@ final class TransactionEditor {
         MerchantCorrections.Rule rule = MerchantCorrections.lookup(host, merchant);
         if (rule == null) return;
         CategoryCatalog.Item item = rule.category(catalog.visible(false));
-        if (item != null && subcategory == null) {
+        if (item != null && subcategory == null && !pickedCategory) {
             categoryBeforeCorrection = category;
             category = convert(item);
         }
         long account = rule.account(accounts);
-        if (account != 0) {
+        if (account != 0 && !pickedAccount) {
             accountBeforeCorrection = accountId;
             accountId = account;
         }
@@ -665,7 +701,30 @@ final class TransactionEditor {
         String applied = categoryBeforeCorrection != null
                 ? (accountBeforeCorrection != 0 ? "分类和账户" : "分类")
                 : accountBeforeCorrection != 0 ? "账户" : "";
-        reviewTitle.setText(reviewSource + "  ·  " + (applied.isEmpty() ? "请核对" : "已沿用" + applied));
+        String status = applied.isEmpty() ? "请核对" : "已沿用" + applied;
+        if (mode == EXPENSE && merchantReading != null && !merchantReading.source.isEmpty()
+                && !merchant.isEmpty() && MerchantCorrections.enabled(host)) {
+            if (!merchantReading.target.equals(merchant)) {
+                boolean restore = MerchantCorrections.key(merchant).equals(MerchantCorrections.key(merchantReading.source));
+                status = restore ? "保存后取消纠错" : "保存后记住店名";
+            } else if (!merchantReading.source.equals(merchant)) {
+                status = "已修正店名";
+            }
+        }
+        reviewTitle.setText(host.getString(R.string.auto_booking_review_title, reviewSource, status));
+    }
+
+    private void chooseMerchant() {
+        if (!(dialog instanceof ScreenshotReviewDialog) || !(host instanceof AutoBookingOverlay)) {
+            editMerchant();
+            return;
+        }
+        if (noteValue.hasFocus()) hideNoteInput();
+        ScreenshotReviewDialog review = (ScreenshotReviewDialog) dialog;
+        MerchantMenu menu = new MerchantMenu(review, merchantLabel, merchant, merchantSuggestions,
+                name -> { if (!merchant.equals(name)) changeMerchant(name); }, this::editMerchant);
+        review.showMenu(menu);
+        ((AutoBookingOverlay) host).recentMerchants(appName, mode == INCOME, merchantSuggestions, menu::showRecent);
     }
 
     private void editMerchant() {
@@ -736,24 +795,28 @@ final class TransactionEditor {
         hero.updateColors(selected.top, selected.bottom, animate);
         String path = subcategory == null ? category.name : category.name + " · " + subcategory.name;
         categoryName.setText(repaymentDebt != null ? category.name
-                : mode == TRANSFER ? transferTitle() : platform ? path + " · " + appName : path);
-        if (categoryChip != null) {
-            categoryChip.setText(subcategory == null ? "仅一级" : subcategory.name + "  ×");
-            categoryChip.setContentDescription(subcategory == null ? "仅记一级分类，点按查看二级分类" : "取消二级分类 " + subcategory.name);
-            platformValue.setText(platform ? appName : "平台");
+                : mode == TRANSFER ? transferTitle() : path);
+        Bitmap platformIcon = platform ? ReferenceAssets.appIcon(host, appName, appIcon) : null;
+        if (platform && platformIcon == null) {
+            FrequentApps.Item item = FrequentApps.find(host, appName);
+            if (item != null) platformIcon = FrequentApps.bitmap(host, item);
         }
+        if (platformValue != null) platformValue.bind(platformIcon);
         if (merchantLabel != null) {
             boolean editable = mode != TRANSFER;
             merchantLabel.setVisibility(editable ? View.VISIBLE : View.GONE);
-            merchantLabel.setText(brand ? "商家  " + merchant : "添加商家");
-            merchantLabel.setContentDescription(brand ? "编辑商家 " + merchant : "添加商家");
+            String empty = reviewSource == null ? "添加商家" : merchantSuggestions.isEmpty()
+                    ? "选择或填写商家" : "选择商家  ·  " + merchantSuggestions.size() + " 个候选";
+            merchantLabel.setText(brand ? "商家  " + merchant : empty);
+            merchantLabel.setContentDescription(reviewSource == null
+                    ? (brand ? "编辑商家 " + merchant : empty) : "选择商家");
             heroGlyph.setClickable(editable);
             heroGlyph.setContentDescription(editable ? platform ? "更换消费平台 " + appName : "选择消费平台" : null);
             refreshReviewTitle();
         }
         heroGlyph.type = selected.icon;
         heroGlyph.logo = repaymentDebt != null ? DebtPages.badgeLogo(host, DebtPages.badgeMark(repaymentDebt))
-                : platform ? ReferenceAssets.appIcon(host, appName, appIcon) : null;
+                : platformIcon;
         if (heroGlyph.logo == null && brand) heroGlyph.logo = ReferenceAssets.merchantIcon(host, merchant);
         heroGlyph.color = mode == TRANSFER ? WHITE : selected.color;
         int background = heroGlyph.logo != null ? WHITE : mode == TRANSFER ? selected.color : selected.background;
@@ -771,22 +834,14 @@ final class TransactionEditor {
         LinearLayout heading = row();
         pad(heading, 62, 0, 40, 0);
         heading.addView(text("常用平台", 38, SECONDARY, true));
-        selectedApp = text("", 36, INK, true);
-        selectedApp.setSingleLine();
-        selectedApp.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        selectedApp.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        selectedApp.setOnClickListener(v -> selectApp(null));
-        pad(selectedApp, 30, 0, 16, 0);
-        FrameLayout selection = new FrameLayout(host);
-        selection.addView(selectedApp, new FrameLayout.LayoutParams(-2, -1, Gravity.END));
-        heading.addView(selection, new LinearLayout.LayoutParams(0, -1, 1));
+        heading.addView(new View(host), new LinearLayout.LayoutParams(0, 1, 1));
         TextView more = text("全部  ›", 36, SECONDARY, true);
         more.setGravity(Gravity.CENTER);
         more.setContentDescription("选择消费平台");
         more.setOnClickListener(v -> pickApp());
         heading.addView(more, new LinearLayout.LayoutParams(px(162), -1));
         section.addView(heading, new LinearLayout.LayoutParams(-1, px(90)));
-        appStrip = new FrequentAppStrip(host, apps, scale, px(39), false,
+        appStrip = new FrequentAppStrip(host, apps, scale, px(39), false, false,
                 app -> selectApp(appName.equals(app.name) && appIcon.equals(app.iconKey) ? null : app));
         section.addView(appStrip, new LinearLayout.LayoutParams(-1, 0, 1));
         return section;
@@ -797,9 +852,6 @@ final class TransactionEditor {
         appBar.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
         if (mode == TRANSFER) return;
         appStrip.highlight(appName, subcategory == null ? category.color : subcategory.color);
-        selectedApp.setVisibility(appName.isEmpty() ? View.INVISIBLE : View.VISIBLE);
-        selectedApp.setText(appName + "  ×");
-        selectedApp.setContentDescription("清除消费平台 " + appName);
     }
 
     private void pickApp() {
@@ -854,6 +906,7 @@ final class TransactionEditor {
 
     private void selectCategory(CategoryCatalog.Item item) {
         if (noteValue.hasFocus()) hideNoteInput();
+        pickedCategory = true;
         categoryBeforeCorrection = null;
         if (item.parentId.isEmpty()) {
             expanded = !category.name.equals(item.name) || subcategory != null || !expanded;
@@ -881,35 +934,6 @@ final class TransactionEditor {
                     : catalog.saveChild(income, parent.id, null, name, "tag", parent.color, false, null);
             selectCategory(item);
         });
-    }
-
-    private void manageCategories() {
-        if (!(host instanceof Activity)) return;
-        if (noteValue.hasFocus()) hideNoteInput();
-        boolean income = mode == INCOME;
-        String parentId = currentParent().id;
-        String childId = subcategory == null ? "" : subcategory.id;
-        Runnable refresh = () -> {
-            CategoryCatalog.Item parent = parentId.isEmpty() ? null : catalog.find(income, parentId);
-            if (!parentId.isEmpty() && (parent == null || parent.hidden && existing == null)) {
-                category = defaultCategory();
-                subcategory = null;
-            } else if (parent != null) {
-                category = convert(parent);
-                if (!childId.isEmpty()) {
-                    CategoryCatalog.Item child = catalog.find(income, childId);
-                    subcategory = child == null || child.hidden && existing == null ? null : child;
-                }
-            }
-            refreshCategoryGrid();
-            refreshHero(false);
-        };
-        if (host instanceof CategoryHost) {
-            ((CategoryHost) host).manageEntryCategories(income, refresh);
-        } else {
-            Ledger ledger = new Ledger(host);
-            CategoryPages.show((Activity) host, ledger, income, refresh).setOnDismissListener(d -> ledger.close());
-        }
     }
 
     private void buildTransferPicker() {
@@ -1001,21 +1025,55 @@ final class TransactionEditor {
         return cell;
     }
 
+    private final class PlatformButton extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF bounds = new RectF();
+        private final Path clip = new Path();
+        private final int[] tiles = {0xff3884ee, 0xffefa942, 0xff34b879, 0xffed6876};
+        private Bitmap icon;
+
+        PlatformButton() {
+            super(host);
+            setOnClickListener(view -> pickApp());
+            pressScale(this, .90f);
+        }
+
+        void bind(Bitmap bitmap) {
+            icon = bitmap;
+            setContentDescription(appName.isEmpty() ? "选择消费平台" : "更换消费平台 " + appName);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float side = Math.min(Math.min(getWidth(), getHeight()) * .72f, px(79));
+            float x = (getWidth() - side) * .5f, y = (getHeight() - side) * .5f;
+            float radius = side * .22f;
+            if (icon != null) {
+                bounds.set(x, y, x + side, y + side);
+                clip.rewind();
+                clip.addRoundRect(bounds, radius, radius, Path.Direction.CW);
+                int state = canvas.save();
+                canvas.clipPath(clip);
+                canvas.drawBitmap(icon, null, bounds, paint);
+                canvas.restoreToCount(state);
+                return;
+            }
+            // No platform selected. Show a small app grid without implying any specific purchase.
+            for (int i = 0; i < tiles.length; i++) {
+                float left = x + side * (.08f + .46f * (i % 2));
+                float top = y + side * (.08f + .46f * (i / 2));
+                paint.setColor(tiles[i]);
+                canvas.drawRoundRect(left, top, left + .38f * side, top + .38f * side,
+                        radius * .50f, radius * .50f, paint);
+            }
+            paint.setColor(Color.WHITE);
+        }
+    }
+
     private View detailRow() {
         LinearLayout details = column();
         details.setBackground(shape(WHITE, 32));
         pad(details, 18, 0, 18, 0);
-        LinearLayout noteRow = row();
-        categoryChip = detail("tag", "仅一级", () -> {
-            if (noteValue.hasFocus()) hideNoteInput();
-            subcategory = null;
-            expanded = true;
-            refreshHero(true);
-            refreshCategoryGrid();
-        });
-        categoryChip.setBackground(touch(PAPER, 45));
-        pad(categoryChip, 23, 0, 15, 0);
-        noteRow.addView(categoryChip, new LinearLayout.LayoutParams(px(268), px(89)));
         LinearLayout group = row();
         accountValue = detail("wallet", "", () -> selectAccount(false));
         dateValue = detail("calendar", "", this::pickDate);
@@ -1029,11 +1087,12 @@ final class TransactionEditor {
         noteValue.setIncludeFontPadding(false);
         noteValue.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         noteValue.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        noteValue.setBackground(touch(WHITE, 70));
+        noteValue.setBackground(null);
+        noteValue.setDefaultFocusHighlightEnabled(false);
         String initialNote = repaymentDebt == null ? originalRemark : repaymentMemo;
         noteValue.setText(initialNote);
         noteValue.setFilters(new InputFilter[]{new InputFilter.LengthFilter(Math.max(80, initialNote.length()))});
-        noteValue.setSelectAllOnFocus(true);
+        noteValue.setSelectAllOnFocus(false);
         noteValue.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         noteValue.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_DONE) return false;
@@ -1041,20 +1100,15 @@ final class TransactionEditor {
             return true;
         });
         noteValue.setContentDescription("备注");
-        pad(noteValue, 29, 0, 16, 0);
-        noteRow.addView(noteValue, new LinearLayout.LayoutParams(0, -1, 1));
-        manageCategories = detail("edit", "分类管理", this::manageCategories);
-        pad(manageCategories, 27, 0, 9, 0);
-        noteRow.addView(manageCategories, new LinearLayout.LayoutParams(px(280), -1));
-        details.addView(noteRow, new LinearLayout.LayoutParams(-1, 0, 1));
+        pad(noteValue, 29, 0, 29, 0);
+        details.addView(noteValue, new LinearLayout.LayoutParams(-1, 0, 1));
         View divider = new View(host);
         divider.setBackgroundColor(0xffefeff2);
         details.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, px(2))));
-        group.addView(dateValue, new LinearLayout.LayoutParams(0, -1, 4));
-        group.addView(accountValue, new LinearLayout.LayoutParams(0, -1, 3.3f));
-        platformValue = detail("bag", "平台", this::pickApp);
-        pad(platformValue, 48, 0, 8, 0);
-        group.addView(platformValue, new LinearLayout.LayoutParams(0, -1, 2.8f));
+        group.addView(dateValue, new LinearLayout.LayoutParams(0, -1, 1.08f));
+        group.addView(accountValue, new LinearLayout.LayoutParams(0, -1, 1));
+        platformValue = new PlatformButton();
+        group.addView(platformValue, new LinearLayout.LayoutParams(px(142), -1));
         details.addView(group, new LinearLayout.LayoutParams(-1, 0, 1));
         return details;
     }
@@ -1087,8 +1141,6 @@ final class TransactionEditor {
         String timeDisplay = relative.isEmpty() ? date.atTime(time).format(DATE_FORMAT)
                 : relative + " " + time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT));
         accountValue.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
-        categoryChip.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
-        manageCategories.setVisibility(mode == TRANSFER || !(host instanceof Activity) ? View.GONE : View.VISIBLE);
         platformValue.setVisibility(mode == TRANSFER ? View.GONE : View.VISIBLE);
         accountValue.setText(title);
         accountValue.setContentDescription(linked ? "账户 " + title : title);
@@ -1177,6 +1229,7 @@ final class TransactionEditor {
                 if (destination) destinationId = account.id;
                 else {
                     accountId = account.id;
+                    pickedAccount = true;
                     accountBeforeCorrection = 0;
                     refreshReviewTitle();
                     if (reviewSource == null) rememberAccount();
@@ -1418,10 +1471,14 @@ final class TransactionEditor {
             boolean keepOpen = again && (existing == null || existing.id == 0)
                     && (repaymentDebt == null || repaymentRemaining > 0);
             if (keepOpen) {
+                merchantReading = null;
+                reviewNote = "";
                 amount = "";
                 expression.clear();
                 noteValue.setText("");
-                if (!appName.isEmpty() || !merchant.isEmpty()) {
+                pickedCategory = pickedAccount = false;
+                if (!appName.isEmpty() || !merchant.isEmpty() || !merchantSuggestions.isEmpty()) {
+                    merchantSuggestions = Collections.emptyList();
                     appName = "";
                     appIcon = "";
                     merchant = "";
@@ -1435,6 +1492,7 @@ final class TransactionEditor {
             } else {
                 dialog.dismiss();
             }
+            if (host instanceof AutoBookingOverlay) return; // The service confirms the actual saved date and amount.
             if (repaymentDebt != null && existing == null) {
                 showSaveNotice("还款", cents, keepOpen);
             } else if (mode != TRANSFER && (existing == null || existing.id == 0)) {
@@ -1446,6 +1504,8 @@ final class TransactionEditor {
             Toast.makeText(host, error.getMessage(), Toast.LENGTH_SHORT).show();
         } catch (SQLiteConstraintException error) {
             Toast.makeText(host, "保存失败，请检查记录是否重复", Toast.LENGTH_SHORT).show();
+        } catch (SQLiteException error) {
+            Toast.makeText(host, "账单未保存，请检查可用空间后重试", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1485,7 +1545,7 @@ final class TransactionEditor {
     }
 
     private void confirmDelete() {
-        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔流水？", "删除后账户余额会跟着变回去。",
+        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔流水？", Refunds.deletionMessage(existing, history.get()),
                 "保留", "删除", () -> {
                     if (demoBook == DemoMode.enabled(host)) onDelete.run();
                     dialog.dismiss();
@@ -1562,23 +1622,51 @@ final class TransactionEditor {
         });
     }
 
+    /** Sample just the painted receipt, not the controls that sit on top of it. */
     private final class Hero extends FrameLayout {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path receipt = new Path();
+        private final View surface;
         private int top, bottom;
         private ValueAnimator colors;
 
         Hero() {
             super(host);
-            setWillNotDraw(false);
+            setClipChildren(false);
+            surface = new View(host) {
+                @Override protected void onDraw(Canvas canvas) {
+                    if (getHeight() == 0) return;
+                    paint.setShader(new LinearGradient(0, 0, getWidth() * .16f, getHeight(), top, bottom, Shader.TileMode.CLAMP));
+                    canvas.drawPath(receipt, paint);
+                    paint.setShader(new RadialGradient(getWidth() * .18f, getHeight() * .13f, getWidth() * .48f,
+                            0x1dffefe8, 0x00ffefe8, Shader.TileMode.CLAMP));
+                    canvas.drawPath(receipt, paint);
+                    paint.setShader(null);
+                }
+            };
+            addView(surface, new LayoutParams(-1, -1));
+        }
+
+        void refreshLenses() {
+            if (heroBar == null) return;
+            for (int i = 0; i < heroBar.getChildCount(); i++) {
+                View child = heroBar.getChildAt(i);
+                if (child instanceof GlassSurface) ((GlassSurface) child).refreshBackdrop();
+            }
+            if (segment != null) segment.lens.invalidate();
+        }
+
+        private void paintColors(int first, int last) {
+            top = first;
+            bottom = last;
+            surface.invalidate();
+            refreshLenses();
         }
 
         void updateColors(int newTop, int newBottom, boolean animate) {
             if (colors != null) colors.cancel();
-            if (!animate) {
-                top = newTop;
-                bottom = newBottom;
-                invalidate();
+            if (!animate || !ValueAnimator.areAnimatorsEnabled() || (newTop == top && newBottom == bottom)) {
+                paintColors(newTop, newBottom);
                 return;
             }
             ArgbEvaluator evaluator = new ArgbEvaluator();
@@ -1589,16 +1677,17 @@ final class TransactionEditor {
             colors.setInterpolator(new AccelerateDecelerateInterpolator());
             colors.addUpdateListener(animator -> {
                 float progress = (float) animator.getAnimatedValue();
-                top = (int) evaluator.evaluate(progress, start, newTop);
-                bottom = (int) evaluator.evaluate(progress, finish, newBottom);
-                invalidate();
-                segment.invalidate();
+                paintColors((int) evaluator.evaluate(progress, start, newTop), (int) evaluator.evaluate(progress, finish, newBottom));
             });
             colors.start();
         }
 
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        @Override protected void onDetachedFromWindow() {
+            if (colors != null) colors.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             receipt.rewind();
             receipt.moveTo(0, 0);
             receipt.lineTo(w, 0);
@@ -1609,82 +1698,118 @@ final class TransactionEditor {
                 receipt.lineTo(index * tooth, h);
             }
             receipt.close();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (getHeight() == 0) return;
-            paint.setShader(new LinearGradient(0, 0, 0, getHeight(), top, bottom, Shader.TileMode.CLAMP));
-            canvas.drawPath(receipt, paint);
-            paint.setShader(null);
+            refreshLenses();
         }
     }
 
-    private final class ModeGlass extends LinearLayout {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF bounds = new RectF();
-        private final RectF selection = new RectF();
+    private GlassSurface glassButton(String glyph, String description, Runnable click) {
+        GlassSurface button = new GlassSurface(host, 30);
+        button.styleControl(true);
+        button.setBackdropSample(heroSample);
+        button.addView(new Glyph(glyph, Color.WHITE), new FrameLayout.LayoutParams(px(118), px(118), Gravity.CENTER));
+        button.setContentDescription(description);
+        button.setOnClickListener(v -> click.run());
+        pressScale(button, .92f);
+        return button;
+    }
+
+    /** A shared optical sample keeps the moving lens, rail and buttons in sync as the category changes. */
+    private final class ModeGlass extends GlassSurface {
         private final TextView[] choices = new TextView[3];
+        private final GlassSurface lens;
+        private final TextView fallback;
+        private final String[] names = {"支出", "收入", "转账"};
+        private final int selectedInk;
         private float pointerDown, position = mode;
+        private int highlighted = -1;
         private boolean dragged;
         private ValueAnimator slide;
 
         ModeGlass() {
-            super(host);
-            setWillNotDraw(false);
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            pad(this, 12, 0, 12, 0);
-            String[] names = {"支出", "收入", "转账"};
+            super(host, 30);
+            styleControl(true);
+            setPressGain(.30f);
+            setBackdropSample(heroSample);
+            setClipToPadding(false);
+            LinearLayout labels = row();
+            labels.setGravity(Gravity.CENTER_VERTICAL);
+            LayoutParams track = new LayoutParams(-1, -1);
+            track.setMargins(px(12), 0, px(12), 0);
+            addView(labels, track);
             for (int index = 0; index < names.length; index++) {
                 final int destination = index;
                 TextView choice = text(names[index], 45, Color.WHITE, true);
                 choice.setGravity(Gravity.CENTER);
                 choice.setOnClickListener(view -> switchMode(destination));
                 choices[index] = choice;
-                addView(choice, new LayoutParams(0, -1, 1));
+                labels.addView(choice, new LinearLayout.LayoutParams(0, -1, 1));
             }
-            updateLabels(mode);
+            boolean dark = ThemeColors.dark(host);
+            selectedInk = dark ? 0xffffffff : INK;
+            lens = new GlassSurface(host, 30);
+            lens.styleControl(false);
+            lens.setTint(dark ? 0x9b232237 : 0xc0ffffff);
+            lens.setThickness(1.32f);
+            lens.setRimWidth(.84f);
+            lens.setWhiteRim(.90f, .4f);
+            lens.setSoftShadow(3.4f, dark ? Color.BLACK : 0xff433444);
+            lens.setBackdropSample(heroSample);
+            lens.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            fallback = text(names[mode], 46, selectedInk, true);
+            fallback.setGravity(Gravity.CENTER);
+            lens.addView(fallback, new FrameLayout.LayoutParams(-1, -1));
+            lens.refractForeground(labels, fallback, .91f);
+            addView(lens, new LayoutParams(px(198), px(114), Gravity.CENTER_VERTICAL));
+            positionLens();
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            positionLens();
         }
 
         void moveTo(int next) {
             if (slide != null) slide.cancel();
+            if (!ValueAnimator.areAnimatorsEnabled() || position == next) {
+                position = next;
+                positionLens();
+                return;
+            }
             slide = ValueAnimator.ofFloat(position, next);
-            slide.setDuration(285);
-            slide.setInterpolator(new OvershootInterpolator(1.07f));
+            slide.setDuration(288);
+            slide.setInterpolator(new OvershootInterpolator(.8f));
             slide.addUpdateListener(animator -> {
                 position = (float) animator.getAnimatedValue();
-                updateLabels(Math.round(position));
-                invalidate();
+                positionLens();
             });
             slide.start();
         }
 
-        private void updateLabels(int selected) {
-            for (int index = 0; index < choices.length; index++) {
-                choices[index].setTextColor(index == selected ? INK : Color.WHITE);
-                choices[index].setSelected(index == selected);
+        private void positionLens() {
+            int selected = Math.max(0, Math.min(2, Math.round(position)));
+            if (selected != highlighted) {
+                highlighted = selected;
+                for (int index = 0; index < choices.length; index++) {
+                    choices[index].setTextColor(index == selected ? selectedInk : Color.WHITE);
+                    choices[index].setSelected(index == selected);
+                }
+                fallback.setText(names[selected]);
+                lens.refreshForeground();
             }
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            bounds.set(px(1), px(1), getWidth() - px(1), getHeight() - px(1));
-            drawGlass(canvas, bounds, paint, dragged ? .35f : .27f);
             float step = (getWidth() - px(24)) / 3f;
-            float left = px(12) + position * step;
-            paint.setShader(new RadialGradient(left + step / 2, bounds.top + px(8), px(144),
-                    new int[]{dragged ? 0x48ffffff : 0x2affffff, 0x00ffffff}, null, Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(bounds, bounds.height() / 2, bounds.height() / 2, paint);
-            paint.setShader(null);
-            float inset = dragged ? px(7) : px(12);
-            selection.set(left, inset, left + step, getHeight() - inset);
-            paint.setColor(WHITE);
-            canvas.drawRoundRect(selection, selection.height() / 2f, selection.height() / 2f, paint);
+            lens.setTranslationX(px(12) + position * step);
+            lens.setScaleX(dragged ? 1.045f : 1f);
+            lens.setScaleY(dragged ? 1.13f : 1f);
+            lens.setGesturePressure(step * .5f, getHeight() * .4f, dragged ? .88f : 0);
+            lens.invalidate();
         }
 
-        @Override
-        public boolean onInterceptTouchEvent(MotionEvent event) {
+        @Override protected void onDetachedFromWindow() {
+            if (slide != null) slide.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 pointerDown = event.getX();
                 dragged = false;
@@ -1697,8 +1822,7 @@ final class TransactionEditor {
             return false;
         }
 
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
+        @Override public boolean onTouchEvent(MotionEvent event) {
             if (!dragged) return super.onTouchEvent(event);
             if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
                 dragged = false;
@@ -1710,61 +1834,9 @@ final class TransactionEditor {
             if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                 dragged = false;
                 switchMode(Math.round(position));
-            } else {
-                updateLabels(Math.round(position));
-                invalidate();
-            }
+            } else positionLens();
             return true;
         }
-    }
-
-    private final class GlassButton extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF bounds = new RectF();
-        private final String symbol;
-
-        GlassButton(String symbol) {
-            super(host);
-            this.symbol = symbol;
-            setClickable(true);
-            pressScale(this, .92f);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            bounds.set(px(1), px(1), getWidth() - px(1), getHeight() - px(1));
-            drawGlass(canvas, bounds, paint, .33f);
-            float size = px(60);
-            drawGlyph(canvas, symbol, paint, Color.WHITE, (getWidth() - size) / 2, (getHeight() - size) / 2, size);
-        }
-    }
-
-    private void drawGlass(Canvas canvas, RectF bounds, Paint paint, float translucent) {
-        float radius = bounds.height() / 2;
-        paint.setStyle(Paint.Style.FILL);
-        int colorA = glassTint(hero.top, translucent);
-        int colorB = glassTint(hero.bottom, translucent * .66f);
-        paint.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                colorA, colorB, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(bounds, radius, radius, paint);
-        paint.setShader(new LinearGradient(0, bounds.top, 0, bounds.bottom,
-                new int[]{0xb4ffffff, 0x10ffeded, 0x00ffffff, 0x09ffeded, 0x8ffff6f3},
-                new float[]{0, .075f, .22f, .93f, 1}, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(bounds, radius, radius, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(px(3));
-        paint.setShader(new LinearGradient(0, bounds.top, 0, bounds.bottom, 0xeaffffff, 0x94ffdbe9, Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(bounds, radius, radius, paint);
-        paint.setShader(null);
-        paint.setStyle(Paint.Style.FILL);
-    }
-
-    private int glassTint(int base, float light) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(base, hsv);
-        hsv[1] *= .89f;
-        hsv[2] = Math.min(1f, hsv[2] + light * .55f);
-        return Color.HSVToColor(hsv);
     }
 
     private final class Glyph extends View {
@@ -1971,6 +2043,9 @@ final class TransactionEditor {
                 line(canvas, paint, 6, 8, 7, 21, 17, 21, 18, 8);
                 line(canvas, paint, 10, 11, 10, 17);
                 line(canvas, paint, 14, 11, 14, 17);
+                break;
+            case "dropdown":
+                line(canvas, paint, 5, 9, 12, 16, 19, 9);
                 break;
             case "edit":
                 line(canvas, paint, 3, 21, 4, 16, 17, 3, 21, 7, 8, 20, 3, 21);

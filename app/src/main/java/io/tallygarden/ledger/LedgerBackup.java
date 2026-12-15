@@ -255,6 +255,10 @@ final class LedgerBackup {
                 terms.limit == null ? null : retainAmount(row, "limit", terms.limit));
         if (terms.dueDay != null || previous.dueDay != null) row.put("dueDay", terms.dueDay);
         if (terms.face != null || previous.face != null) row.put("face", terms.face);
+        // Remove cleared selections, but retain unknown codes from a newer backup.
+        if (terms.chip != null || previous.chip != null) row.put("chip", terms.chip);
+        if (terms.network != null || previous.network != null) row.put("network", terms.network);
+        if (terms.title != null || previous.title != null) row.put("cardTitle", terms.title);
     }
 
     private static JSONArray writeRules(List<Ledger.Rule> rules, JSONObject original, JSONObject extension,
@@ -317,11 +321,14 @@ final class LedgerBackup {
 
     private static JSONArray writeEntries(List<Ledger.Entry> entries, JSONObject original, JSONObject extension,
             Map<Long, String> accounts, Map<Long, String> rules) throws JSONException, IOException {
+        Refunds.validateLinks(entries);
+        Map<Long, String> refundSources = new HashMap<>();
         JSONArray rows = new JSONArray();
         Map<Long, List<Ledger.Entry>> transferGroups = new LinkedHashMap<>();
         Set<Long> localIds = new HashSet<>();
         for (Ledger.Entry entry : entries) {
             if (!localIds.add(entry.id)) throw invalid("账本中有重复的流水 ID");
+            if (entry.refundOf != 0) refundSources.put(entry.refundOf, null);
             if (entry.transfer != 0) transferGroups.computeIfAbsent(entry.transfer, id -> new ArrayList<>(2)).add(entry);
         }
         Set<Long> emitted = new HashSet<>();
@@ -349,6 +356,7 @@ final class LedgerBackup {
             boolean edited = savedContext.optBoolean("edited", false) && receiptTextMatches(savedContext, source);
             if (!edited && !sameSourceEntry(row, savedContext, source, account, sub)) row = new JSONObject();
             String external = buildId(row, "txn", source.id, externalIds);
+            if (refundSources.containsKey(source.id)) refundSources.put(source.id, external);
             row.put("id", external).put("accountId", account).put("currency", source.currency)
                     .put("type", source.transfer != 0 ? "transfer" : outflow(source) ? "expense" : "income")
                     .put("amount", retainAbsoluteAmount(row, "amount", source.nativeCents));
@@ -376,6 +384,7 @@ final class LedgerBackup {
             JSONObject metadata = new JSONObject().put("base", source.cents).put("native", source.nativeCents)
                     .put("account", source.accountCents).put("note", source.note)
                     .put("category", source.category).put("date", source.date.toString());
+            if (source.refundOf != 0) metadata.put("refundOf", source.refundOf);
             if (!source.subcategory.isEmpty()) metadata.put("subcategory", source.subcategory);
             if (!source.appName.isEmpty()) {
                 metadata.put("appName", source.appName).put("appIcon", source.appIcon);
@@ -397,6 +406,15 @@ final class LedgerBackup {
             }
             rows.put(row);
             extension.put(external, metadata);
+        }
+        if (!refundSources.isEmpty()) {
+            // The source may come after its refunds, and local SQLite IDs change during restore.
+            for (int index = 0; index < rows.length(); index++) {
+                String id = rows.getJSONObject(index).getString("id");
+                JSONObject data = extension.getJSONObject(id);
+                if (data.has("refundOf")) data.put("refundOf",
+                        reference(refundSources, data.getLong("refundOf"), "退款引用了缺失账单"));
+            }
         }
         if (rows.length() > MAX_TRANSACTIONS) throw invalid("流水条数超过此备份格式的范围");
         return rows;
@@ -539,7 +557,7 @@ final class LedgerBackup {
 
     static Ledger.CardTerms readCardFields(JSONObject row) {
         return new Ledger.CardTerms(cardCode(row, "mark"), cardCode(row, "region"), creditLimit(row), dueDay(row),
-                cardCode(row, "face"));
+                cardCode(row, "face"), cardCode(row, "chip"), cardCode(row, "network"), cardCode(row, "cardTitle"));
     }
 
     private static String cardCode(JSONObject row, String key) {
@@ -648,13 +666,16 @@ final class LedgerBackup {
             Map<String, Ledger.Account> accounts, Map<String, Ledger.Rule> rules, Set<String> debts,
             SourceRates conversion, JsonRows source) throws JSONException, IOException {
         List<Ledger.Entry> entries = new ArrayList<>();
-        Set<String> ids = new HashSet<>();
+        Map<String, Long> ids = new HashMap<>();
+        for (int index = 0; index < txns.length(); index++) {
+            String key = required(txns.getJSONObject(index), "id", 160);
+            if (ids.put(key, index * 2L + 1L) != null) throw invalid("备份中有重复的流水 ID");
+        }
         Set<String> ruleDays = new HashSet<>();
         for (int index = 0; index < txns.length(); index++) {
             JSONObject row = txns.getJSONObject(index);
             boundRow(row, MAX_ROW_BYTES, "流水");
             String external = required(row, "id", 160);
-            if (!ids.add(external)) throw invalid("备份中有重复的流水 ID");
             JSONObject nativeRow = object(nativeRows, external, false);
             boundRow(nativeRow, MAX_ROW_BYTES, "流水附加数据");
             Ledger.Account account = backupAccount(accounts, optional(row, "accountId", 160), "流水引用了缺失账户");
@@ -696,13 +717,15 @@ final class LedgerBackup {
             }
             String debt = optional(row, "debtId", 160);
             if (!debt.isEmpty() && !debts.contains(debt)) throw invalid("还款流水引用了缺失负债");
-            long id = index * 2L + 1L;
+            long id = ids.get(external);
+            String refund = optional(nativeRow, "refundOf", 160);
+            long refundOf = refund.isEmpty() ? 0 : reference(ids, refund, "退款引用了缺失账单");
             long group = transfer ? index + 1L : 0;
             validateApp(nativeRow);
             entries.add(new Ledger.Entry(id, baseAmount, account.id, rule == null ? 0 : rule.id, entryDate,
                     category, memo, time.toLocalTime(), group, nativeAmount, nativeCurrency, effectiveAmount,
                     transfer ? "" : receiptField(nativeRow, "appName"), transfer ? "" : receiptField(nativeRow, "appIcon"),
-                    subcategory));
+                    subcategory, refundOf));
             source.txns.put(Long.toString(id), retainedRow(row, memo, category));
 
             String target = optional(row, "toAccountId", 160);
@@ -729,6 +752,7 @@ final class LedgerBackup {
             entries.add(new Ledger.Entry(id + 1, destinationBase, destination.id, 0, entryDate, category, memo,
                     time.toLocalTime(), group, destinationNative, destinationCurrency, destinationBalance));
         }
+        Refunds.validateLinks(entries);
         return entries;
     }
 

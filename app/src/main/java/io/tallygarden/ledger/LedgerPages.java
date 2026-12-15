@@ -36,7 +36,6 @@ import android.view.ViewTreeObserver;
 import android.view.animation.LinearInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -1282,11 +1281,10 @@ final class LedgerPages {
             shortfallInBase = shortfallInBase.add(rate.multiply(BigDecimal.valueOf(shortfall.amount)));
             deficitCount++;
         }
-        WalletNetAssets assets = projection.netAssets(accounts, debtRecords, rates, base);
-        long net = assets.cents;
+        WalletTotals totals = new WalletTotals(accounts, balances, debtRecords, code -> rates.relative(code, base));
+        WalletTotals.Metric initial = WalletTotals.Metric.restore(preferences.getString("wallet-total", ""));
         long deficitAmount = shortfallInBase.setScale(0, java.math.RoundingMode.HALF_EVEN).longValue();
         final int deficits = deficitCount;
-        final int missingRates = assets.missingRates;
 
         LinearLayout header = column();
         pad(header, 24, 0, 20, 0);
@@ -1318,7 +1316,8 @@ final class LedgerPages {
             activeDetails[0].build(detail);
         };
         LinearLayout label = row();
-        LinearLayout visible = walletChip("净资产", null, 16, MUTED, Color.TRANSPARENT, 0, false);
+        LinearLayout visible = walletChip(initial.label, null, 16, MUTED, Color.TRANSPARENT, 0, false);
+        TextView metricLabel = (TextView) visible.getChildAt(0);
         WalletArtwork.Icon eye = new WalletArtwork.Icon(context, "eye", ThemeColors.text(context, MUTED), .98f, false);
         LinearLayout.LayoutParams eyeSize = new LinearLayout.LayoutParams(dp(17), dp(17));
         eyeSize.leftMargin = dp(8);
@@ -1334,11 +1333,13 @@ final class LedgerPages {
         TextView netValue = largeAmount(0, 41, INK, base);
         netValue.setTypeface(ReferenceAssets.numbers(context, 900));
         netValue.setGravity(Gravity.CENTER_VERTICAL);
-        netValue.addOnAttachStateChangeListener(new WalletTotalOnReturn(netValue, net, base, preferences));
+        WalletTotalOnReturn counter = new WalletTotalOnReturn(netValue, totals.value(initial), base, preferences);
+        netValue.addOnAttachStateChangeListener(counter);
         int filmInk = ThemeColors.dark(context) ? 0xff858b96 : 0xff9a9fa9;
         LinearLayout prompt = walletChip("滑动撕膜查看", "film", 14, filmInk, Color.TRANSPARENT, 0, false);
         ((LinearLayout.LayoutParams) prompt.getChildAt(0).getLayoutParams()).rightMargin = dp(9);
-        WalletTotalFilm netAmount = new WalletTotalFilm(netValue, amountLabel(net, base), prompt, false);
+        WalletTotalFilm netAmount = new WalletTotalFilm(netValue, amountLabel(totals.value(initial), base), prompt, false);
+        netAmount.metric = initial;
         amount.addView(netAmount, new LinearLayout.LayoutParams(0, dp(57), 1));
         String unit = "按" + ExchangeRates.currencyName(base) + "算";
         LinearLayout mode = walletChip(unit, null, 14, MUTED,
@@ -1373,15 +1374,38 @@ final class LedgerPages {
             stack.restoreFilm();
         });
         netAmount.onChange = () -> {
+            WalletTotals.Metric metric = netAmount.metric;
             boolean global = ThemeColors.hidden(context);
             boolean hide = global || preferences.getBoolean("wallet-hidden", false) && !netAmount.peeled;
             boolean cover = hide && !global && WalletArtwork.Film.enabled(context);
+            metricLabel.setText(metric.label);
+            counter.setTotal(totals.value(metric));
+            netAmount.revealed = amountLabel(totals.value(metric), base);
             netAmount.display(cover, hide ? maskedNet : netAmount.revealed);
-            visible.setContentDescription(global ? "已藏起全部金额" : hide ? "显示净资产" : "隐藏净资产");
+            visible.setContentDescription(global ? "已藏起全部金额" : (hide ? "显示" : "隐藏") + metric.label);
+            netValue.setContentDescription(metric.label + (hide ? "已隐藏" : " " + netAmount.revealed)
+                    + "，点按切换到" + metric.next().label);
+            netValue.setClickable(!cover);
             eye.setAlternate(hide);
-            count.setText(walletTotalsLine(deficits, deficitAmount, missingRates, base, hide));
+            count.setText(walletTotalsLine(deficits, deficitAmount, totals.missing(metric), base, hide));
             updateRestore.run();
         };
+        netValue.setOnClickListener(view -> {
+            if (netAmount.sealed) return;
+            netAmount.metric = netAmount.metric.next();
+            preferences.edit().putString("wallet-total", netAmount.metric.name()).apply();
+            netAmount.onChange.run();
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                for (View field : new View[]{metricLabel, netValue}) {
+                    field.animate().cancel();
+                    field.setTranslationY(dp(6));
+                    field.setAlpha(.35f);
+                    field.animate().translationY(0).alpha(1f).setDuration(215)
+                            .setInterpolator(new PathInterpolator(.18f, .78f, .25f, 1f)).start();
+                }
+            }
+            refractionRefresh.run();
+        });
         bindWalletPress(mode, () -> BaseCurrencySheet.show((Activity) context, base, code -> {
             if (code.equals(base)) return;
             ThemeColors.settings(context).edit().putString(ReplicaSettings.BASE_CURRENCY, code).apply();
@@ -1596,7 +1620,8 @@ final class LedgerPages {
     static final class WalletTotalFilm extends PeelSurface {
         private final FrameLayout cover = new FrameLayout(getContext());
         private final Path coveredArea = new Path();
-        private final CharSequence revealed;
+        private CharSequence revealed;
+        private WalletTotals.Metric metric = WalletTotals.Metric.NET;
         private final TextView amount;
         private CharSequence restingText;
         private boolean sealed;
@@ -1639,7 +1664,7 @@ final class LedgerPages {
             amount.setImportantForAccessibility(covered ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             cover.setVisibility(covered ? VISIBLE : INVISIBLE);
             setClickable(covered);
-            setContentDescription(covered ? "撕膜查看净资产" : null);
+            setContentDescription(covered ? "撕膜查看" + metric.label : null);
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
@@ -1723,7 +1748,7 @@ final class LedgerPages {
     private final class WalletTotalOnReturn implements View.OnAttachStateChangeListener, ViewTreeObserver.OnScrollChangedListener {
         private static final int COUNT_MS = 470;
         private final TextView amount;
-        private final long total;
+        private long total;
         private final String currency;
         private final SharedPreferences preferences;
         private final PathInterpolator countCurve = new PathInterpolator(.02f, 1f, 0f, 1f);
@@ -1739,6 +1764,11 @@ final class LedgerPages {
             this.total = total;
             this.currency = currency;
             this.preferences = preferences;
+        }
+
+        void setTotal(long value) {
+            amount.removeCallbacks(countFrame);
+            total = value;
         }
 
         @Override public void onViewAttachedToWindow(View view) {
@@ -1856,7 +1886,7 @@ final class LedgerPages {
 
     private CharSequence walletTotalsLine(int deficits, long debt, int incomplete, String currency, boolean hidden) {
         String detail = accounts.size() + " 个账户";
-        if (incomplete > 0) detail += " · " + incomplete + " 个账户缺汇率";
+        if (incomplete > 0) detail += " · " + incomplete + " 项缺汇率";
         if (deficits <= 0) return detail;
         detail += " · " + deficits + " 张扣账单不够";
         if (hidden) return detail;
@@ -1907,35 +1937,6 @@ final class LedgerPages {
             }
         }
 
-        WalletNetAssets netAssets(List<Ledger.Account> accounts, List<DebtPages.Debt> debts,
-                                  ExchangeRates rates, String currency) {
-            BigDecimal net = BigDecimal.ZERO;
-            int missingRates = 0;
-            for (Ledger.Account account : accounts) {
-                if (!account.trackBalance) continue;
-                BigDecimal rate = rates.relative(account.currency, currency);
-                if (rate == null) missingRates++;
-                else net = net.add(rate.multiply(BigDecimal.valueOf(balances.getOrDefault(account.id, 0L))));
-            }
-            for (DebtPages.Debt debt : debts) {
-                long owed = debt.remaining();
-                if (owed == 0) continue;
-                BigDecimal rate = rates.relative(debt.currency, currency);
-                if (rate == null) missingRates++;
-                else net = net.subtract(rate.multiply(BigDecimal.valueOf(owed)));
-            }
-            return new WalletNetAssets(net.setScale(0, java.math.RoundingMode.HALF_EVEN).longValue(), missingRates);
-        }
-    }
-
-    static final class WalletNetAssets {
-        final long cents;
-        final int missingRates;
-
-        WalletNetAssets(long cents, int missingRates) {
-            this.cents = cents;
-            this.missingRates = missingRates;
-        }
     }
 
     static final class PendingBalance {
@@ -2232,7 +2233,6 @@ final class LedgerPages {
         private final WalletArtwork.Card material;
         private final WalletArtwork.Icon balanceEye;
         private final LinearLayout nameRow, balanceLabel, peelHint, readout;
-        private final View badge;
         private final FrameLayout information, balanceValue;
         private final TextView name, amount, equivalentAmount, shortageLabel, creditStatus;
         private final boolean tracksBalance;
@@ -2267,21 +2267,22 @@ final class LedgerPages {
             peelProgress = filmEnabled && !peeled ? 0f : 1f;
             boolean dark = ThemeColors.dark(context);
             CardFace face = CardFace.of(account);
-            printedBank = face != null && face.image != 0;
+            printedBank = face != null;
             WalletArtwork.Palette palette = face == null ? WalletArtwork.palette(account.name, account.icon, index,
                     account.color, account.colorEnd, account.darkText, dark) : WalletArtwork.printed(face);
             boolean pale = palette.darkText;
             int foreground = pale ? 0xff262d42 : Color.WHITE;
             int soft = pale ? (printedBank ? 0xff374666 : 0xff657185) : 0xedffffff;
-            int radius = dp(printedBank ? 20 : 30);
+            int radius = dp(13);
             edgeSpace = dp(16);
             setClipChildren(false);
             setClipToPadding(false);
             WalletArtwork.shadow(this, radius, edgeSpace, dp(14), dark ? Color.BLACK : palette.surface[1]);
 
             material = new WalletArtwork.Card(context, palette, radius, edgeSpace);
-            material.setPrint(face, CardPrint.Mode.WALLET);
+            material.setPrint(face, CardPrint.Mode.STACK);
             material.setClassicBank(account.type);
+            material.setDecorations(account.cardTerms.chip, account.cardTerms.network);
             addView(material, new LayoutParams(-1, -1));
 
             LinearLayout body = column();
@@ -2290,12 +2291,15 @@ final class LedgerPages {
             bodyLayout.rightMargin = edgeSpace;
             addView(body, bodyLayout);
             nameRow = row();
-            badge = accountBadge(account);
-            nameRow.addView(badge, new LinearLayout.LayoutParams(dp(37), dp(37)));
-            name = walletLabel(account.name, 20, foreground, 700);
-            pad(name, 11, 0, 4, 0);
+            int side = dp(32);
+            nameRow.addView(WalletArtwork.cardBadge(context, account.icon, account.name, side),
+                    new LinearLayout.LayoutParams(side, side));
+            String cardTitle = account.cardTerms.displayTitle(account.name);
+            name = walletLabel(cardTitle, 20, foreground, 700);
+            pad(name, 9, 0, 5, 0);
             name.setSingleLine();
             name.setEllipsize(TextUtils.TruncateAt.END);
+            matchOneLine(name, 13, 20);
             nameRow.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
             TextView annotation = walletLabel(walletAnnotation(account), 15, soft, 400);
             annotation.setSingleLine();
@@ -2328,21 +2332,16 @@ final class LedgerPages {
                 bindWalletPress(balanceLabel, this::changeBalanceVisibility);
             }
             LinearLayout.LayoutParams balanceLayout = new LinearLayout.LayoutParams(-2, dp(18));
-            if (printedBank) {
-                // Leave the top half to the issuer's wordmark and chip.
+            if (!cardTitle.equals(account.name)) {
+                // A custom issuer heading never replaces the account's identity in the ledger.
                 LinearLayout identity = row();
-                TextView customName = walletLabel(account.name, 16, foreground, 700);
-                customName.setSingleLine();
-                customName.setEllipsize(TextUtils.TruncateAt.END);
-                identity.addView(customName, new LinearLayout.LayoutParams(0, -2, 1));
-                TextView tail = walletLabel(walletAnnotation(account), 13, soft, 500);
-                tail.setSingleLine();
-                tail.setMaxWidth(dp(105));
-                tail.setEllipsize(TextUtils.TruncateAt.END);
-                pad(tail, 5, 0, 12, 0);
-                identity.addView(tail);
+                TextView alias = walletLabel(account.name, 14, foreground, 600);
+                alias.setSingleLine();
+                alias.setEllipsize(TextUtils.TruncateAt.END);
+                pad(alias, 0, 0, 10, 0);
+                identity.addView(alias, new LinearLayout.LayoutParams(0, -2, 1));
                 identity.addView(balanceLabel, balanceLayout);
-                add(details, identity, 0, 21);
+                add(details, identity, 0, 18);
             } else {
                 details.addView(balanceLabel, balanceLayout);
             }
@@ -2435,27 +2434,21 @@ final class LedgerPages {
             pad(upcoming, 7, 0, 0, 0);
             footer.addView(upcoming, new LinearLayout.LayoutParams(0, -2, 1));
             add(details, footer, printedBank ? 1 : 8, 30);
-            if (printedBank && (face.rightMark() || face == CardFace.WORLD)) {
-                // Some issuers print their network on the left. Keep that corner clear.
+            if (account.cardTerms.network != null) {
+                // Leave the bottom right corner free for the optional payment network.
                 information.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-                    int reserve = Math.round((r - l) * .26f);
-                    int left = face == CardFace.WORLD ? reserve : 0;
-                    int right = face.rightMark() ? reserve : 0;
-                    footer.setPadding(left, 0, right, 0);
-                    balanceValue.setPadding(left, 0, right, 0);
+                    int reserve = Math.min(dp(65), Math.round((r - l) * .22f));
+                    footer.setPadding(0, 0, reserve, 0);
+                    balanceValue.setPadding(0, 0, reserve, 0);
                 });
-            }
-            if (face == null && account.cardTerms.mark != null) {
-                LayoutParams markLayout = new LayoutParams(dp(45), dp(28), Gravity.TOP | Gravity.END);
-                markLayout.topMargin = -dp(8);
-                information.addView(WalletArtwork.cardMark(context, account.cardTerms.mark), markLayout);
             }
 
             film = new WalletArtwork.Film(context, radius, edgeSpace, palette);
             material.setFilm(film);
             addView(film, new LayoutParams(-1, -1));
             updateBalance();
-            setContentDescription(account.name + "，" + walletAnnotation(account));
+            setContentDescription((cardTitle.equals(account.name) ? "" : cardTitle + "，")
+                    + account.name + "，" + walletAnnotation(account));
             setOnClickListener(view -> toggle.run());
         }
 
@@ -2477,6 +2470,7 @@ final class LedgerPages {
                 fullCard = full;
                 setSelected(selected);
                 material.setFocusedShadow(selected);
+                material.setFullPrint(full);
                 updateBalance();
             }
             outgoingReadoutAlpha = !full && outgoingReadout ? information.getAlpha() : 1f;
@@ -2504,19 +2498,6 @@ final class LedgerPages {
             setElevation(dp(focusedCard ? 17 : 10) * (1 - .88f * value));
             material.setStackAppearance(value, overlapped);
             film.setStackAppearance(value, overlapped);
-            if (printedBank) {
-                nameRow.setAlpha(Math.max(value, overlapped));
-                nameRow.setImportantForAccessibility(nameRow.getAlpha() == 0f
-                        ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-            }
-            int diameter = dp(37 - 3 * value);
-            LinearLayout.LayoutParams badgeParams = (LinearLayout.LayoutParams) badge.getLayoutParams();
-            if (diameter != badgeParams.width) {
-                badgeParams.width = diameter;
-                badgeParams.height = diameter;
-                badge.setLayoutParams(badgeParams);
-            }
-            setTextSize(name, 20 - value);
         }
 
         private void updateBalance() {
@@ -2632,68 +2613,6 @@ final class LedgerPages {
 
     private static String shortDate(LocalDate date) {
         return date.getMonthValue() + "月" + date.getDayOfMonth() + "日";
-    }
-
-    private View accountBadge(Ledger.Account account) {
-        String icon = account.icon.isEmpty() ? account.name : account.icon;
-        if (!icon.startsWith("content:")) {
-            android.graphics.Bitmap exact = ReferenceAssets.brand(context, icon);
-            if (exact != null) return new View(context) {
-                private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-                private final Path window = new Path();
-                private final RectF image = new RectF();
-
-                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-                    float radius = Math.min(w, h) * .5f;
-                    float rim = radius * .14f;
-                    window.rewind();
-                    window.addCircle(w / 2f, h / 2f, radius - rim, Path.Direction.CW);
-                    image.set(rim, rim, w - rim, h - rim);
-                }
-
-                @Override protected void onDraw(Canvas canvas) {
-                    paint.setColor(Color.WHITE);
-                    canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, Math.min(getWidth(), getHeight()) * .5f, paint);
-                    int state = canvas.save();
-                    canvas.clipPath(window);
-                    canvas.drawBitmap(exact, null, image, paint);
-                    canvas.restoreToCount(state);
-                }
-            };
-            String brand;
-            switch (icon) {
-                case "cmb":
-                case "招商银行": brand = "招商银行"; break;
-                case "icbc":
-                case "工行信用卡": brand = "工行信用卡"; break;
-                case "alipay":
-                case "支付宝": brand = "支付宝"; break;
-                case "wechat":
-                case "微信": brand = "微信"; break;
-                case "plasma":
-                case "Plasma 卡": brand = "Plasma"; break;
-                case "appstore":
-                case "美国区":
-                case "土耳其区": brand = "美国区"; break;
-                default: return new MerchantBadge(icon);
-            }
-            ImageView badge = new ImageView(context);
-            badge.setBackground(shape(Color.WHITE, 40));
-            pad(badge, 3, 3, 3, 3);
-            badge.setImageDrawable(new TransactionEditor.AccountDrawable(brand));
-            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            return badge;
-        }
-
-        ImageView photo = new ImageView(context);
-        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        photo.setBackground(shape(Color.WHITE, 40));
-        photo.setClipToOutline(true);
-        photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        Bitmap image = WalletArtwork.accountPhoto(context, icon, dp(58));
-        if (image == null) return new MerchantBadge(account.name);
-        photo.setImageBitmap(image);
-        return photo;
     }
 
     private String walletAnnotation(Ledger.Account account) {

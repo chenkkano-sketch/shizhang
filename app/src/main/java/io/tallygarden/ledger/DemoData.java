@@ -13,11 +13,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 
-/** Stock examples transcribed from the authorized reference workbook, with user-created rows removed. */
+/** Rebase the bundled fictional workbook only when a fresh set of examples is requested. */
 final class DemoData {
     private static final String ASSET = "demo-ledger.json";
     private static final LocalDate REFERENCE_DAY = LocalDate.of(2026, 12, 12);
@@ -27,7 +28,6 @@ final class DemoData {
 
     static LedgerBackup.Snapshot load(Context context, ExchangeRates rates, LocalDate today) throws IOException {
         try (InputStream source = context.getAssets().open(ASSET)) {
-            if (REFERENCE_DAY.equals(today)) return LedgerBackup.read(source, rates);
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[8192];
             for (int read; (read = source.read(buffer)) != -1;) bytes.write(buffer, 0, read);
@@ -41,6 +41,10 @@ final class DemoData {
     }
 
     static String forDate(String source, LocalDate today) throws IOException {
+        return forDate(source, today, LocalTime.now());
+    }
+
+    static String forDate(String source, LocalDate today, LocalTime now) throws IOException {
         try {
             JSONObject book = new JSONObject(source);
             long months = ChronoUnit.MONTHS.between(REFERENCE_MONTH, YearMonth.from(today));
@@ -48,19 +52,35 @@ final class DemoData {
             LocalDate newestCreation = today.minusDays(1);
             YearMonth previousSample = REFERENCE_MONTH.minusMonths(1);
             JSONArray rows = book.getJSONArray("txns");
-            JSONArray dated = new JSONArray();
+            JSONObject extension = book.optJSONObject("_shizhang");
+            DatedRows dated = new DatedRows(extension == null ? null : extension.optJSONObject("txns"));
+            int latestSecond = now.toSecondOfDay();
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.getJSONObject(i);
                 LocalDate day = date(row.getString("time"));
                 String id = row.getString("id");
+                // Today's examples are in reverse chronological order. Keep them on the actual
+                // launch date, including Feb 29 and the 31st, without showing a future time.
+                if (day.equals(REFERENCE_DAY)) {
+                    int second = Math.min(latestSecond, LocalTime.parse(row.getString("time").substring(11)).toSecondOfDay());
+                    latestSecond = Math.max(0, second - 60);
+                    String stamp = today.atTime(LocalTime.ofSecondOfDay(second)).format(DateTimeFormatter.ISO_LOCAL_DATE_TIME);
+                    row.put("time", stamp).put("createdAt", stamp);
+                    dated.add(row, today);
+                    continue;
+                }
                 appendTransaction(dated, row, day, newestCreation, months);
                 // Extend the current month's unsampled days with the closest complete month's daily examples.
-                if (today.isAfter(firstUnsampled) && id.startsWith("d-")
-                        && YearMonth.from(day).equals(previousSample) && day.getDayOfMonth() >= firstUnsampled.getDayOfMonth()) {
+                boolean extend = today.isAfter(firstUnsampled) && YearMonth.from(day).equals(previousSample)
+                        && day.getDayOfMonth() >= firstUnsampled.getDayOfMonth();
+                // A source month with 30 days may become a 31-day month after shifting.
+                boolean missingLastDay = day.getDayOfMonth() == 31 && day.plusMonths(1).getDayOfMonth() != 31;
+                if (id.startsWith("d-") && (extend || missingLastDay)) {
                     appendTransaction(dated, row, day, newestCreation, months + 1);
                 }
             }
-            book.put("txns", dated);
+            book.put("txns", dated.rows);
+            if (extension != null) extension.put("txns", dated.details);
             shiftDates(book, months, newestCreation, "since");
             JSONArray rules = book.getJSONArray("subs");
             for (int i = 0; i < rules.length(); i++) {
@@ -78,21 +98,39 @@ final class DemoData {
         }
     }
 
-    private static void appendTransaction(JSONArray target, JSONObject source, LocalDate original,
+    private static final class DatedRows {
+        final JSONArray rows = new JSONArray();
+        final JSONObject details = new JSONObject();
+        final JSONObject originalDetails;
+
+        DatedRows(JSONObject originalDetails) {
+            this.originalDetails = originalDetails;
+        }
+
+        void add(JSONObject row, LocalDate day) throws JSONException {
+            String id = row.getString("id");
+            String dateId = DateTimeFormatter.BASIC_ISO_DATE.format(day);
+            String datedId = id.startsWith("d-") ? "d-" + dateId + id.substring(10) : id.substring(0, id.length() - 8) + dateId;
+            row.put("id", datedId);
+            rows.put(row);
+            // Subcategories use the external transaction ID, which changes with the date.
+            if (originalDetails != null && originalDetails.has(id)) details.put(datedId, originalDetails.get(id));
+        }
+    }
+
+    private static void appendTransaction(DatedRows target, JSONObject source, LocalDate original,
                                           LocalDate newestCreation, long months) throws JSONException {
         String id = source.getString("id");
         boolean daily = id.startsWith("d-");
         LocalDate day = original.plusMonths(months);
         if (day.isAfter(newestCreation) || (daily && day.getDayOfMonth() != original.getDayOfMonth())) return;
         if (months == 0 && !date(source.getString("createdAt")).isAfter(newestCreation)) {
-            target.put(source);
+            target.add(source, day);
             return;
         }
         JSONObject row = new JSONObject(source.toString());
-        String dateId = DateTimeFormatter.BASIC_ISO_DATE.format(day);
-        row.put("id", daily ? "d-" + dateId + id.substring(10) : id.substring(0, id.length() - 8) + dateId);
         shiftDates(row, months, newestCreation, "time", "createdAt", "chargeDate");
-        target.put(row);
+        target.add(row, day);
     }
 
     private static void shiftAnchor(JSONObject rule, long months) throws JSONException {

@@ -31,7 +31,6 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.ScrollView;
 
@@ -130,8 +129,10 @@ final class OverviewHero extends View {
     private final ExchangeRates rates;
     private final String baseCurrency;
     private final CashDeck cash;
-    private ValueAnimator entrance, legendAnimator;
-    private float entryProgress = 1, labelProgress;
+    private final int drawerClearance;
+    private int cashTravel, cashExpansion;
+    private ValueAnimator entrance, legendAnimator, cashSheen;
+    private float entryProgress = 1, labelProgress, shineProgress;
     private boolean numericLegend, entered;
     private Consumer<LocalDate> onTicketClick;
     private Consumer<LocalDate> onDatePreview;
@@ -159,9 +160,10 @@ final class OverviewHero extends View {
     private boolean suppressTicketClick;
     private final Runnable showTicketPress = () -> animatePress(true);
 
-    OverviewHero(Context context, LocalDate date, List<Ledger.Entry> entries, JSONObject originalTransactions,
+    OverviewHero(Context context, int drawerClearance, LocalDate date, List<Ledger.Entry> entries, JSONObject originalTransactions,
             List<Ledger.Occurrence> projections, BiConsumer<OverviewHero, LocalDate> onDateChanged) {
         super(context);
+        this.drawerClearance = drawerClearance;
         this.originalTransactions = originalTransactions;
         this.onDateChanged = onDateChanged;
         dark = ThemeColors.dark(context);
@@ -222,6 +224,10 @@ final class OverviewHero extends View {
 
     boolean lightCashBackground() {
         return cash != null && !dark;
+    }
+
+    boolean showsCash() {
+        return cash != null;
     }
 
     boolean canReuse(LocalDate date, LocalDate currentDay) {
@@ -302,7 +308,37 @@ final class OverviewHero extends View {
         int desiredWidth = getResources().getDisplayMetrics().widthPixels;
         int width = resolveSize(desiredWidth, widthMeasureSpec);
         int height = topInteractionInset + Math.round(width * HEIGHT / WIDTH);
+        cashTravel = 0;
+        if (cash != null && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            int available = MeasureSpec.getSize(heightMeasureSpec) - drawerClearance;
+            // Very short windows (landscape, split screen) need the full height for legibility.
+            if (available >= Math.round(276 * getResources().getDisplayMetrics().density)) {
+                cashTravel = OverviewDrawer.cashTravel(available, height);
+                height = available;
+            }
+        }
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec));
+    }
+
+    int cashTravel() {
+        return cashTravel;
+    }
+
+    void setDrawerScroll(int y) {
+        int expansion = Math.max(0, cashTravel - y);
+        if (cashExpansion == expansion) return;
+        cashExpansion = expansion;
+        invalidate();
+    }
+
+    float cashReveal() {
+        return cashTravel == 0 ? 0f : (float) cashExpansion / cashTravel;
+    }
+
+    // The ruler keeps its hit area. Only the legend and caption use the reduced text scale.
+    private float contentY(float y) {
+        return (y - topInteractionInset - cashExpansion) * HEIGHT
+                / Math.max(1, getHeight() - topInteractionInset - cashTravel);
     }
 
     // The deck is measured before the scroll layer. Leave an unpainted hit area over its
@@ -376,14 +412,23 @@ final class OverviewHero extends View {
         if (getWidth() <= 0 || getHeight() <= topInteractionInset) return;
         int save = canvas.save();
         canvas.translate(0, topInteractionInset);
-        canvas.scale(getWidth() / WIDTH, (getHeight() - topInteractionInset) / HEIGHT);
-        if (cash != null) drawCash(canvas);
-        else drawDeck(canvas);
+        float scaleY = (getHeight() - topInteractionInset - cashTravel) / HEIGHT;
+        if (cash != null) {
+            int pile = canvas.save();
+            // Scale the artwork uniformly so coins stay round even on short phones.
+            canvas.translate((getWidth() - WIDTH * scaleY) * .5f, 0);
+            canvas.scale(scaleY, scaleY);
+            drawCash(canvas, cashExpansion / scaleY, getWidth() / scaleY);
+            canvas.restoreToCount(pile);
+            canvas.translate(0, cashExpansion);
+        }
+        canvas.scale(getWidth() / WIDTH, scaleY);
+        if (cash == null) drawDeck(canvas);
         drawRuler(canvas, dateAt(datePosition));
         canvas.restoreToCount(save);
     }
 
-    private void drawCash(Canvas canvas) {
+    private void drawCash(Canvas canvas, float extra, float viewport) {
         float center = deckPosition(datePosition);
         int left = Math.max(0, (int) Math.floor(center));
         int right = Math.min(receiptDays.size() - 1, (int) Math.ceil(center));
@@ -392,11 +437,11 @@ final class OverviewHero extends View {
             if (Math.abs(offset) >= .99f) continue;
             CashDeck.Page page = receipt(receiptDays.get(slot)).cashPage;
             if (page != null) {
-                cash.draw(canvas, page, offset, ticketPress, entryProgress, labelProgress);
+                cash.draw(canvas, page, offset, shineProgress, entryProgress, labelProgress, extra, cashReveal(), viewport);
             } else {
                 // No money to depict. Keep the original empty-day action or exact sub-coin receipt.
                 int save = canvas.save();
-                canvas.translate(offset * 965, 0);
+                canvas.translate(offset * 965, extra * .5f);
                 canvas.rotate(offset * 9, CENTER, DECK_PIVOT);
                 drawDeckCard(canvas, slot, 0);
                 canvas.restoreToCount(save);
@@ -599,7 +644,7 @@ final class OverviewHero extends View {
                     : Integer.toString(labelDate.getDayOfMonth());
             Typeface rulerTypeface = labelDate.getDayOfMonth() == 1 ? regular
                     : (selected ? rulerSelected : rulerRegular);
-            setText(43, rulerTypeface, rulerColor((selected ? 1 : .93f) * opacity));
+            setText(43 - 5 * cashReveal(), rulerTypeface, rulerColor((selected ? 1 : .93f) * opacity));
             canvas.drawText(caption, x, 868, paint);
             if (date == today) {
                 paint.setStyle(Paint.Style.STROKE);
@@ -822,7 +867,7 @@ final class OverviewHero extends View {
     private boolean handleGesture(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                float area = (event.getY() - topInteractionInset) * HEIGHT / Math.max(1, getHeight() - topInteractionInset);
+                float area = contentY(event.getY());
                 if (area > HEIGHT - 4) return false;
                 cancelTouchDay = settle == null ? selectedDate.toEpochDay() : nearestDay(datePosition);
                 rulerTouch = area >= RULER_TOP - 20;
@@ -836,7 +881,9 @@ final class OverviewHero extends View {
                 downDeckPosition = deckPosition(datePosition);
                 dragging = false;
                 if (!rulerTouch && !suppressTicketClick) {
-                    if (cash != null) animatePress(true);
+                    if (hasLegend()) {
+                        if (CashDeck.labelY(area, cashReveal()) < 416) shineCash();
+                    }
                     else postDelayed(showTicketPress, ViewConfiguration.getTapTimeout());
                 }
                 velocity = VelocityTracker.obtain();
@@ -855,6 +902,7 @@ final class OverviewHero extends View {
                         cancelSettle();
                     }
                     dragging = true;
+                    stopShine();
                     animatePress(false);
                 }
                 if (dragging) {
@@ -892,6 +940,7 @@ final class OverviewHero extends View {
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 if (activePointer == MotionEvent.INVALID_POINTER_ID) return false;
+                stopShine();
                 releaseTouch();
                 if (cancelTouchDay != selectedDate.toEpochDay() || datePosition != positionOf(cancelTouchDay)) {
                     animateTo(cancelTouchDay);
@@ -914,7 +963,7 @@ final class OverviewHero extends View {
 
     private boolean handleCashTap() {
         if (!hasLegend()) return false;
-        float y = (downY - topInteractionInset) * HEIGHT / Math.max(1, getHeight() - topInteractionInset);
+        float y = CashDeck.labelY(contentY(downY), cashReveal());
         if (y >= 416 && y < 535) {
             toggleLegend();
             return true;
@@ -958,6 +1007,27 @@ final class OverviewHero extends View {
         legendAnimator.start();
     }
 
+    private void shineCash() {
+        stopShine();
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        cashSheen = ValueAnimator.ofFloat(0, 1);
+        cashSheen.setDuration(510);
+        cashSheen.setInterpolator(null);
+        cashSheen.addUpdateListener(frame -> {
+            shineProgress = (float) frame.getAnimatedValue();
+            invalidate();
+        });
+        cashSheen.start();
+    }
+
+    private void stopShine() {
+        if (cashSheen == null) return;
+        cashSheen.cancel();
+        cashSheen = null;
+        shineProgress = 0;
+        invalidate();
+    }
+
     private void animatePress(boolean pressed) {
         if (!pressed) removeCallbacks(showTicketPress);
         float target = pressed ? 1f : 0f;
@@ -969,8 +1039,8 @@ final class OverviewHero extends View {
             return;
         }
         pressAnimator = ValueAnimator.ofFloat(ticketPress, target);
-        pressAnimator.setDuration(pressed ? 95 : cash == null ? 175 : 330);
-        pressAnimator.setInterpolator(cash != null && !pressed ? new OvershootInterpolator(1.6f) : DRAG_SETTLE);
+        pressAnimator.setDuration(pressed ? 95 : 175);
+        pressAnimator.setInterpolator(DRAG_SETTLE);
         pressAnimator.addUpdateListener(frame -> {
             ticketPress = (float) frame.getAnimatedValue();
             invalidate();
@@ -1279,6 +1349,7 @@ final class OverviewHero extends View {
     @Override
     protected void onDetachedFromWindow() {
         cancelSettle();
+        stopShine();
         releaseTouch();
         if (entrance != null) entrance.cancel();
         if (legendAnimator != null) legendAnimator.cancel();

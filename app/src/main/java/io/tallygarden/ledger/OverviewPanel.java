@@ -16,7 +16,6 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -36,6 +35,7 @@ import java.util.Set;
 
 final class OverviewPanel extends LinearLayout {
     static final int DRAWER_RADIUS_DP = 34;
+    static final int CASH_HANDLE_DP = 44;
     private static final int INK = 0xff1b1b1e, MUTED = 0xff66676e, BLUE = 0xff0964e8, GREEN = 0xff147b38;
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
@@ -43,6 +43,7 @@ final class OverviewPanel extends LinearLayout {
     private int drawerTint;
     private GradientDrawable drawerBackground;
     private int pinnedOffset;
+    private float bodyAlpha = 1f;
     private final ExchangeRates rates;
     private final String baseCurrency;
 
@@ -64,7 +65,7 @@ final class OverviewPanel extends LinearLayout {
         void addBill();
     }
 
-    OverviewPanel(Context context, boolean demo, int tint, long budget, List<Ledger.Entry> entries,
+    OverviewPanel(Context context, boolean demo, boolean cash, int tint, long budget, List<Ledger.Entry> entries,
             List<Ledger.Account> accounts, List<Ledger.Rule> rules, List<DebtPages.Debt> debts,
             JSONObject originalTransactions, Actions actions) {
         super(context);
@@ -92,7 +93,7 @@ final class OverviewPanel extends LinearLayout {
         handleZone.addView(handle, new LayoutParams(dp(38), dp(5)));
         handleZone.setContentDescription("展开或收起概览");
         handleZone.setOnClickListener(v -> actions.toggleDrawer());
-        addView(handleZone, new LayoutParams(-1, dp(26)));
+        addView(handleZone, new LayoutParams(-1, dp(cash ? CASH_HANDLE_DP : 26)));
 
         if (demo) addDemoBanner(actions);
         addTotals(month, cashflow, demo, actions);
@@ -396,6 +397,19 @@ final class OverviewPanel extends LinearLayout {
         invalidate();
     }
 
+    // Leave only the handle when the drawer reaches the floating navigation bar.
+    void setCashReveal(int y, int travel) {
+        float alpha = travel == 0 ? 1f : Math.min(1f, y / (float) Math.min(dp(60), travel));
+        if (alpha == bodyAlpha) return;
+        bodyAlpha = alpha;
+        getChildAt(0).setContentDescription(alpha == 0f ? "展开概览" : "展开或收起概览");
+        for (int i = 1; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            child.setAlpha(alpha);
+            child.setVisibility(alpha == 0f ? INVISIBLE : VISIBLE);
+        }
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         if (drawerBackground == null) return;
         int save = canvas.save();
@@ -511,7 +525,7 @@ final class OverviewPanel extends LinearLayout {
         }
         int ink = pale ? 0xff2c3850 : Color.WHITE;
         int soft = pale ? 0xff647287 : 0xf1ffffff;
-        int radius = dp(25);
+        int radius = dp(12);
         AccountHighlight highlight = new AccountHighlight(context, account.id, display, palette, radius);
         highlight.artwork.setPrint(face, CardPrint.Mode.OVERVIEW);
         highlight.setOnClickListener(v -> actions.wallet(account.id));
@@ -521,20 +535,12 @@ final class OverviewPanel extends LinearLayout {
         pad(content, 14, 14, 20, 12);
         highlight.addView(content, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout identity = line();
-        ImageView emblem = new ImageView(context);
-        GradientDrawable emblemRim = new GradientDrawable();
-        emblemRim.setColor(pale ? 0xffd9e8fc : Color.WHITE);
-        emblemRim.setCornerRadius(dp(18));
-        emblem.setBackground(emblemRim);
-        emblem.setImageDrawable(WalletArtwork.accountIcon(context, account, account.name));
-        emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int emblemInset = dp(pale ? 1 : 2);
-        emblem.setPadding(emblemInset, emblemInset, emblemInset, emblemInset);
-        emblem.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LayoutParams mark = new LayoutParams(dp(28), dp(28));
-        mark.rightMargin = dp(9);
-        identity.addView(emblem, mark);
-        TextView name = text(account.name, 16, ink, true);
+        int side = dp(24);
+        LayoutParams size = new LayoutParams(side, side);
+        size.rightMargin = dp(6);
+        identity.addView(WalletArtwork.cardBadge(context, account.icon, account.name, side), size);
+        TextView name = text(account.cardTerms.displayTitle(account.name), 16, ink, true);
+        fitAmount(name, 11, 16);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         identity.addView(name, new LayoutParams(0, -2, 1));

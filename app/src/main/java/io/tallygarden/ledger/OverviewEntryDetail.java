@@ -8,24 +8,16 @@ import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.provider.Settings;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.style.RelativeSizeSpan;
-import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -73,11 +65,8 @@ final class OverviewEntryDetail {
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface BOLD = Typeface.create("sans-serif", Typeface.BOLD);
     private static final Typeface AMOUNT = Typeface.create("sans-serif-black", Typeface.NORMAL);
-    private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("M月d日 EEE HH:mm", Locale.CHINA);
-    private static final DateTimeFormatter FULL_WHEN = DateTimeFormatter.ofPattern("yyyy年M月d日 EEE HH:mm", Locale.CHINA);
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
     private static final DateTimeFormatter FULL_DATE = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA);
-    private static final DateTimeFormatter WEEK_DATE = DateTimeFormatter.ofPattern("M月d日 EEE", Locale.CHINA);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
     private static final PathInterpolator OPEN = new PathInterpolator(.24f, .24f, .31f, 1f);
     private static final PathInterpolator CLOSE = new PathInterpolator(.29f, .20f, .60f, 1f);
@@ -114,7 +103,7 @@ final class OverviewEntryDetail {
     private Runnable openDebt;
     private List<BookExtras.DebtPayment> repayments;
     private LocalDate nextBillDate;
-    private String title, category, account, amount, fieldAmount, date, description, chipText, merchant, remark;
+    private String title, category, chipText, merchant, remark;
     private boolean income, creditRepayment;
     private Runnable primaryAction, editAction, removeAction;
     private View billStatusNotice;
@@ -122,14 +111,15 @@ final class OverviewEntryDetail {
     private Consumer<Ledger.Entry> openBill;
     private PageBackdrop backdrop;
     private boolean regularReceipt, categoryBackdrop;
-    private FrameLayout content;
+    private FrameLayout content, receiptLayer, header;
+    private View statusShade;
+    private LinearLayout actions;
+    private GlassSurface.SceneSample actionSample;
     private View receiptScenery, paperLight;
     private ScrollView scroll;
     private LinearLayout column;
     private final List<View> receiptForeground = new ArrayList<>();
-    private Ticket receiptTicket;
-    private TextView receiptChip;
-    private int receiptChipTextColor;
+    private RefundSheet.Actions refundActions;
     private float receiptForegroundAlpha = 1f;
     private int extraTop;
     private boolean exiting;
@@ -147,7 +137,7 @@ final class OverviewEntryDetail {
                      List<Ledger.Account> accounts, List<Ledger.Rule> rules, JSONObject originalTransactions,
                      Supplier<JSONObject> receiptSource, BiFunction<Ledger.Entry, JSONObject, int[]> palette,
                      Consumer<Ledger.Entry> repeat, Consumer<Ledger.Entry> edit, Consumer<Ledger.Entry> delete,
-                     Consumer<Ledger.Entry> related, Consumer<Ledger.Entry> openBill, OpeningSource source) {
+                     Consumer<Ledger.Entry> related, Consumer<Ledger.Entry> openBill, RefundSheet.Actions refundActions, OpeningSource source) {
         OverviewEntryDetail detail = new OverviewEntryDetail(host, entry, null, entries, accounts, rules,
                 originalTransactions, receiptSource, palette.apply(entry, originalTransactions));
         detail.receiptPalette = palette;
@@ -156,6 +146,7 @@ final class OverviewEntryDetail {
         detail.removeAction = () -> delete.accept(detail.entry);
         detail.openRelated = related;
         detail.openBill = openBill;
+        detail.refundActions = refundActions;
         detail.show(source);
     }
 
@@ -199,12 +190,13 @@ final class OverviewEntryDetail {
     }
 
     static void showBill(Activity host, BillState state, Supplier<List<Ledger.Entry>> entries,
-                         List<Ledger.Account> accounts, int[] palette, BillActions actions) {
+                         List<Ledger.Account> accounts, int[] palette, RefundSheet.Actions refundActions, BillActions actions) {
         OverviewEntryDetail detail = new OverviewEntryDetail(host, null, state.occurrence, entries, accounts,
                 null, null, null, palette);
         detail.postedEntry = state.posted;
         detail.nextBillDate = state.upcoming;
         detail.billActions = actions;
+        detail.refundActions = refundActions;
         detail.editAction = () -> actions.edit(detail.occurrence.rule);
         detail.show(OpeningSource.DEFAULT);
     }
@@ -245,8 +237,7 @@ final class OverviewEntryDetail {
         transferTarget = null;
         linkedRule = null;
         creditRepayment = false;
-        boolean anonymous = false;
-        long accountId;
+        merchant = remark = "";
         if (occurrence == null) {
             if (repaymentDebt != null) {
                 prepareRepayment();
@@ -262,40 +253,14 @@ final class OverviewEntryDetail {
             remark = presentation.remark;
             title = presentation.title;
             if (entry.rule != 0) {
-                for (Ledger.Rule rule : rules) {
-                    if (rule.id == entry.rule) {
-                        linkedRule = rule;
-                        break;
-                    }
-                }
+                for (Ledger.Rule rule : rules) if (rule.id == entry.rule) { linkedRule = rule; break; }
             }
             income = entry.nativeCents > 0;
-            anonymous = entry.rule == 0 && entry.appName.isEmpty() && merchant.isEmpty() && title.equals(category);
-            String subtitle = category;
-            if (anonymous) subtitle = income ? "收入" : "支出";
-            prepareAmount(entry.nativeCents, entry.currency, entry.cents, subtitle);
-            date = entry.date.atTime(entry.time).format(WHEN).replace("星期", "周");
-            accountId = entry.account;
         } else {
             Ledger.Rule rule = occurrence.rule;
             category = rule.category;
             title = rule.name;
-            income = rule.nativeCents > 0;
-            if (postedEntry == null) {
-                prepareAmount(rule.nativeCents, rule.currency, rule.cents, income ? "待入账" : "待扣");
-            } else {
-                prepareAmount(postedEntry.nativeCents, postedEntry.currency, postedEntry.cents, income ? "已收" : "已扣");
-            }
-            date = occurrence.date.format(WEEK_DATE).replace("星期", "周");
-            accountId = rule.account;
-        }
-        account = accountName(accountId);
-        if (occurrence == null) {
-            String prefix = entry.rule != 0 ? "周期账单" : category;
-            if (anonymous && income) prefix = "收入 · " + prefix;
-            chipText = prefix + " · " + account;
-        } else {
-            Ledger.Rule rule = occurrence.rule;
+            income = (postedEntry == null ? rule.nativeCents : postedEntry.nativeCents) > 0;
             LocalDate upcoming = postedEntry == null ? occurrence.date : nextBillDate;
             if (rule.status == Ledger.Rule.Status.PAUSED) chipText = "已暂停";
             else if (rule.status == Ledger.Rule.Status.CANCELLED) {
@@ -322,11 +287,6 @@ final class OverviewEntryDetail {
                 break;
             }
         }
-        date = entry.date.atTime(entry.time).format(WHEN).replace("星期", "周");
-        description = accountName(entry.account) + " → " + repaymentDebt.name;
-        chipText = "还款 · " + description;
-        fieldAmount = amount = repaymentAmount > 0 ? money(repaymentAmount, repaymentDebt.currency)
-                : money(entry.nativeCents, entry.currency);
     }
 
     private String accountName(long id) {
@@ -352,12 +312,6 @@ final class OverviewEntryDetail {
         income = false;
         merchant = "";
         remark = ReceiptPresentation.from(host, source, originalTransactions).remark;
-        date = source.date.atTime(source.time).format(WHEN).replace("星期", "周");
-        if (transferSource != null && transferTarget != null) {
-            chipText = accountName(transferSource.account) + " → " + accountName(transferTarget.account);
-        } else chipText = title + " · " + accountName(source.account);
-        prepareAmount(source.nativeCents, source.currency, source.cents, chipText);
-        if (!creditRepayment) description = chipText;
     }
 
     static boolean isCreditRepayment(Ledger.Entry source, Ledger.Entry target, List<Ledger.Account> accounts,
@@ -372,18 +326,6 @@ final class OverviewEntryDetail {
         if (target.account == Ledger.UNASSIGNED_ACCOUNT) return true;
         for (Ledger.Account account : accounts) if (account.id == target.account) return account.isCredit();
         return false;
-    }
-
-    private void prepareAmount(long nativeCents, String currency, long recordedCny, String sameCurrencyDescription) {
-        String nativeAmount = money(nativeCents, currency);
-        if (baseCurrency.equals(currency)) {
-            amount = fieldAmount = nativeAmount;
-            description = sameCurrencyDescription;
-        } else {
-            amount = converted(rates.exactCny(nativeCents, currency, recordedCny));
-            fieldAmount = nativeAmount + "  ≈ " + amount;
-            description = nativeAmount;
-        }
     }
 
     private void applyPalette() {
@@ -415,9 +357,25 @@ final class OverviewEntryDetail {
         if (!regularReceipt) scenery.setBackgroundColor(paper);
         backdrop = new PageBackdrop(host, defaultPalette);
         applyPalette();
-        scenery.addView(backdrop, new FrameLayout.LayoutParams(-1, regularReceipt ? -1 : px(584)));
-        root.addView(scenery, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        scenery.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+        View desk = new View(host);
+        desk.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int base = dark ? 0x001b1b21 : 0x00f0ece5;
+        desk.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{base, base, 0x20000000 | base, 0x92000000 | base, 0xe3000000 | base}));
+        scenery.addView(desk, new FrameLayout.LayoutParams(-1, -1));
+        receiptScenery = scenery;
+        receiptLayer = new FrameLayout(host);
+        root.addView(receiptLayer, new FrameLayout.LayoutParams(-1, -1));
+        receiptLayer.addView(scenery, new FrameLayout.LayoutParams(-1, -1));
+        receiptLayer.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        statusShade = new View(host);
+        statusShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        receiptLayer.addView(statusShade, new FrameLayout.LayoutParams(-1, px(93)));
+        header = new FrameLayout(host);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
+        root.addView(header, new FrameLayout.LayoutParams(-1, px(80)));
         column = new LinearLayout(host);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setClipChildren(false);
@@ -469,13 +427,14 @@ final class OverviewEntryDetail {
             }
             extraTop = Math.max(0, top - px(24));
             column.getChildAt(0).getLayoutParams().height = px(80) + extraTop;
-            if (!regularReceipt) backdrop.getLayoutParams().height = px(584) + extraTop;
-            column.setPadding(left, 0, right, px(regularReceipt ? 22 : 9) + bottom);
+            header.getLayoutParams().height = px(80) + extraTop;
+            header.setPadding(left, 0, right, 0);
+            statusShade.getLayoutParams().height = px(93) + extraTop;
+            column.setPadding(left, 0, right, px(16) + bottom);
             column.requestLayout();
             return insets;
         });
         boolean animate = ValueAnimator.areAnimatorsEnabled();
-        receiptScenery = scenery;
         paperLight = animate && regularReceipt ? new View(host) : null;
         if (paperLight != null) {
             GradientDrawable light = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -483,12 +442,12 @@ final class OverviewEntryDetail {
             paperLight.setBackground(light);
             paperLight.setAlpha(0f);
             paperLight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            root.addView(paperLight, 1, new FrameLayout.LayoutParams(-1, -1));
+            receiptLayer.addView(paperLight, 1, new FrameLayout.LayoutParams(-1, -1));
         }
         if (animate) {
             scenery.setAlpha(0f);
-            scroll.setAlpha(0f);
-            scroll.setTranslationX(px(regularReceipt ? 30 : 34));
+            faceAlpha(0f);
+            faceOffset(px(regularReceipt ? 30 : 34));
         }
         dialog.setOnDismissListener(popup -> {
             stopOpening();
@@ -502,6 +461,7 @@ final class OverviewEntryDetail {
                 return true;
             });
         }
+        DialogMotion.predictive(dialog, root, false, () -> !exiting && (opening == null || !opening.isRunning()));
         dialog.show();
         if (window != null) window.setLayout(-1, -1);
         root.requestApplyInsets();
@@ -528,8 +488,8 @@ final class OverviewEntryDetail {
                 if (paperLight == null) {
                     float uncovered = 1f - Math.max(0f, (elapsed - .11f) / .89f);
                     scenery.setAlpha(1f - uncovered * uncovered * uncovered);
-                    scroll.setAlpha(1f - slide);
-                    scroll.setTranslationX(px(34) * slide * slide);
+                    faceAlpha(1f - slide);
+                    faceOffset(px(34) * slide * slide);
                     return;
                 }
                 if (source == OpeningSource.DAY_SHEET) {
@@ -550,8 +510,8 @@ final class OverviewEntryDetail {
                 paperLight.setAlpha(.72f * washIn * washIn * (3f - 2f * washIn) * (1f - washOut));
 
                 float face = Math.max(0f, (elapsed - .11f) / .89f);
-                scroll.setAlpha((float) Math.pow(face, 1.21));
-                scroll.setTranslationX(px(30) * slide * slide);
+                faceAlpha((float) Math.pow(face, 1.21));
+                faceOffset(px(30) * slide * slide);
             });
             if (overviewMotion) {
                 if (fromDaySheet) prepareDayOverviewScenery();
@@ -563,6 +523,9 @@ final class OverviewEntryDetail {
                     }
                 });
             }
+            opening.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) { refreshControls(); }
+            });
             opening.start();
         }
     }
@@ -577,8 +540,8 @@ final class OverviewEntryDetail {
         paperLight.setAlpha(.51f * (1f - unlit * unlit * unlit) * (1f - washOut));
 
         float face = Math.min(1f, Math.max(0f, (elapsed - .07f) / .90f));
-        scroll.setAlpha((float) Math.pow(face, 1.1));
-        scroll.setTranslationX(px(30) * slide * slide);
+        faceAlpha((float) Math.pow(face, 1.1));
+        faceOffset(px(30) * slide * slide);
     }
 
     private void openDayOverview(float milliseconds, float elapsed) {
@@ -595,19 +558,18 @@ final class OverviewEntryDetail {
         float ink = Math.min(1f, Math.max(0f, (milliseconds - 17f) / 291f));
         placeReceiptFace(surface, ink);
         float slide = 1f - Math.max(0f, (elapsed - .10f) / .90f);
-        scroll.setTranslationX(px(34) * slide * slide);
+        faceOffset(px(34) * slide * slide);
     }
 
     private void placeReceiptFace(float surface, float ink) {
         float opacity = Math.max(surface, ink);
         scroll.setAlpha(opacity);
+        // Fade the whole toolbar once. The relative print opacity below is only for paper.
+        header.setAlpha(ink);
         float foreground = opacity > 0f ? ink / opacity : 0f;
         if (foreground == receiptForegroundAlpha) return;
         receiptForegroundAlpha = foreground;
         for (View view : receiptForeground) view.setAlpha(foreground);
-        receiptTicket.invalidate();
-        int textAlpha = Math.round(Color.alpha(receiptChipTextColor) * foreground);
-        receiptChip.setTextColor((receiptChipTextColor & 0x00ffffff) | (textAlpha << 24));
     }
 
     private void addReceiptForeground(ViewGroup group) {
@@ -622,8 +584,8 @@ final class OverviewEntryDetail {
 
         float face = Math.min(1f, elapsed / .89f);
         float slide = 1f - Math.min(1f, elapsed / .90f);
-        scroll.setAlpha((float) Math.pow(face, 1.04));
-        scroll.setTranslationX(px(30) * slide * slide);
+        faceAlpha((float) Math.pow(face, 1.04));
+        faceOffset(px(30) * slide * slide);
     }
 
     private void openRecentOverview(float milliseconds) {
@@ -639,7 +601,7 @@ final class OverviewEntryDetail {
         float ink = 1f - (float) Math.pow(1f - inkIn, 1.38);
         placeReceiptFace(surface, ink);
         float slide = 1f - Math.min(1f, milliseconds / 330f);
-        scroll.setTranslationX(px(30) * slide * slide);
+        faceOffset(px(30) * slide * slide);
     }
 
     private void stopOpening() {
@@ -689,7 +651,7 @@ final class OverviewEntryDetail {
         View wash = new View(host);
         wash.setBackgroundColor(paper);
         wash.setAlpha(0f);
-        content.addView(wash, content.indexOfChild(scroll), new FrameLayout.LayoutParams(-1, -1));
+        receiptLayer.addView(wash, receiptLayer.indexOfChild(scroll), new FrameLayout.LayoutParams(-1, -1));
 
         float startingX = scroll.getTranslationX();
         returning = ValueAnimator.ofFloat(0f, OVERVIEW_RETURN_MILLIS);
@@ -704,8 +666,8 @@ final class OverviewEntryDetail {
             float receiptOffset = width * .30f * flight * flight * flight;
             receiptScenery.setTranslationX(receiptOffset);
             receiptScenery.setAlpha(startingScenery * departure);
-            scroll.setTranslationX(startingX + receiptOffset);
-            scroll.setAlpha(startingFace * departure);
+            faceOffset(startingX + receiptOffset);
+            faceAlpha(startingFace * departure);
             paperLight.setAlpha(startingLight * departure);
 
             wash.setAlpha(Math.min(1f, visible + startingLight) * overviewWash(elapsed));
@@ -806,8 +768,8 @@ final class OverviewEntryDetail {
             float elapsed = (float) frame.getAnimatedValue();
             float retreat = Math.min(1f, elapsed / .19f);
             float slide = Math.min(1f, elapsed / .15f);
-            scroll.setAlpha(startingFace * (1f - retreat * retreat));
-            scroll.setTranslationX(startingX + px(62) * slide * slide * slide);
+            faceAlpha(startingFace * (1f - retreat * retreat));
+            faceOffset(startingX + px(62) * slide * slide * slide);
 
             float sceneryFade = Math.min(1f, elapsed / .17f);
             receiptScenery.setAlpha(startingScenery * (1f - sceneryFade));
@@ -826,6 +788,29 @@ final class OverviewEntryDetail {
         returnMotion.start();
     }
 
+    private void faceAlpha(float alpha) {
+        scroll.setAlpha(alpha);
+        header.setAlpha(alpha);
+    }
+
+    private void faceOffset(float offset) {
+        scroll.setTranslationX(offset);
+        header.setTranslationX(offset);
+    }
+
+    private void refreshControls() {
+        for (int i = 0; i < header.getChildCount(); i++) {
+            View view = header.getChildAt(i);
+            if (view instanceof GlassSurface) ((GlassSurface) view).refreshBackdrop();
+        }
+        if (actions != null) {
+            int top = actions.getTop() - scroll.getScrollY();
+            if (top + actions.getHeight() >= 0 && top < scroll.getHeight()) {
+                for (int i = 0; i < actions.getChildCount(); i++) ((GlassSurface) actions.getChildAt(i)).refreshBackdrop();
+            }
+        }
+    }
+
     private void populate() {
         boolean wasCreditRepayment = creditRepayment;
         prepare();
@@ -835,58 +820,59 @@ final class OverviewEntryDetail {
         receiptForeground.clear();
         receiptForegroundAlpha = 1f;
         column.removeAllViews();
-        FrameLayout header = new FrameLayout(host);
-        header.setClipChildren(false);
-        header.setClipToPadding(false);
-        GlassSurface back = glass(backdrop, "back", "返回", this::close);
-        GlassSurface editButton = glass(backdrop, "edit", "编辑", editAction);
+        header.removeAllViews();
+        int tint = (creditRepayment ? (dark ? DARK_CARD_REPAYMENT : CARD_REPAYMENT) : defaultPalette)[0] & 0xffffff;
+        statusShade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xff000000 | tint, 0xff000000 | tint, 0xff000000 | tint, 0xfe000000 | tint,
+                        0xfb000000 | tint, 0xf5000000 | tint, 0xb9000000 | tint, tint}));
+        statusShade.setAlpha(Math.min(1f, scroll.getScrollY() / (float) px(36)));
+        // At the top, the buttons sit over the gradient. Sampling the opening paper flash
+        // here would freeze a bright frame inside both lenses until the animation ends.
+        GlassSurface.SceneSample sample = new GlassSurface.SceneSample(header,
+                scroll.getScrollY() > 0 ? receiptLayer : backdrop, 4.2f, .76f, true);
+        TextView pageTitle = label("账单详情", 19, Color.WHITE, BOLD);
+        pageTitle.setShadowLayer(unit, 0, unit * .5f, 0x29000000);
+        if (Build.VERSION.SDK_INT >= 28) pageTitle.setAccessibilityHeading(true);
+        FrameLayout.LayoutParams titleSize = new FrameLayout.LayoutParams(-1, px(46), Gravity.BOTTOM);
+        titleSize.setMargins(px(68), 0, px(68), 0);
+        header.addView(pageTitle, titleSize);
+        GlassSurface back = glass(sample, "back", "返回", this::close);
         FrameLayout.LayoutParams backSize = new FrameLayout.LayoutParams(px(46), px(46), Gravity.START | Gravity.BOTTOM);
         backSize.leftMargin = px(16);
         header.addView(back, backSize);
-        FrameLayout.LayoutParams editSize = new FrameLayout.LayoutParams(px(46), px(46), Gravity.END | Gravity.BOTTOM);
-        editSize.rightMargin = px(16);
-        header.addView(editButton, editSize);
-        column.addView(header, new LinearLayout.LayoutParams(-1, px(80) + extraTop));
-        receiptForeground.add(header);
+        if (entry == null || entry.refundOf == 0) {
+            GlassSurface editButton = glass(sample, "edit", "编辑", editAction);
+            FrameLayout.LayoutParams editSize = new FrameLayout.LayoutParams(px(46), px(46), Gravity.END | Gravity.BOTTOM);
+            editSize.rightMargin = px(16);
+            header.addView(editButton, editSize);
+        }
+        column.addView(new View(host), new LinearLayout.LayoutParams(-1, px(80) + extraTop));
         scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
-            if (y < header.getHeight()) {
-                back.refreshBackdrop();
-                editButton.refreshBackdrop();
-            }
+            if ((y > 0) != (oldY > 0)) sample.setScenes(y > 0 ? receiptLayer : backdrop, null);
+            statusShade.setAlpha(Math.min(1f, y / (float) px(36)));
+            refreshControls();
         });
 
-        FrameLayout ticketArea = new FrameLayout(host);
-        TicketShadow shadow = new TicketShadow();
-        ticketArea.addView(shadow, new FrameLayout.LayoutParams(px(270), -1, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        receiptForeground.add(shadow);
-        receiptTicket = new Ticket();
-        ticketArea.addView(receiptTicket,
-                new FrameLayout.LayoutParams(px(200), px(306), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        addReceiptForeground(receiptTicket);
-        LinearLayout.LayoutParams ticketSize = new LinearLayout.LayoutParams(-1, px(342));
-        ticketSize.topMargin = px(20);
-        column.addView(ticketArea, ticketSize);
+        Ledger.Entry posting = occurrence == null ? entry : postedEntry;
+        Refunds refunds = refundActions != null && Refunds.eligible(posting) ? new Refunds(posting, loadedEntries) : null;
+        boolean credit = posting != null && posting.refundOf != 0;
+        Ledger.Entry source = credit ? findEntry(posting.refundOf) : null;
+        PaperReceipt slip = receipt(posting, refunds, source);
+        slip.addTo(column, 0);
+        addReceiptForeground(slip);
 
-        TextView chip = label(chipText, 15, INK, MEDIUM);
-        receiptChip = chip;
-        receiptChipTextColor = chip.getCurrentTextColor();
-        chip.setPadding(px(15), 0, px(15), 0);
-        chip.setMaxWidth(px(328));
-        int chipColor = regularReceipt ? tile
-                : repaymentDebt != null ? (dark ? 0xff263d3f : 0xffe7f9f9)
-                : creditRepayment ? (dark ? 0xff372e55 : 0xffedebf7)
-                : entry != null && entry.transfer != 0 ? (dark ? 0xff292d36 : 0xffeeeff3)
-                : dark ? 0xff302a26 : cool ? 0xffecf5fa : 0xfff9f0e6;
-        chip.setBackground(round(chipColor, 18));
-        LinearLayout.LayoutParams chipSize = new LinearLayout.LayoutParams(-2, px(35));
-        chipSize.gravity = Gravity.CENTER_HORIZONTAL;
-        chipSize.topMargin = -px(20);
-        column.addView(chip, chipSize);
-
-        LinearLayout actions = new LinearLayout(host);
+        actions = new LinearLayout(host);
+        actionSample = new GlassSurface.SceneSample(actions, receiptScenery, 4.2f, .76f, true);
         actions.setClipChildren(false);
         actions.setClipToPadding(false);
-        if (occurrence == null) {
+        if (refunds != null && refunds.remaining() > 0 && !posting.date.isAfter(LocalDate.now())) {
+            addAction(actions, "refund", refunds.returned() == 0 ? "退款" : "继续退款", 0xff0966e9,
+                    () -> new RefundSheet(host, refunds, accountName(posting.account), refundActions, this::refreshRefunds));
+        }
+        if (credit) {
+            if (source != null) addAction(actions, "return", "查看原账单", INK, () -> openRelated.accept(source));
+            addAction(actions, "undo", "撤销退款", RED, () -> undoRefund(posting, true));
+        } else if (occurrence == null) {
             addAction(actions, "return", "再记一笔", INK, primaryAction);
             addAction(actions, "edit", "编辑", INK, editAction);
             addAction(actions, "trash", "删除", RED, this::confirmDelete);
@@ -905,46 +891,137 @@ final class OverviewEntryDetail {
                 addAction(actions, "resume", "恢复", INK, () -> changeBillStatus(Ledger.Rule.Status.ACTIVE));
             }
         }
-        addInset(column, actions, 22, 64);
+        addInset(column, actions, 0, 64);
         for (int i = 0; i < actions.getChildCount(); i++) addReceiptForeground((ViewGroup) actions.getChildAt(i));
 
-        LinearLayout fields = detailPanel();
-        fields.setPadding(px(16), px(3), px(16), px(3));
-        if (occurrence == null) {
-            addField(fields, "金额", fieldAmount);
-            if (repaymentDebt != null) addRepaymentFields(fields);
-            else if (entry.transfer != 0) addTransferFields(fields);
-            else {
-                addField(fields, "类型", income ? "收入" : "支出");
-                addField(fields, "分类", category);
-                if (!entry.appName.isEmpty()) addField(fields, "消费平台", entry.appName);
-                if (!merchant.isEmpty()) addField(fields, "商家", ReferenceAssets.merchantTitle(host, merchant));
-                addAccountField(fields, "账户", entry.account);
-                addField(fields, "时间", entry.date.atTime(entry.time).format(FULL_WHEN).replace("星期", "周"));
-                if (linkedRule != null) addLinkedBillField(fields);
-            }
-            if (!remark.isEmpty()) addField(fields, "备注", remark);
-        } else {
-            addRuleFields(fields);
-        }
-        addInset(column, fields, 16, -2);
-        addReceiptForeground(fields);
         int historyStart = column.getChildCount();
+        if (refunds != null && !refunds.history.isEmpty()) addRefundHistory(refunds);
         if (repaymentDebt != null) addRepaymentHistory();
         else if (occurrence != null) addBillHistory();
         else if (entry.transfer != 0) addTransferHistory();
-        else if (!merchant.isEmpty() || !entry.appName.isEmpty()) addOrderHistory();
+        else if (!credit && (!merchant.isEmpty() || !entry.appName.isEmpty())) addOrderHistory();
         for (int i = historyStart; i < column.getChildCount(); i++) receiptForeground.add(column.getChildAt(i));
     }
 
-    private LinearLayout detailPanel() {
-        LinearLayout panel = new LinearLayout(host);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable surface = round(tile, 25);
-        if (regularReceipt) surface.setStroke(Math.max(1, px(.7f)), dark ? 0x23ffffff : 0x65ffffff);
-        panel.setBackground(surface);
-        panel.setElevation(px(regularReceipt ? 1 : 2));
-        return panel;
+    private Ledger.Entry findEntry(long id) {
+        for (Ledger.Entry row : loadedEntries) if (row.id == id) return row;
+        return null;
+    }
+
+    private PaperReceipt receipt(Ledger.Entry posting, Refunds refunds, Ledger.Entry source) {
+        boolean pending = posting == null;
+        boolean transfer = posting != null && posting.transfer != 0;
+        boolean credit = posting != null && posting.refundOf != 0;
+        boolean refunded = refunds != null && refunds.returned() > 0;
+        boolean repayment = repaymentDebt != null || creditRepayment;
+        String type = receiptType();
+        String status = refunded ? refunds.status() : credit ? "已退款" : repayment ? "已还款"
+                : transfer ? "已转账" : pending && !occurrence.rule.active
+                ? (occurrence.rule.status == Ledger.Rule.Status.PAUSED ? "已暂停" : "已取消")
+                : pending ? (income ? "待入账" : "待扣款") : income ? "已收款" : "已支付";
+        Ledger.Entry posted = transferSource != null ? transferSource : posting;
+        LocalDate day = pending ? occurrence.date : posted.date;
+        String date = day.format(DateTimeFormatter.ISO_LOCAL_DATE) + (pending ? "  计划" : "  " + posted.time.format(TIME));
+        PaperReceipt slip = new PaperReceipt(host, type, title, date, status,
+                refunded || credit || income || repayment, day, pending ? occurrence.rule.id : posted.id);
+        if (occurrence != null) addRuleFields(slip);
+        else if (repaymentDebt != null) addRepaymentFields(slip);
+        else if (transfer) addTransferFields(slip);
+        else {
+            if (source != null) {
+                slip.pair("原账单", ReceiptPresentation.from(host, source, originalTransactions).title);
+                slip.pair("原始金额", money(source.nativeCents, source.currency));
+                slip.pair("消费日期", source.date.format(FULL_DATE));
+            }
+            slip.pair("分类", category);
+            if (!entry.appName.isEmpty()) slip.pair("平台", entry.appName);
+            if (!merchant.isEmpty()) {
+                String shop = ReferenceAssets.merchantTitle(host, merchant);
+                if (!shop.equals(title)) slip.pair("商户", shop);
+            }
+            addAccountField(slip, credit ? "退回账户" : income ? "收款账户" : "支付账户", entry.account);
+            if (linkedRule != null) addLinkedBillField(slip);
+        }
+        if (!remark.isEmpty() && !remark.equals(title)) slip.pair("备注", remark);
+        String currency = pending ? occurrence.rule.currency : posted.currency;
+        long nativeAmount = pending ? occurrence.rule.nativeCents : posted.nativeCents;
+        long cny = pending ? occurrence.rule.cents : posted.cents;
+        if (!currency.equals(baseCurrency)) slip.pair("折合金额", converted(rates.exactCny(nativeAmount, currency, cny)));
+        String value = money(nativeAmount, currency);
+        if (repaymentDebt != null && repaymentAmount > 0) {
+            if (!repaymentDebt.currency.equals(currency)) slip.pair("账户扣款", value);
+            value = money(repaymentAmount, repaymentDebt.currency);
+        }
+        if (refunded) {
+            slip.pair("原始金额", value);
+            slip.pair("累计退款", "− " + money(refunds.returned(), currency));
+            value = money(refunds.remaining(), currency);
+        }
+        slip.total(credit ? "本次退款" : repayment ? "本次还款" : transfer ? "转出金额"
+                : pending ? (income ? "应收金额" : "应付金额") : income ? "实际收入" : "实际支付", value);
+        slip.finish();
+        return slip;
+    }
+
+    private String receiptType() {
+        if (occurrence != null) return "周期账单";
+        if (repaymentDebt != null || creditRepayment) return "还款凭条";
+        if (entry.transfer != 0) return "转账凭条";
+        if (entry.refundOf != 0) return "退款凭条";
+        return income ? "收入小票" : "消费小票";
+    }
+
+    private void refreshRefunds() {
+        if (!dialog.isShowing()) return;
+        loadedEntries = entries.get();
+        if (receiptSource != null) originalTransactions = receiptSource.get();
+        populate();
+        scroll.post(() -> scroll.scrollTo(0, 0));
+    }
+
+    private void undoRefund(Ledger.Entry credit, boolean close) {
+        LedgerModal.confirm(host, LedgerModal.Mark.UNDO, "撤销这笔退款？",
+                "将移除 " + money(credit.nativeCents, credit.currency) + " 的退款记录，账户余额和原账单实付金额会同步恢复。",
+                "保留", "撤销退款", () -> {
+                    refundActions.undo(credit);
+                    if (close) dialog.dismiss();
+                    else refreshRefunds();
+                });
+    }
+
+    private void addRefundHistory(Refunds refunds) {
+        PaperReceipt panel = PaperReceipt.section(host, "退款记录", refunds.history.size() + " 笔",
+                "已退 " + money(refunds.returned(), refunds.charge.currency) + "  ·  " + accountName(refunds.charge.account));
+        for (int index = 0; index < refunds.history.size(); index++) {
+            Ledger.Entry refund = refunds.history.get(index);
+            if (index > 0) panel.separator();
+            LinearLayout row = new LinearLayout(host);
+            row.setMinimumHeight(px(57));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout info = new LinearLayout(host);
+            info.setOrientation(LinearLayout.VERTICAL);
+            String time = refund.date + "  " + refund.time.format(TIME);
+            TextView date = label(time, 13, INK, MEDIUM);
+            date.setGravity(Gravity.START);
+            info.addView(date);
+            if (!refund.note.isEmpty()) {
+                TextView memo = label(refund.note, 12.5f, fieldMuted, Typeface.DEFAULT);
+                memo.setMaxLines(Integer.MAX_VALUE);
+                memo.setGravity(Gravity.START);
+                info.addView(memo);
+            }
+            row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView amount = label("+" + money(refund.nativeCents, refund.currency), 15, dark ? 0xff8ddbc0 : 0xff137055, BOLD);
+            amount.setMaxWidth(px(122));
+            amount.setAutoSizeTextTypeUniformWithConfiguration(px(9), px(15), 1, TypedValue.COMPLEX_UNIT_PX);
+            row.addView(amount, new LinearLayout.LayoutParams(-2, px(34)));
+            TextView undo = label("撤销", 13, 0xff0966e9, MEDIUM);
+            undo.setContentDescription("撤销 " + time + " 的退款");
+            undo.setOnClickListener(v -> undoRefund(refund, false));
+            row.addView(undo, new LinearLayout.LayoutParams(px(48), px(48)));
+            panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        panel.addTo(column, 0);
     }
 
     private void changeBillStatus(Ledger.Rule.Status status) {
@@ -1007,35 +1084,32 @@ final class OverviewEntryDetail {
         notice.postDelayed(() -> parent.removeView(notice), 2600);
     }
 
-    private void addRepaymentFields(LinearLayout fields) {
-        addField(fields, "类型", "还款（不算支出）");
+    private void addRepaymentFields(PaperReceipt fields) {
+        fields.pair("类型", "还款（不算支出）");
         addAccountField(fields, "从", entry.account);
-        LinearLayout row = fieldRow(fields, "还给");
-        TextView value = label(repaymentDebt.name + "  ›", 16, 0xff0966e9, MEDIUM);
+        LinearLayout row = fields.line("还给");
+        TextView value = label(repaymentDebt.name + "  ›", 13.5f, 0xff0966e9, MEDIUM);
         value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
         row.setOnClickListener(view -> finish(openDebt));
-        addField(fields, "时间", entry.date.atTime(entry.time).format(FULL_WHEN).replace("星期", "周"));
     }
 
-    private void addTransferFields(LinearLayout fields) {
-        addField(fields, "类型", creditRepayment ? "还款（不算支出）" : "转账");
+    private void addTransferFields(PaperReceipt fields) {
+        fields.pair("类型", creditRepayment ? "还款（不算支出）" : "转账");
         if (transferSource != null) addAccountField(fields, "转出", transferSource.account);
         if (transferTarget != null) {
             addAccountField(fields, "转入", transferTarget.account);
             if (!creditRepayment) {
                 String currency = transferTarget.currency;
                 for (Ledger.Account item : accounts) if (item.id == transferTarget.account) currency = item.currency;
-                addField(fields, "到账", money(transferTarget.accountCents, currency));
+                fields.pair("到账", money(transferTarget.accountCents, currency));
             }
         }
-        Ledger.Entry source = transferSource == null ? entry : transferSource;
-        addField(fields, "时间", source.date.atTime(source.time).format(FULL_WHEN).replace("星期", "周"));
     }
 
-    private void addLinkedBillField(LinearLayout fields) {
-        LinearLayout row = fieldRow(fields, "周期账单");
-        TextView value = label(linkedRule.name + "  ›", 16, 0xff0966e9, MEDIUM);
+    private void addLinkedBillField(PaperReceipt fields) {
+        LinearLayout row = fields.line("周期账单");
+        TextView value = label(linkedRule.name + "  ›", 13.5f, 0xff0966e9, MEDIUM);
         value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
         row.setOnClickListener(view -> openBill.accept(entry));
@@ -1063,10 +1137,10 @@ final class OverviewEntryDetail {
         dialog.dismiss();
     }
 
-    private void addRuleFields(LinearLayout fields) {
+    private void addRuleFields(PaperReceipt fields) {
         Ledger.Rule rule = occurrence.rule;
-        addField(fields, "类型", income ? "周期收入" : "周期支出");
-        addField(fields, "金额", fieldAmount);
+        fields.pair("类型", income ? "周期收入" : "周期支出");
+        fields.pair("账单状态", chipText);
         String frequency;
         switch (rule.frequency) {
             case "WEEKLY": frequency = "每周"; break;
@@ -1077,11 +1151,11 @@ final class OverviewEntryDetail {
         }
         BigDecimal monthly = rates.exactCny(rule.nativeCents, rule.currency, rule.cents)
                 .multiply(BigDecimal.valueOf(rule.paymentsPerYear())).divide(BigDecimal.valueOf(12), MathContext.DECIMAL128);
-        addField(fields, "周期", frequency);
-        addField(fields, "月均", converted(monthly));
+        fields.pair("周期", frequency);
+        fields.pair("月均", converted(monthly));
         addAccountField(fields, income ? "收款方式" : "支付方式", rule.account);
-        addField(fields, "分类", category);
-        addField(fields, "开始于", rule.start.format(FULL_DATE));
+        fields.pair("分类", category);
+        fields.pair("开始于", rule.start.format(FULL_DATE));
         BigDecimal paid = BigDecimal.ZERO;
         int count = 0;
         for (Ledger.Entry item : loadedEntries) {
@@ -1090,29 +1164,22 @@ final class OverviewEntryDetail {
                 count++;
             }
         }
-        addField(fields, income ? "累计已收" : "累计已付", converted(paid) + " · " + count + " 次");
+        fields.pair(income ? "累计已收" : "累计已付", converted(paid) + " · " + count + " 次");
         boolean auto = ThemeColors.settings(host).getBoolean(ReplicaSettings.AUTO_POST, true);
-        addField(fields, "自动记账", auto ? "到期自动记一笔" : "手动记账");
+        fields.pair("自动记账", auto ? "到期自动记一笔" : "手动记账");
         String reminder = rule.reminderDays < 0 ? "不提醒"
                 : (rule.reminderDays == 0 ? "当天 " : "提前 " + rule.reminderDays + " 天 ") + LedgerReminders.timeLabel(host);
-        addField(fields, "提醒", reminder);
-        if (!rule.note.isEmpty()) addField(fields, "备注", rule.note);
+        fields.pair("提醒", reminder);
+        if (!rule.note.isEmpty()) fields.pair("备注", rule.note);
     }
 
-    private void addAccountField(LinearLayout fields, String name, long id) {
-        LinearLayout row = fieldRow(fields, name);
-        View space = new View(host);
-        row.addView(space, new LinearLayout.LayoutParams(0, 1, 1));
+    private void addAccountField(PaperReceipt fields, String name, long id) {
+        LinearLayout row = fields.line(name);
         String title = accountName(id);
-        TextView chip = label(title, 12.5f, fieldMuted, MEDIUM);
-        chip.setPadding(px(3), 0, px(8), 0);
-        chip.setCompoundDrawablePadding(px(4));
-        Drawable icon = WalletArtwork.accountIcon(host, findAccount(id), title);
-        icon.setBounds(0, 0, px(18), px(18));
-        chip.setCompoundDrawables(icon, null, null, null);
-        chip.setBackground(round(regularReceipt ? (dark ? 0x16ffffff : 0x10000000)
-                : dark ? 0xff35353a : 0xffefeff0, 13));
-        row.addView(chip, new LinearLayout.LayoutParams(-2, px(24)));
+        TextView chip = label(title, 13.5f, INK, MEDIUM);
+        chip.setMaxLines(Integer.MAX_VALUE);
+        chip.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        row.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void addOrderHistory() {
@@ -1122,7 +1189,7 @@ final class OverviewEntryDetail {
         // Pin this receipt, then keep the ledger's newest-first order.
         orders.add(entry);
         for (Ledger.Entry item : loadedEntries) {
-            if (item.id == entry.id || item.transfer != 0) continue;
+            if (item.id == entry.id || item.transfer != 0 || item.refundOf != 0) continue;
             String key = byPlatform ? item.appName
                     : ReferenceAssets.merchantTitle(host, ReceiptPresentation.from(host, item, originalTransactions).merchant);
             if (name.equalsIgnoreCase(key)) orders.add(item);
@@ -1134,39 +1201,23 @@ final class OverviewEntryDetail {
             if (value.signum() < 0) spent = spent.subtract(value);
             else received = received.add(value);
         }
-        LinearLayout panel = detailPanel();
-        panel.setPadding(px(8), px(16), px(8), px(8));
-        LinearLayout heading = new LinearLayout(host);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(px(8), 0, px(8), 0);
-        TextView title = label(byPlatform ? "同平台订单" : "同商家订单", 17, INK, BOLD);
-        title.setContentDescription(title.getText() + " · " + name);
-        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView count = label("共 " + orders.size() + " 笔", 13, fieldMuted, MEDIUM);
-        count.setPadding(px(9), px(3), px(9), px(3));
-        count.setBackground(round(dark ? 0x19ffffff : 0x0f000000, 12));
-        heading.addView(count);
-        panel.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         String summary = spent.signum() > 0 ? "累计支出 " + converted(spent) : "";
         if (received.signum() > 0) summary += (summary.isEmpty() ? "" : "    ") + "累计收入 " + converted(received);
-        TextView totals = label(summary, 13, fieldMuted, MEDIUM);
-        totals.setMaxLines(Integer.MAX_VALUE);
-        totals.setGravity(Gravity.START);
-        totals.setPadding(px(8), px(5), px(8), px(12));
-        panel.addView(totals, new LinearLayout.LayoutParams(-1, -2));
+        PaperReceipt panel = PaperReceipt.section(host, byPlatform ? "同平台订单" : "同商家订单",
+                orders.size() + " 笔", summary);
         addOrderRows(panel, orders, 0);
-        addInset(column, panel, 16, -2);
+        panel.addTo(column, 0);
     }
 
-    private void addOrderRows(LinearLayout panel, List<Ledger.Entry> orders, int start) {
+    private void addOrderRows(PaperReceipt panel, List<Ledger.Entry> orders, int start) {
         // Avoid inflating the whole history when a merchant has hundreds of orders.
         int end = Math.min(orders.size(), start == 0 ? 4 : start + 10);
         for (int i = start; i < end; i++) {
+            if (i > 0) panel.separator();
             panel.addView(orderRow(orders.get(i)), new LinearLayout.LayoutParams(-1, -2));
         }
         if (end == orders.size()) return;
-        TextView more = label("查看更多（剩余 " + (orders.size() - end) + " 笔）", 14, fieldMuted, MEDIUM);
+        TextView more = label("查看更多  ·  剩余 " + (orders.size() - end) + " 笔  ﹀", 13, 0xff0966e9, MEDIUM);
         more.setBackground(orderRipple());
         more.setOnClickListener(view -> {
             panel.removeView(more);
@@ -1183,11 +1234,11 @@ final class OverviewEntryDetail {
         boolean current = item.id == entry.id;
         boolean credit = item.nativeCents > 0;
         ReceiptPresentation info = ReceiptPresentation.from(host, item, originalTransactions);
-        String category = item.categoryPath();
+        String category = item.subcategory.isEmpty() ? item.displayCategory() : item.subcategory;
         CategoryCatalog.Item style = new CategoryCatalog(host).forEntry(item);
         LinearLayout row = new LinearLayout(host);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(px(8), px(10), px(8), px(10));
+        row.setPadding(px(2), px(10), px(2), px(10));
         ReceiptBadge badge = new ReceiptBadge(host, info.title, style == null ? "other" : style.icon,
                 style == null ? 0xff75839b : style.color, unit * .45f, info.merchant, item, style);
         row.addView(badge, new LinearLayout.LayoutParams(px(36), px(36)));
@@ -1222,7 +1273,7 @@ final class OverviewEntryDetail {
         marker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.addView(marker, new LinearLayout.LayoutParams(px(31), -2));
         if (current) {
-            row.setBackground(round(dark ? 0x21ffffff : 0x12000000, 16));
+            marker.setTextColor(dark ? 0xffff9d8e : 0xffac4034);
         } else {
             row.setBackground(orderRipple());
             row.setOnClickListener(view -> openRelated.accept(item));
@@ -1259,7 +1310,7 @@ final class OverviewEntryDetail {
             total = total.add(value.abs());
             tickets.add(new HistoryTicket(item.date, item.time, converted(value), current, () -> openRelated.accept(item)));
         }
-        appendHistory("同样的转账", history.size() + " 笔 · " + converted(total), tickets, selected);
+        appendHistory("同账户转账", "合计 " + converted(total), tickets, selected);
     }
 
     private void addRepaymentHistory() {
@@ -1281,7 +1332,7 @@ final class OverviewEntryDetail {
             tickets.add(new HistoryTicket(payment.date, payment.time, value, current, open));
         }
         String totalLabel = money(total, repaymentDebt.currency) + (partial ? " +" : "");
-        appendHistory("还" + repaymentDebt.name + "的记录", repayments.size() + " 笔 · " + totalLabel, tickets, selected);
+        appendHistory("还款记录", "合计 " + totalLabel, tickets, selected);
     }
 
     private void addBillHistory() {
@@ -1302,21 +1353,12 @@ final class OverviewEntryDetail {
     }
 
     private void appendHistory(String headingText, String summary, List<HistoryTicket> history, int selected) {
-        LinearLayout heading = new LinearLayout(host);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(px(6), 0, px(6), 0);
-        TextView title = label(headingText, 18, INK, BOLD);
-        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView count = label(summary, 14, MUTED, Typeface.DEFAULT);
-        heading.addView(count);
-        addInset(column, heading, 23, 31);
+        PaperReceipt panel = PaperReceipt.section(host, headingText, history.size() + " 笔", summary);
 
         HorizontalScrollView scroller = new HorizontalScrollView(host);
         scroller.setHorizontalScrollBarEnabled(false);
         scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        scroller.setClipToPadding(false);
-        scroller.setPadding(px(16), 0, px(16), px(4));
+        scroller.setPadding(0, 0, 0, px(4));
         LinearLayout cards = new LinearLayout(host);
         cards.setClipChildren(false);
         cards.setClipToPadding(false);
@@ -1328,7 +1370,8 @@ final class OverviewEntryDetail {
         scroller.addView(cards, new HorizontalScrollView.LayoutParams(-2, -2));
         LinearLayout.LayoutParams stripSize = new LinearLayout.LayoutParams(-1, px(133));
         stripSize.topMargin = px(7);
-        column.addView(scroller, stripSize);
+        panel.addView(scroller, stripSize);
+        panel.addTo(column, 0);
         int index = selected;
         scroller.post(() -> scroller.scrollTo(Math.max(0, (index + 1) * px(114) - scroller.getWidth() + px(23)), 0));
     }
@@ -1344,23 +1387,24 @@ final class OverviewEntryDetail {
     }
 
     private void addAction(LinearLayout row, String glyph, String caption, int color, Runnable action) {
+        GlassSurface lens = new GlassSurface(host, px(21) / density);
+        lens.styleControl(false);
+        lens.setOptics(4.2f, 10.5f);
+        lens.setTint(dark ? 0x8825252e : 0xbfffffff);
+        lens.setWhiteRim(.92f, .66f);
+        lens.setBackdropSample(actionSample);
         LinearLayout button = new LinearLayout(host);
         button.setOrientation(LinearLayout.VERTICAL);
         button.setGravity(Gravity.CENTER);
-        button.setBackground(round(tile, 21));
-        button.setElevation(px(3.5f));
-        if (Build.VERSION.SDK_INT >= 28) {
-            button.setOutlineAmbientShadowColor(0x583d322f);
-            button.setOutlineSpotShadowColor(0x743d322f);
-        }
+        lens.addView(button, new FrameLayout.LayoutParams(-1, -1));
         TextView text = label(caption, 13, color, MEDIUM);
         button.addView(new Mark(glyph, ThemeColors.text(host, color)), new LinearLayout.LayoutParams(px(24), px(24)));
         LinearLayout.LayoutParams textSize = new LinearLayout.LayoutParams(-2, -2);
         textSize.topMargin = px(4);
         button.addView(text, textSize);
-        button.setOnClickListener(view -> action.run());
-        button.setContentDescription(caption);
-        button.setOnTouchListener((view, event) -> {
+        lens.setOnClickListener(view -> action.run());
+        lens.setContentDescription(caption);
+        lens.setOnTouchListener((view, event) -> {
             if (!ValueAnimator.areAnimatorsEnabled()) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -1375,34 +1419,7 @@ final class OverviewEntryDetail {
         });
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
         if (row.getChildCount() > 0) size.leftMargin = px(10);
-        row.addView(button, size);
-    }
-
-    private void addField(LinearLayout fields, String label, String value) {
-        LinearLayout row = fieldRow(fields, label);
-        TextView content = label(value, 16, INK, MEDIUM);
-        content.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        content.setMaxLines(Integer.MAX_VALUE);
-        content.setEllipsize(null);
-        row.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
-    }
-
-    private LinearLayout fieldRow(LinearLayout fields, String caption) {
-        if (fields.getChildCount() > 0) {
-            View divider = new View(host);
-            divider.setBackgroundColor(dark ? 0x23ffffff : 0x18000000);
-            fields.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, px(.65f))));
-        }
-        LinearLayout row = new LinearLayout(host);
-        row.setMinimumHeight(px(52));
-        row.setPadding(0, px(9), 0, px(9));
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = label(caption, 15, fieldMuted, Typeface.DEFAULT);
-        title.setMaxLines(2);
-        title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        row.addView(title, new LinearLayout.LayoutParams(px(69), -2));
-        fields.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        return row;
+        row.addView(lens, size);
     }
 
     private void addInset(LinearLayout column, View view, int top, int height) {
@@ -1411,12 +1428,11 @@ final class OverviewEntryDetail {
         column.addView(view, placement);
     }
 
-    private GlassSurface glass(View backdrop, String glyph, String caption, Runnable click) {
+    private GlassSurface glass(GlassSurface.SceneSample sample, String glyph, String caption, Runnable click) {
         GlassSurface button = new GlassSurface(host, px(23) / density);
-        button.setTint(repaymentDebt != null ? (dark ? 0x46438488 : 0x438adde0)
-                : creditRepayment ? (dark ? 0x526f63a7 : 0x6cb6aaff)
-                : cool ? (dark ? 0x464b7c97 : 0x438ac9e6) : (dark ? 0x467e633e : 0x43e5bf98));
-        button.setBackdrop(backdrop);
+        button.styleControl(true);
+        button.setTint(dark ? 0x52494956 : 0x300f1427);
+        button.setBackdropSample(sample);
         button.setContentDescription(caption);
         button.setOnClickListener(v -> click.run());
         button.setSoftShadow(4.5f, repaymentDebt != null ? 0xff275f64
@@ -1425,28 +1441,13 @@ final class OverviewEntryDetail {
         return button;
     }
 
-    private View repaymentBadge() {
-        FrameLayout frame = new FrameLayout(host);
-        frame.setBackground(round(dark ? 0xff36363c : Color.WHITE, 22));
-        frame.setElevation(px(7));
-        FrameLayout square = new FrameLayout(host);
-        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff8576db, 0xff6c5ac5});
-        fill.setCornerRadius(px(15));
-        square.setBackground(fill);
-        square.addView(new Mark("repayment", Color.WHITE),
-                new FrameLayout.LayoutParams(px(40), px(40), Gravity.CENTER));
-        frame.addView(square, new FrameLayout.LayoutParams(px(69), px(69), Gravity.CENTER));
-        return frame;
-    }
-
     private void finish(Runnable action) {
         dialog.dismiss();
         action.run();
     }
 
     private void confirmDelete() {
-        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔记录？", "删除后账户余额会跟着变回去。",
+        LedgerModal.confirm(host, LedgerModal.Mark.DELETE, "删除这笔记录？", Refunds.deletionMessage(entry, entries.get()),
                 "保留", "删除", () -> finish(removeAction));
     }
 
@@ -1603,136 +1604,6 @@ final class OverviewEntryDetail {
         }
     }
 
-    private void ticketOutline(Path outline, float left, float width, float height) {
-        float seam = px(193);
-        float radius = px(11);
-        outline.rewind();
-        outline.addRoundRect(new RectF(left, 0, left + width, height), px(33), px(33), Path.Direction.CW);
-        Path cutouts = new Path();
-        cutouts.addCircle(left, seam, radius, Path.Direction.CW);
-        cutouts.addCircle(left + width, seam, radius, Path.Direction.CW);
-        outline.op(cutouts, Path.Op.DIFFERENCE);
-    }
-
-    private final class TicketShadow extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path outline = new Path();
-
-        TicketShadow() {
-            super(host);
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            paint.setColor(paper);
-            paint.setShadowLayer(px(23), 0, px(13), dark ? 0x69000000 : 0x51513828);
-        }
-
-        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            float paperWidth = px(200);
-            ticketOutline(outline, (width - paperWidth) / 2f, paperWidth, px(306));
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            canvas.drawPath(outline, paint);
-        }
-    }
-
-    private final class Ticket extends FrameLayout {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path outline = new Path();
-        private final DashPathEffect perforation = new DashPathEffect(new float[]{px(6), px(5)}, 0);
-        private Shader background;
-
-        Ticket() {
-            super(host);
-            setWillNotDraw(false);
-            setClipChildren(false);
-            CategoryCatalog catalog = new CategoryCatalog(host);
-            CategoryCatalog.Item item = entry == null ? catalog.find(income, category) : catalog.forEntry(entry);
-            boolean transfer = entry != null && entry.transfer != 0;
-            String glyph = transfer ? "return"
-                    : item != null ? item.icon : occurrence != null ? "calendar" : "other";
-            int color = transfer ? 0xff697894 : item == null ? 0xff75839b : item.color;
-            String service = occurrence != null ? occurrence.rule.service : merchant;
-            View badge = repaymentDebt != null || creditRepayment
-                    ? repaymentBadge() : new ReceiptBadge(host, title, glyph, color, unit, service, entry, transfer ? null : item);
-            addCentered(badge, 80, 80, 26);
-            TextView name = label(title, 20, INK, MEDIUM);
-            name.setAutoSizeTextTypeUniformWithConfiguration(px(13), px(20), 1, TypedValue.COMPLEX_UNIT_PX);
-            addCentered(name, 177, 30, 119);
-            addCentered(label(date, 17.5f, MUTED, Typeface.DEFAULT), 177, 26, 148);
-
-            SpannableString face = new SpannableString(amount);
-            int firstDigit = 0;
-            while (firstDigit < amount.length() && !Character.isDigit(amount.charAt(firstDigit))) firstDigit++;
-            if (firstDigit > 0 && firstDigit < amount.length()) {
-                face.setSpan(new RelativeSizeSpan(.56f), 0, firstDigit, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (Build.VERSION.SDK_INT >= 28) {
-                    face.setSpan(new TypefaceSpan(ReferenceAssets.numbers(host, 800)), 0, firstDigit,
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                }
-            }
-            int decimal = amount.lastIndexOf('.');
-            if (decimal > 0) {
-                face.setSpan(new RelativeSizeSpan(.56f), decimal, amount.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (Build.VERSION.SDK_INT >= 28) {
-                    face.setSpan(new TypefaceSpan(ReferenceAssets.numbers(host, 800)), decimal, amount.length(),
-                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                }
-            }
-            TextView value = label(face, 37, transfer || repaymentDebt != null ? MUTED : INK, AMOUNT);
-            value.setAutoSizeTextTypeUniformWithConfiguration(px(19), px(37), 1, TypedValue.COMPLEX_UNIT_PX);
-            addCentered(value, 173, 48, 210);
-            TextView detail = label(description, 16, MUTED, MEDIUM);
-            if (transfer || repaymentDebt != null) {
-                detail.setAutoSizeTextTypeUniformWithConfiguration(px(12), px(16), 1, TypedValue.COMPLEX_UNIT_PX);
-            }
-            addCentered(detail, 166, 26, 258);
-            Ledger.Entry paid = postedEntry != null ? postedEntry : entry != null && entry.rule != 0 && !transfer ? entry : null;
-            if (paid != null) {
-                boolean ruleReceipt = postedEntry != null;
-                PostedStamp stamp = new PostedStamp(host, paid.date, income, ruleReceipt ? unit * 1.25f : unit, true);
-                int edge = px(ruleReceipt ? 87 : 61);
-                FrameLayout.LayoutParams stampSize = new FrameLayout.LayoutParams(edge, edge, Gravity.TOP | Gravity.END);
-                stampSize.rightMargin = px(ruleReceipt ? -7.5f : 5.5f);
-                stampSize.topMargin = px(ruleReceipt ? 182 : 152);
-                addView(stamp, stampSize);
-            }
-        }
-
-        private void addCentered(View child, int width, int height, int top) {
-            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(px(width), px(height), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            params.topMargin = px(top);
-            addView(child, params);
-        }
-
-        @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-            ticketOutline(outline, 0f, width, height);
-            boolean transfer = entry != null && entry.transfer != 0;
-            background = new LinearGradient(0, 0, width, height,
-                    dark ? 0xff323138 : repaymentDebt != null ? 0xfff5fbfb
-                            : creditRepayment ? 0xfff9f8fd
-                            : transfer ? 0xfff7f8fa : cool ? 0xfff5fafc : 0xfffbf9f7,
-                    dark ? 0xff262528 : repaymentDebt != null ? 0xfff0f7f7
-                            : creditRepayment ? 0xfff3f1f6
-                            : transfer ? 0xfff0f0f2 : cool ? 0xffeff4f6 : 0xfff8f2ed, Shader.TileMode.CLAMP);
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(background);
-            paint.setAlpha(255);
-            canvas.drawPath(outline, paint);
-            paint.setShader(null);
-            paint.setColor(dark ? 0xff625e61 : repaymentDebt != null ? 0xffbac8c8 : 0xffc6c1bd);
-            paint.setAlpha(Math.round(255f * receiptForegroundAlpha));
-            paint.setPathEffect(perforation);
-            paint.setStrokeWidth(px(1.3f));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            canvas.drawLine(px(20), px(193), getWidth() - px(20), px(193), paint);
-            paint.setPathEffect(null);
-        }
-    }
-
     private final class HistoryTicket extends FrameLayout {
         private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path outline = new Path();
@@ -1811,7 +1682,7 @@ final class OverviewEntryDetail {
                 canvas.restore();
             } else if (glyph.equals("cancel") || glyph.equals("pause") || glyph.equals("mark") || glyph.equals("undo")
                     || glyph.equals("resume") || glyph.equals("success")
-                    || glyph.equals("return") || glyph.equals("edit") || glyph.equals("repayment")) {
+                    || glyph.equals("refund") || glyph.equals("return") || glyph.equals("edit") || glyph.equals("repayment")) {
                 canvas.save();
                 canvas.scale(getWidth() / 24f, getHeight() / 24f);
                 paint.setStyle(Paint.Style.STROKE);
@@ -1848,6 +1719,14 @@ final class OverviewEntryDetail {
                     case "success":
                         canvas.drawCircle(12, 12, 8.6f, paint);
                         path.moveTo(8, 12); path.lineTo(11, 15); path.lineTo(16, 9);
+                        canvas.drawPath(path, paint);
+                        break;
+                    case "refund":
+                        canvas.drawCircle(12, 12, 9, paint);
+                        path.moveTo(9, 8); path.lineTo(12, 11.2f); path.lineTo(15, 8);
+                        path.moveTo(9, 11.2f); path.lineTo(15, 11.2f);
+                        path.moveTo(9, 14.1f); path.lineTo(15, 14.1f);
+                        path.moveTo(12, 11.2f); path.lineTo(12, 17);
                         canvas.drawPath(path, paint);
                         break;
                     case "undo":

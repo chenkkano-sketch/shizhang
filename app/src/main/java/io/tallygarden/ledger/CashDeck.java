@@ -2,7 +2,12 @@ package io.tallygarden.ledger;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -18,6 +23,8 @@ final class CashDeck {
     private final Typeface number, fraction, medium;
     private final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sprite = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Matrix sweep = new Matrix();
     private CashArtwork art;
 
     CashDeck(Context context, String currency, boolean dark) {
@@ -29,6 +36,10 @@ final class CashDeck {
         fraction = ReferenceAssets.numbers(context, 700);
         medium = ReferenceAssets.text(context, 500);
         art = new CashArtwork(context.getResources(), currency);
+        sheen.setShader(new LinearGradient(-135, -45, 135, 45,
+                new int[]{0x00d7f8ff, 0x38ccefff, 0x94fffffa, 0x20ffe3b5, 0x00fff4d2, 0x35ffffff, 0x00ffffff},
+                new float[]{0, .29f, .44f, .57f, .66f, .77f, 1}, Shader.TileMode.CLAMP));
+        sheen.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
     }
 
     void inheritArtwork(CashDeck previous) {
@@ -87,25 +98,50 @@ final class CashDeck {
         }
     }
 
-    void draw(Canvas canvas, Page page, float offset, float press, float entry, float labels) {
+    private static final float CAPTION_BASE = 698;
+    static float labelScale(float reveal) {
+        return 1 - .18f * reveal;
+    }
+
+    static float labelY(float y, float reveal) {
+        return CAPTION_BASE + (y - CAPTION_BASE) / labelScale(reveal);
+    }
+
+    void draw(Canvas canvas, Page page, float offset, float shine, float entry, float labels,
+              float extra, float reveal, float viewport) {
         float distance = Math.abs(offset);
         int save = canvas.save();
         // The caption follows the finger. Coins travel a little farther than the paper above it.
         canvas.translate(offset * 965, distance * 28);
         float scale = 1 - distance * .18f;
-        canvas.scale(scale, scale, CENTER, 360);
-        int pile = canvas.save();
-        canvas.rotate(9 * offset, CENTER, 410);
-        float openness = Math.min(1, press + .24f * labels);
-        drawNotes(canvas, page, offset, openness, entry);
-        drawCoins(canvas, page, offset, openness, entry);
+        canvas.scale(scale, scale, CENTER, 360 + extra * .5f);
+        // Only allocate the compositing layer for the brief sweep. Its alpha mask is the
+        // original stack, so neither the background nor the amount and labels light up.
+        boolean shining = shine > 0 && shine < 1;
+        int pile = shining ? canvas.saveLayer(null, null) : canvas.save();
+        canvas.rotate(9 * offset, CENTER, 410 + extra * .5f);
+        float labelScale = labelScale(reveal);
+        float room = extra + (CAPTION_BASE - 452) * (1 - labelScale);
+        drawNotes(canvas, page, offset, entry, room, reveal, viewport);
+        drawCoins(canvas, page, offset, entry, room, reveal, viewport);
+        if (shining) {
+            float travel = viewport + 480 + room / 3;
+            sweep.setTranslate(CENTER + (shine - .5f) * travel, 220 + room * .5f);
+            sheen.getShader().setLocalMatrix(sweep);
+            canvas.drawPaint(sheen);
+        }
         canvas.restoreToCount(pile);
+        canvas.translate(0, extra);
+        canvas.scale(labelScale, labelScale, CENTER, CAPTION_BASE);
         drawLegend(canvas, page, labels);
+        int amount = canvas.save();
+        canvas.scale(1 - .15f * reveal, 1 - .15f * reveal, CENTER, 586);
         drawAmount(canvas, page);
+        canvas.restoreToCount(amount);
         font(36, medium, secondary);
         text.setTextAlign(Paint.Align.CENTER);
-        canvas.scale(Math.min(1, 895 / text.measureText(page.caption)), 1, CENTER, 698);
-        canvas.drawText(page.caption, CENTER, 698, text);
+        canvas.scale(Math.min(1, 895 / text.measureText(page.caption)), 1, CENTER, CAPTION_BASE);
+        canvas.drawText(page.caption, CENTER, CAPTION_BASE, text);
         canvas.restoreToCount(save);
     }
 
@@ -119,31 +155,38 @@ final class CashDeck {
         return (int) Math.min(piece.count, limit);
     }
 
-    private void drawNotes(Canvas c, Page page, float offset, float open, float entry) {
+    private void drawNotes(Canvas c, Page page, float offset, float entry, float extra,
+                           float reveal, float viewport) {
         if (page.notes == 0) return;
         CashBreakdown.Piece leading = page.pieces.get(0);
         boolean change = page.notes < page.pieces.size();
         boolean single = page.notes == 1 && !change;
         int layers = page.layers[0];
         float x = change ? 474 : 500;
-        float width = single ? 657 : 595;
-        float y = single ? 211 : 182;
-        float light = Math.min(1, Math.max(0, open + 1.6f * Math.abs(offset) + (1 - entry)));
+        float y = (single ? 211 : 182) + extra * (single ? .50f : .41f);
+        float light = Math.min(1, Math.max(0, 1.6f * Math.abs(offset) + (1 - entry)));
         // Open longer stacks towards both sides without reducing the size of the notes.
-        float spread = 55 + 53 * open;
+        float spread = 55;
         if (layers > 4) {
             spread += Math.min(184, (layers - 4) * 24);
             x += .5f * spread * Math.min(1, (layers - 4) / 5f);
         }
+        // As the drawer descends, spread the pile vertically and use the freed width for larger notes.
+        spread += (Math.min(spread, 116) - spread) * reveal;
+        float fan = layers == 1 ? 0 : spread;
+        x += (CENTER + fan * .5f - x) * reveal;
+        float base = single ? 657 : 595;
+        float maxWidth = (viewport - 60 - fan) / 1.09f;
+        float width = Math.min(base + extra * .96f, maxWidth);
         float stagger = Math.min(.044f, .42f / Math.max(1, layers - 1));
         for (int i = layers - 1; i >= 0; i--) {
             float depth = layers == 1 ? 0 : i / (float) (layers - 1);
             float drop = arrival(entry, i * stagger);
-            float angle = (layers == 1 && single ? -3 : 5.4f) - depth * (13 + open * 7);
+            float angle = (layers == 1 && single ? -3 : 5.4f) - depth * 13;
             if (layers > 10) angle += i < 10 ? -2.5f : 2.5f;
             art.draw(c, leading, x - depth * spread - offset * 52 * depth,
-                    y - depth * 8 - drop * 35 + open * 8, width * (1 - .026f * open),
-                    angle - drop * 11 + open * 2.5f, sprite, i == 0 ? light : 0);
+                    y + (.5f - depth) * Math.min(extra * .31f, (layers - 1) * 39) - depth * 8
+                            - drop * 35, width, angle - drop * 11, sprite, i == 0 ? light : 0);
         }
         int additional = page.notes - 1;
         for (int i = 0; i < additional; i++) {
@@ -151,18 +194,22 @@ final class CashDeck {
             float position = additional == 1 ? .5f : i / (float) (additional - 1);
             float drop = arrival(entry, .12f + .04f * i);
             float span = Math.min(386, 116 + additional * 60);
-            float center = (change ? 374 : 456) + (position - .5f) * (span + 46 * open);
+            float center = (change ? 374 : 456) + (position - .5f) * span;
             float w = additional < 3 ? 346 : additional == 3 ? 280 : additional == 4 ? 229 : 202;
-            float rotation = -9 + position * 12 - 5 * open;
+            w *= 1 + Math.min(.52f, extra * .0017f);
+            float clearance = w * .56f + 25 + (page.layers[i + 1] - 1) * 14;
+            center = Math.max(center, CENTER - viewport / 2 + clearance);
+            float rotation = -9 + position * 12;
             for (int copy = page.layers[i + 1] - 1; copy >= 0; copy--) {
-                art.draw(c, piece, center - copy * 14 + offset * 42 - open * 12,
-                        306 + position * 14 - copy * 7 + 6 * open - drop * 98,
+                art.draw(c, piece, center - copy * 14 + offset * 42,
+                        306 + extra * (change ? .63f : .68f) + position * 14 - copy * 7 - drop * 98,
                         w, rotation - 5 * copy + drop * 14, sprite, copy == 0 ? light : 0);
             }
         }
     }
 
-    private void drawCoins(Canvas c, Page page, float offset, float open, float entry) {
+    private void drawCoins(Canvas c, Page page, float offset, float entry, float extra,
+                           float reveal, float viewport) {
         int n = page.pieces.size() - page.notes;
         boolean alone = page.notes == 0;
         for (int i = 0; i < n; i++) {
@@ -171,19 +218,26 @@ final class CashDeck {
             float arc = 4 * position * (1 - position);
             float spread = alone ? Math.min(590, 163 * (n - 1)) : Math.min(345, 95 * (n - 1));
             float size = alone ? Math.max(152, 292 - n * 22) : Math.max(94, 155 - n * 10);
+            size *= 1 + Math.min(n >= 4 ? .42f : .66f, extra * .0023f);
+            if (alone && n == 1) size = Math.min(size, (viewport - 80) / (1 + .41f * (page.layers[i] - 1)));
             float diameter = size * (1.08f - .21f * position);
             float x = (alone ? CENTER : page.notes == 1 ? 631 : 720)
-                    + (position - .5f) * spread * (1 + .15f * open);
+                    + (position - .5f) * spread;
+            if (!alone) {
+                float right = CENTER + viewport * .5f - 25 - diameter * .75f;
+                x = Math.min(right, x + (35 + (position - .5f) * 42) * reveal);
+            }
             float y = alone ? 186 + arc * 53 : 309 + arc * 32;
+            y += extra * (alone ? .52f : .74f);
             float drop = arrival(entry, .24f + i * .04f);
             if (n == 1) y += alone ? 20 : 14;
             int copies = page.layers[i + page.notes];
-            float spacing = n == 1 && alone ? .28f + open * .13f : copies == 4 ? .15f : .085f;
+            float spacing = n == 1 && alone ? .28f : copies == 4 ? .15f : .085f;
             float center = (n == 1 && alone) || copies == 4 ? (copies - 1) * .5f : 0;
             for (int j = copies - 1; j >= 0; j--) {
                 art.draw(c, piece, x + offset * (72 + 10 * i) + (center - j) * diameter * spacing,
-                        y - drop * 160 - open * (i % 2 == 0 ? 42 : 14) - j * diameter * .07f,
-                        diameter, (position - .5f) * 19 + 53 * offset - 58 * drop + open * 13 - j * 11, sprite);
+                        y - drop * 160 - j * diameter * .07f,
+                        diameter, (position - .5f) * 19 + 53 * offset - 58 * drop - j * 11, sprite);
             }
         }
     }

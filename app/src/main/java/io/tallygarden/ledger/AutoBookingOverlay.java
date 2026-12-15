@@ -21,10 +21,12 @@ import android.widget.Toast;
 
 import java.io.IOException;
 import java.time.LocalDate;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 
 /** One accepted draft. Keep progress, review and pickers on the service's window token. */
 final class AutoBookingOverlay extends ContextThemeWrapper {
@@ -40,8 +42,10 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     private TextView manual;
     private Dialog child;
     private Future<?> work;
+    private Future<?> merchantWork;
     private Ledger ledger;
     private List<Ledger.Entry> entries;
+    private TransactionEditor editor;
     private boolean closed;
 
     AutoBookingOverlay(AutoBookingService service, Runnable onClosed) {
@@ -58,8 +62,31 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         dialog.setOnDismissListener(ignored -> close());
     }
 
-    void showPage(PaymentPage page) {
-        showEditor(page.bill, page, QuickExpenseText.certainMerchant(page.bill.merchant));
+    PaymentPage preparePage(PaymentPage page) {
+        return page.withBill(prepareEditor(page.bill, page));
+    }
+
+    String paymentSummary() { return editor.paymentSummary(); }
+
+    void confirmPage(PaymentPage page, boolean save) {
+        if (closed || !service.pagesReady()) {
+            close();
+            return;
+        }
+        if (save) {
+            try {
+                editor.saveConfirmedPayment(page.bill);
+                close();
+                return;
+            } catch (IllegalArgumentException | SQLiteException failed) {
+                Toast.makeText(this, "账单未保存，请核对后重试", Toast.LENGTH_LONG).show();
+            }
+        }
+        if (showDialog(page.source)) editor.showReview(dialog);
+    }
+
+    void showFloating(PaymentPage page) {
+        showEditor(page.bill, page, false);
     }
 
     void show(Uri screenshot) {
@@ -113,9 +140,15 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             AutoBillParser.Result result;
             boolean eligible = false;
             try {
-                String text = AutoBillOcr.recognize(getApplicationContext(), screenshot);
+                AutoBillOcr.Reading reading = AutoBillOcr.recognize(getApplicationContext(), screenshot);
+                String text = reading.text;
                 result = AutoBillParser.parse(text);
-                eligible = quickAtPrompt && MerchantCorrections.quickEnabled(this) && QuickExpenseText.eligible(text, result);
+                eligible = !reading.restoredDecimal && quickAtPrompt && MerchantCorrections.quickEnabled(this)
+                        && QuickExpenseText.eligible(text, result);
+                // Additional names are for review. They must never qualify an uncertain quick save.
+                AutoBillParser.Result enriched = MerchantSuggestions.enrich(PaymentPage.normalize(text), result);
+                eligible &= enriched.merchant.equals(result.merchant);
+                result = enriched;
             } catch (IOException | RuntimeException | LinkageError unavailable) {
                 // A missing device-specific ML Kit native library must still allow manual entry.
                 result = new AutoBillParser.Result(0, "", false);
@@ -181,16 +214,35 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         return shade;
     }
 
-    private void showEditor(AutoBillParser.Result draft, PaymentPage page, boolean clearExpense) {
-        if (closed || ledger != null) return;
-        boolean ready = page == null ? service.ready() : service.pagesReady();
-        if (!ready) {
-            close();
-            return;
-        }
+    private List<Ledger.Entry> entries() {
+        if (entries == null) entries = ledger.entries();
+        return entries;
+    }
+
+    void recentMerchants(String platform, boolean income, List<String> shown, Consumer<List<String>> ready) {
+        if (closed) return;
+        if (merchantWork != null) merchantWork.cancel(true);
+        Context app = getApplicationContext();
+        merchantWork = OCR.submit(() -> {
+            List<String> names;
+            try (Ledger book = new Ledger(app, false)) {
+                names = MerchantSuggestions.recent(book.entries(), LedgerBackup.retainedTransactions(book.extras()),
+                        platform, income, shown);
+            } catch (SQLiteException | IllegalStateException unavailable) {
+                names = Collections.emptyList();
+            }
+            List<String> recent = names;
+            main.post(() -> {
+                if (!closed && !DemoMode.enabled(this)) ready.accept(recent);
+            });
+        });
+    }
+
+    private AutoBillParser.Result prepareEditor(AutoBillParser.Result raw, PaymentPage page) {
         dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
-        ledger = new Ledger(this);
-        entries = ledger.entries();
+        ledger = new Ledger(this, false);
+        AutoBillParser.Result draft = MerchantCorrections.enabled(this)
+                ? MerchantNames.apply(ledger.getReadableDatabase(), raw) : raw;
         List<Ledger.Account> accounts = ledger.accounts();
         long remembered = ThemeColors.settings(this).getLong("editor-account", 0);
         long accountId = Ledger.UNASSIGNED_ACCOUNT;
@@ -202,22 +254,43 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 break;
             }
         }
-        TransactionEditor editor = TransactionEditor.recognized(this, accounts, () -> entries, draft, page, accountId,
+        editor = TransactionEditor.recognized(this, accounts, this::entries, draft, raw, page, accountId,
                 (entry, merchant, remark) -> {
-                    if (closed || DemoMode.enabled(this)) return;
-                    ledger.saveRecognizedTransaction(entry, merchant, remark);
-                    saved(true);
+                    checkOpen();
+                    ledger.saveRecognizedTransaction(entry, merchant, remark, editor.merchantReading());
+                    saved(entry.date, entry.nativeCents > 0 ? "收入" : "支出",
+                            Math.abs(entry.nativeCents), entry.currency);
                 }, transfer -> {
-                    if (closed || DemoMode.enabled(this)) return;
+                    checkOpen();
                     ledger.saveTransfer(0, transfer.cents, transfer.sourceAccount, transfer.destinationAccount,
                             transfer.date, transfer.time, transfer.note);
-                    saved(true);
+                    saved(transfer.date, "转账", transfer.cents, ledger.account(transfer.sourceAccount).currency);
                 }, id -> {
                     for (Ledger.Account account : accounts) {
-                        if (account.id == id) return Ledger.accountBalance(account, entries, LocalDate.now());
+                        if (account.id == id) return Ledger.accountBalance(account, entries(), LocalDate.now());
                     }
                     return 0;
                 });
+        return draft;
+    }
+
+    private void checkOpen() {
+        if (closed || DemoMode.enabled(this)) throw new IllegalArgumentException("记账已取消");
+    }
+
+    private void showEditor(AutoBillParser.Result draft, PaymentPage page, boolean clearExpense) {
+        if (closed || ledger != null) return;
+        if (!(page == null ? service.ready() : service.floatingReady())) {
+            close();
+            return;
+        }
+        try {
+            draft = prepareEditor(draft, page);
+        } catch (SQLiteException error) {
+            Toast.makeText(this, "暂时无法打开账本，请稍后重试", Toast.LENGTH_LONG).show();
+            close();
+            return;
+        }
         if (quickAtPrompt && clearExpense && MerchantCorrections.quickEnabled(this)) {
             boolean committed = false;
             try {
@@ -226,20 +299,22 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 Toast.makeText(this, "一键记账失败，请核对后保存", Toast.LENGTH_SHORT).show();
             }
             if (committed) {
-                saved(false);
+                saved(LocalDate.now(), "支出", draft.cents, "CNY");
                 close();
-                service.showExpenseNotice(draft.cents);
                 return;
             }
         }
         if (page != null && !showDialog(page.source)) return;
-        editor.showReview(dialog, draft);
+        editor.showReview(dialog);
         if (draft.cents == 0) {
             Toast.makeText(this, "未能确定金额，请手动填写并核对商家和备注", Toast.LENGTH_LONG).show();
         }
     }
 
-    private void saved(boolean refreshEditor) {
+    private void saved(LocalDate date, String kind, long cents, String currency) {
+        entries = null;
+        AutoBooking.recorded(this, date);
+        service.showSavedNotice(date, kind, cents, currency);
         // The first successful save consumes this screenshot, even when “再记” keeps the form open.
         ScreenshotCleanup target = cleanup;
         cleanup = null;
@@ -247,8 +322,6 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             Context app = getApplicationContext();
             OCR.execute(() -> ScreenshotFolder.deleteUnchanged(app, target));
         }
-        AutoBooking.revision++;
-        if (refreshEditor) entries = ledger.entries();
     }
 
     void close() {
@@ -256,6 +329,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         closed = true;
         main.removeCallbacks(waitTimeout);
         if (work != null) work.cancel(true);
+        if (merchantWork != null) merchantWork.cancel(true);
         if (child != null) child.dismiss();
         dialog.setOnDismissListener(null);
         dialog.dismiss();

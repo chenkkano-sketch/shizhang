@@ -8,11 +8,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.database.sqlite.SQLiteException;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -25,10 +28,11 @@ import android.widget.Toast;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.lang.ref.WeakReference;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /** All enabled recognition paths share one prompt and one editable review at a time. */
 public final class AutoBookingService extends AccessibilityService
@@ -43,7 +47,9 @@ public final class AutoBookingService extends AccessibilityService
     private ScreenshotObserver observer;
     private PaymentPageReader pages;
     private PaymentPageHistory history;
-    private boolean pageOverlay;
+    private FloatingBooking floating;
+    private enum Overlay { PAYMENT, SCREENSHOT, FLOATING }
+    private Overlay overlay;
     private AutoBookingPrompt prompt;
     private ScreenshotRequest request;
     private AutoBookingOverlay booking;
@@ -58,7 +64,8 @@ public final class AutoBookingService extends AccessibilityService
     // Android service diagnostics only. No page content, package names or ledger data.
     @Override protected void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
         writer.println("Booking: active=" + (pages != null) + " assist=" + AutoBooking.windowOcr(this)
-                + " prompts=" + pagePrompts + " visible=" + (pageOverlay && prompt != null)
+                + " floating=" + (floating != null)
+                + " prompts=" + pagePrompts + " visible=" + (overlay == Overlay.PAYMENT && prompt != null)
                 + " clicks=" + clicks + " receipts=" + receipts + " webViews=" + webViews);
         if (pages != null) pages.dump(writer);
     }
@@ -71,7 +78,12 @@ public final class AutoBookingService extends AccessibilityService
     };
 
     static boolean isWatching() {
-        return isWatchingScreenshots() || isWatchingPages();
+        return isWatchingScreenshots() || isWatchingPages() || isWatchingFloating();
+    }
+
+    static boolean isWatchingFloating() {
+        AutoBookingService service = connected.get();
+        return service != null && service.floating != null;
     }
 
     static boolean isWatchingPages() {
@@ -120,7 +132,7 @@ public final class AutoBookingService extends AccessibilityService
 
     static void testPrompt(Context host) {
         AutoBookingService service = connected.get();
-        if (service == null || (!service.ready() && !service.pagesReady())) {
+        if (service == null || (!service.ready() && !service.pagesReady() && !service.floatingReady())) {
             Toast.makeText(host, "请检查自动记账设置，并重新开启「" + host.getString(R.string.auto_booking_service)
                     + "」", Toast.LENGTH_LONG).show();
             return;
@@ -145,7 +157,7 @@ public final class AutoBookingService extends AccessibilityService
 
     @Override public void onSharedPreferenceChanged(SharedPreferences preferences, String key) {
         if (!AutoBooking.ENABLED.equals(key) && !AutoBooking.ACTIVE.equals(key)
-                && !AutoBooking.WINDOW_OCR.equals(key)) return;
+                && !AutoBooking.WINDOW_OCR.equals(key) && !AutoBooking.FLOATING.equals(key)) return;
         if (AutoBooking.WINDOW_OCR.equals(key) && pages != null) {
             receiptUntil = 0;
             pages.cancel();
@@ -158,7 +170,7 @@ public final class AutoBookingService extends AccessibilityService
     private void configureEvents() {
         AccessibilityServiceInfo info = getServiceInfo();
         if (info == null) return;
-        List<String> packages = new ArrayList<>();
+        Set<String> packages = new LinkedHashSet<>();
         info.eventTypes = 0;
         if (AutoBooking.enabled(this)) {
             packages.add(PREVIEW_PACKAGE);
@@ -169,6 +181,11 @@ public final class AutoBookingService extends AccessibilityService
             info.eventTypes |= PAGE_EVENTS;
             if (AutoBooking.windowOcr(this)) info.eventTypes |= AccessibilityEvent.TYPE_VIEW_CLICKED;
         }
+        if (AutoBooking.floating(this)) {
+            packages.addAll(FloatingBill.PACKAGES);
+            info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        }
         info.packageNames = packages.toArray(new String[0]);
         setServiceInfo(info);
     }
@@ -178,6 +195,14 @@ public final class AutoBookingService extends AccessibilityService
         long age = SystemClock.uptimeMillis() - event.getEventTime();
         if (age < 0 || age > 3000) return;
         String pkg = event.getPackageName().toString();
+        if (floating != null && overlay == null && FloatingBill.PACKAGES.contains(pkg)) {
+            if (event.isPassword()) floating.pause();
+            else {
+                floating.resume();
+                floating.changed();
+            }
+        }
+        if (floating != null && floating.busy()) return;
         if (!PREVIEW_PACKAGE.equals(pkg)) {
             if (pages == null || prompt != null || booking != null || !PaymentPage.PACKAGES.contains(pkg)
                     || !pagesReady()) return;
@@ -200,7 +225,8 @@ public final class AutoBookingService extends AccessibilityService
             return;
         }
         // HyperOS previews carry no consent to read either a window or an image.
-        if (observer == null || pageOverlay || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (observer == null || (overlay != null && overlay != Overlay.SCREENSHOT)
+                || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || !TextUtils.equals(event.getClassName(), "android.widget.RelativeLayout") || !ready()) return;
         long preview = System.currentTimeMillis() - age;
         if (request != null && request.samePreview(preview)) return;
@@ -246,6 +272,15 @@ public final class AutoBookingService extends AccessibilityService
         return AutoBooking.active(this) && unlocked();
     }
 
+    boolean floatingReady() {
+        return AutoBooking.floating(this) && unlocked();
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (floating != null) floating.resize();
+    }
+
     private boolean unlocked() {
         return getSystemService(PowerManager.class).isInteractive()
                 && !getSystemService(KeyguardManager.class).isKeyguardLocked();
@@ -256,59 +291,97 @@ public final class AutoBookingService extends AccessibilityService
             stopWatching();
             return;
         }
-        boolean hadPages = pages != null, hadObserver = observer != null;
+        boolean hadPages = pages != null, hadObserver = observer != null, hadBall = floating != null;
+        if (!AutoBooking.floating(this)) {
+            stopFloating();
+            if (overlay == Overlay.FLOATING) dismissOverlays();
+        } else {
+            if (floating == null) floating = new FloatingBooking(this, background());
+            if (overlay == null) floating.resume();
+        }
         if (!AutoBooking.active(this)) {
             stopPages();
-            if (pageOverlay) dismissOverlays();
+            if (overlay == Overlay.PAYMENT) dismissOverlays();
         } else if (pages == null) {
             history = new PaymentPageHistory();
             pages = new PaymentPageReader(this, this::offerPage);
         }
         if (!ready()) {
             stopScreenshots();
-            if (hadObserver && !pageOverlay) dismissOverlays();
+            if (hadObserver && overlay == Overlay.SCREENSHOT) dismissOverlays();
         } else if (observer == null) {
             startScreenshots();
         }
-        if (hadPages != (pages != null) || hadObserver != (observer != null)) notifyStatus();
+        if (hadPages != (pages != null) || hadObserver != (observer != null) || hadBall != (floating != null)) notifyStatus();
+    }
+
+    private Looper background() {
+        if (thread == null) {
+            thread = new HandlerThread("AutoBooking");
+            thread.start();
+        }
+        return thread.getLooper();
     }
 
     private void startScreenshots() {
-        if (thread == null) {
-            thread = new HandlerThread("ScreenshotObserver");
-            thread.start();
-        }
         try {
-            observer = new ScreenshotObserver(getApplicationContext(), new Handler(thread.getLooper()), this::published);
+            observer = new ScreenshotObserver(getApplicationContext(), new Handler(background()), this::published);
         } catch (SecurityException | IllegalArgumentException denied) {
             stopScreenshots();
         }
     }
 
     private void offerPage(PaymentPage page) {
-        if (pages == null || prompt != null || booking != null || !pagesReady()
+        if (pages == null || overlay != null || (floating != null && floating.busy()) || !pagesReady()
                 || !history.offer(page, SystemClock.elapsedRealtime())) return;
-        pages.cancel();
-        pageOverlay = true;
-        boolean quick = MerchantCorrections.quickEnabled(this);
-        prompt = new AutoBookingPrompt(this, page, accepted -> {
+        startOverlay(Overlay.PAYMENT);
+        booking = new AutoBookingOverlay(this, false, this::finishOverlay);
+        PaymentPage reviewed;
+        try {
+            reviewed = booking.preparePage(page);
+        } catch (SQLiteException error) {
+            booking.close();
+            Toast.makeText(this, "暂时无法打开账本，请稍后重试", Toast.LENGTH_LONG).show();
+            return;
+        }
+        prompt = new AutoBookingPrompt(this, reviewed, booking.paymentSummary(), choice -> {
             prompt = null;
-            if (!accepted || !pagesReady()) {
-                pageOverlay = false;
-                return;
-            }
-            booking = new AutoBookingOverlay(this, quick, () -> {
-                booking = null;
-                pageOverlay = false;
-            });
-            booking.showPage(page);
+            if (choice == AutoBookingPrompt.Choice.DISMISS) booking.close();
+            else booking.confirmPage(reviewed, choice == AutoBookingPrompt.Choice.SAVE);
         });
         prompt.show();
         if (prompt != null) pagePrompts++;
     }
 
+    void beginFloatingRead() {
+        receiptUntil = 0;
+        if (pages != null) pages.cancel();
+    }
+
+    void reviewFloating(PaymentPage page) {
+        if (floating == null || overlay != null || !floatingReady()) return;
+        startOverlay(Overlay.FLOATING);
+        // A manual read takes precedence over an automatic prompt for the same payment.
+        if (history != null && page.bill.cents > 0) history.offer(page, SystemClock.elapsedRealtime());
+        booking = new AutoBookingOverlay(this, false, this::finishOverlay);
+        booking.showFloating(page);
+    }
+
+    private void startOverlay(Overlay source) {
+        overlay = source;
+        if (floating != null) floating.pause();
+        if (pages != null) pages.cancel();
+    }
+
+    private void finishOverlay() {
+        overlay = null;
+        booking = null;
+        prompt = null;
+        if (floating != null && floatingReady()) floating.resume();
+    }
+
     private void published(long id, long takenAt) {
-        if (pageOverlay || !ready()) return;
+        if ((overlay != null && overlay != Overlay.SCREENSHOT) || (floating != null && floating.busy()) || !ready()) return;
         long now = System.currentTimeMillis();
         if (request != null && request.attach(id, takenAt, now)) {
             // A declined or expired prompt stays dismissed even when the file arrives later.
@@ -329,8 +402,8 @@ public final class AutoBookingService extends AccessibilityService
 
     private void ask(ScreenshotRequest capture) {
         if (booking != null || (capture != null && !ready())) return;
-        if (pages != null) pages.cancel();
         if (prompt != null) prompt.dismiss();
+        startOverlay(Overlay.SCREENSHOT);
         boolean test = capture == null;
         if (!test) {
             request = capture;
@@ -340,24 +413,34 @@ public final class AutoBookingService extends AccessibilityService
         boolean quick = MerchantCorrections.quickEnabled(this);
         prompt = new AutoBookingPrompt(this, test, accepted -> {
             prompt = null;
-            if (test || !accepted) return;
+            if (test || !accepted) {
+                finishOverlay();
+                return;
+            }
             if (!ready()) {
+                finishOverlay();
                 Toast.makeText(this, "请解锁手机并检查自动记账和照片访问权限", Toast.LENGTH_LONG).show();
                 return;
             }
             // A background startActivity can be silently dropped even after a tap on the prompt.
-            booking = new AutoBookingOverlay(this, quick, () -> booking = null);
+            booking = new AutoBookingOverlay(this, quick, this::finishOverlay);
             booking.show(ScreenshotObserver.imageUri(capture.mediaId()));
         });
         prompt.show();
     }
 
     private void stopWatching() {
-        boolean watching = observer != null || pages != null;
+        boolean watching = observer != null || pages != null || floating != null;
+        stopFloating();
         stopPages();
         stopScreenshots();
         dismissOverlays();
         if (watching) notifyStatus();
+    }
+
+    private void stopFloating() {
+        if (floating != null) floating.pause();
+        floating = null;
     }
 
     private void stopPages() {
@@ -379,14 +462,15 @@ public final class AutoBookingService extends AccessibilityService
         receiptUntil = 0;
         if (pages != null) pages.cancel();
         dismissOverlays();
+        if (floating != null) floating.pause();
     }
 
-    // The review dialog is never opened on the quick path. Give the same short
-    // confirmation over the source app, without intercepting a tap or taking focus.
-    void showExpenseNotice(long cents) {
+    // Confirm only a committed write, without intercepting a tap or taking focus.
+    void showSavedNotice(LocalDate date, String kind, long cents, String currency) {
         dismissExpenseNotice();
         if (DemoMode.enabled(this) || !unlocked()) return;
-        String message = "已记支出 " + ThemeColors.mask(this, ExchangeRates.format(cents, "CNY"));
+        String message = "已记" + kind + " " + ThemeColors.mask(this, ExchangeRates.format(cents, currency))
+                + "  ·  " + (date.equals(LocalDate.now()) ? "今天" : date);
         int unit = Math.round(4 * getResources().getDisplayMetrics().density);
         TextView notice = new TextView(this);
         notice.setText("✓  " + message);

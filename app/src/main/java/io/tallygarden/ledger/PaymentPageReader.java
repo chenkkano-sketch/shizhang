@@ -4,8 +4,6 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.TextUtils;
-import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.PrintWriter;
 import java.util.function.Consumer;
@@ -84,11 +82,7 @@ final class PaymentPageReader {
     private final class Scan implements Runnable {
         final String pkg;
         final int window;
-        private final StringBuilder text = new StringBuilder();
-        private int remaining = 320;
-        private String last = "";
-        private boolean sensitive;
-        private int activeId = -1;
+        private PaymentWindow active;
 
         Scan(String pkg, int window) {
             this.pkg = pkg;
@@ -100,13 +94,16 @@ final class PaymentPageReader {
             PaymentPage result = null;
             boolean candidate = false, empty = false, list = false, menu = false;
             try {
-                if (current == this && service.pagesReady() && sameWindow(true) && current == this) {
-                    String visible = text.toString();
+                PaymentWindow.Snapshot snapshot = current == this && service.pagesReady()
+                        ? PaymentWindow.read(service, pkg, window, () -> current == this) : null;
+                if (snapshot != null && current == this) {
+                    active = snapshot.window;
+                    String visible = snapshot.visible();
                     PaymentPage page = PaymentPage.parse(pkg, visible);
-                    if (current == this && service.pagesReady() && sameWindow(false)
+                    if (current == this && service.pagesReady() && active.matches(PaymentWindow.active(service))
                             && SystemClock.uptimeMillis() - start < 3000) {
-                        result = page;
-                        if (page == null && !sensitive && activeId >= 0 && AutoBooking.windowOcr(service)) {
+                        result = page == null || snapshot.sensitive ? page : page.withSuggestions(snapshot.additionalNames());
+                        if (page == null && !snapshot.sensitive && active.id >= 0 && AutoBooking.windowOcr(service)) {
                             list = PaymentPage.TAOBAO.equals(pkg) && WindowCaptureGate.flashList(visible);
                             menu = PaymentPage.TAOBAO.equals(pkg) && visible.length() < 60
                                     && visible.contains("返回") && visible.contains("•••");
@@ -118,8 +115,6 @@ final class PaymentPageReader {
             } catch (IllegalStateException | SecurityException | IllegalArgumentException | IndexOutOfBoundsException unavailable) {
                 // The view or permission can disappear between node queries.
             }
-            text.setLength(0);
-            last = "";
             PaymentPage draft = result;
             boolean checkImage = candidate, missingText = empty, flashList = list, menuOnly = menu;
             main.post(() -> {
@@ -128,14 +123,14 @@ final class PaymentPageReader {
                 scans++;
                 if (missingText) blanks++;
                 long now = SystemClock.uptimeMillis();
-                if (flashList) gate.sawFlashList(activeId, now);
+                if (flashList) gate.sawFlashList(active.id, now);
                 if (draft == null && (checkImage || ((missingText || menuOnly) && gate.hasTitle(now)))) {
                     candidates++;
                     long delay = gate.delay(now);
                     if (delay == 0) {
                         captures++;
                         gate.captured(now);
-                        PaymentWindowOcr.read(service, activeId, this::allowed, this::recognized);
+                        PaymentWindowOcr.read(service, active.id, this::allowed, this::recognized);
                         return;
                     }
                     if (delay > 0) {
@@ -149,12 +144,8 @@ final class PaymentPageReader {
         }
 
         private boolean allowed() {
-            if (current != this || !AutoBooking.windowOcr(service) || !service.pagesReady()) return false;
-            try {
-                return activeId >= 0 && sameWindow(false);
-            } catch (RuntimeException unavailable) {
-                return false;
-            }
+            return current == this && AutoBooking.windowOcr(service) && service.pagesReady()
+                    && active != null && active.id >= 0 && active.matches(PaymentWindow.active(service));
         }
 
         private void recognized(String imageText) {
@@ -197,52 +188,6 @@ final class PaymentPageReader {
                 matches++;
                 onPage.accept(draft);
             }
-        }
-
-        private boolean sameWindow(boolean read) {
-            AccessibilityNodeInfo root = service.getRootInActiveWindow();
-            if (root == null) return false;
-            try {
-                if (!TextUtils.equals(pkg, root.getPackageName()) || root.isPassword()) return false;
-                if (!read) return root.getWindowId() == activeId;
-                activeId = root.getWindowId();
-                return (window < 0 || window == activeId) && collect(root, 0);
-            } finally {
-                root.recycle();
-            }
-        }
-
-        private boolean collect(AccessibilityNodeInfo node, int depth) {
-            if (current != this || depth > 40 || --remaining < 0 || node.isPassword()) return false;
-            if (node.isEditable() || (node.getPackageName() != null && !TextUtils.equals(pkg, node.getPackageName()))) {
-                if (node.isVisibleToUser() && (node.isFocused() || !node.isEditable())) sensitive = true;
-                return true;
-            }
-            if (node.isVisibleToUser()) {
-                CharSequence value = node.getText();
-                if (TextUtils.isEmpty(value)) value = node.getContentDescription();
-                if (value != null && value.length() <= 1024) {
-                    String line = value.toString().trim();
-                    if (!line.isEmpty() && !line.equals(last)) {
-                        text.append(line).append('\n');
-                        last = line;
-                        if (text.length() > 12_000) return false;
-                    }
-                }
-            }
-            int count = node.getChildCount();
-            if (count > remaining) return false;
-            for (int index = 0; index < count; index++) {
-                if (current != this) return false;
-                AccessibilityNodeInfo child = node.getChild(index);
-                if (child == null) continue;
-                try {
-                    if (!collect(child, depth + 1)) return false;
-                } finally {
-                    child.recycle();
-                }
-            }
-            return true;
         }
     }
 }

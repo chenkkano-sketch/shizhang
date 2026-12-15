@@ -5,6 +5,17 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 public class CashDeckTest {
+    @Test public void expandedLabelsStayTappableThroughoutTheDrag() {
+        assertEquals(1f, CashDeck.labelScale(0), 0f);
+        assertEquals(.82f, CashDeck.labelScale(1), .001f);
+        for (float reveal : new float[]{0f, .25f, .5f, 1f}) {
+            for (float y : new float[]{452, 475, 505, 633, 698}) {
+                float displayed = 698 + (y - 698) * CashDeck.labelScale(reveal);
+                assertEquals(y, CashDeck.labelY(displayed, reveal), .001f);
+            }
+        }
+    }
+
     @Test public void nineHundredsAndTwentyHundredsAreDrawnInFull() {
         for (int count = 1; count <= 20; count++) {
             check("CNY", count * 10_000L, count);

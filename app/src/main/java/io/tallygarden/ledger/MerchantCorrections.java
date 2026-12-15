@@ -177,7 +177,15 @@ final class MerchantCorrections {
     }
 
     static void clear(Ledger ledger) {
-        ledger.getWritableDatabase().delete("ledger_extras", "key GLOB ?", ALL);
+        SQLiteDatabase db = ledger.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("ledger_extras", "key GLOB ?", ALL);
+            MerchantNames.clear(db);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     // Deleted account IDs can be reissued. Preserve the category but forget the link immediately.

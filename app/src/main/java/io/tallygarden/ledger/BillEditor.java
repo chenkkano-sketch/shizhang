@@ -359,6 +359,7 @@ final class BillEditor {
         if (openedFromService) begin(initialService, false);
         else if (original == null) showCatalog();
         else showDetails();
+        DialogMotion.page(dialog, root, () -> amountMask == null && (!details || original != null || openedFromService));
         dialog.show();
         Window window = dialog.getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -1117,11 +1118,9 @@ final class BillEditor {
 
     private GlassSurface backButton(boolean dark) {
         GlassSurface button = new GlassSurface(host, 24);
+        button.styleControl(false);
         button.setBackdrop(backdrop);
-        button.setTint(dark ? 0x66878d99 : 0xeaffffff);
-        button.setOptics(6, 7);
-        button.setBackground(round(0x18ffffff, 24));
-        softShadow(button, 7, 0x44000000);
+        button.setTint(dark ? 0x66878d99 : 0x9cffffff);
         Symbol icon = new Symbol("back", dark ? Color.WHITE : INK);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         button.addView(icon, new FrameLayout.LayoutParams(-1, -1));

@@ -4,45 +4,33 @@ import java.util.Locale;
 
 /** A design is independent of the account's currency, credit terms and balance rules. */
 enum CardFace {
-    DUNHUANG("cmbc_dunhuang", "民生银行", "民生 · 敦煌", Group.CHINA, true,
-            R.raw.face_cmbc_dunhuang, 0xff405d76),
-    WORLD("cmbc_world", "民生银行", "民生 · 世界之极", Group.CHINA, true,
-            R.raw.face_cmbc_world, 0xff495566),
-    TOWER("icbc_tower", "工商银行", "工行 · 塔影", Group.CHINA, true,
-            R.raw.face_icbc_tower, 0xff773535, 10, 7, 565, 357),
-    SIMPLE("icbc_simple", "工商银行", "工行 · 简爱", Group.CHINA, true,
-            R.raw.face_icbc_simple, 0xff756379, 10, 8, 466, 295),
-    QILIN("icbc_qilin", "工商银行", "工行 · 金麒麟", Group.CHINA, false,
-            R.raw.face_icbc_qilin, 0xff03658f),
-    DRAGON("ccb_dragon", "建设银行", "建行 · 龙卡通", Group.CHINA, false,
-            R.raw.face_ccb_dragon, 0xff937144, 6, 5, 328, 208),
-    TIGER("ccb_tiger", "建设银行", "建行 · 龙腾虎跃", Group.CHINA, false,
-            R.raw.face_ccb_tiger, 0xff477198, 11, 6, 356, 221),
-    CYPRESS("boc_cypress", "中国银行", "中行 · 麦田与柏树", Group.CHINA, false,
-            R.raw.face_boc_cypress, 0xff206e6d),
-    VILLAGE("boc_village", "中国银行", "中行 · 村庄", Group.CHINA, false,
-            R.raw.face_boc_village, 0xff546539),
-    SIGNATURE("boc_signature", "中国银行", "中行 · Visa 御玺", Group.CHINA, false,
-            R.raw.face_boc_signature, 0xff27282f),
-    PLATINUM("boc_platinum", "中国银行", "中行 · Visa 白金", Group.CHINA, false,
-            R.raw.face_boc_platinum, 0xff435368),
+    DUNHUANG("cmbc_dunhuang", "民生银行", "敦煌游鱼", Group.CHINA, true, R.raw.face_cmbc_dunhuang, 0xff405d76),
+    WORLD("cmbc_world", "民生银行", "世界之极", Group.CHINA, true, R.raw.face_cmbc_world, 0xff495566),
+    TOWER("icbc_tower", "工商银行", "双城塔影", Group.CHINA, true, R.raw.face_icbc_tower, 0xff773535),
+    SIMPLE("icbc_simple", "工商银行", "简爱玫瑰", Group.CHINA, true, 0, 0xff756379),
+    QILIN("icbc_qilin", "工商银行", "金麒麟", Group.CHINA, false, R.raw.face_icbc_qilin, 0xff03658f),
+    DRAGON("ccb_dragon", "建设银行", "金龙", Group.CHINA, false, R.raw.face_ccb_dragon, 0xff937144),
+    TIGER("ccb_tiger", "建设银行", "龙腾虎跃", Group.CHINA, false, R.raw.face_ccb_tiger, 0xff477198),
+    CYPRESS("boc_cypress", "中国银行", "麦田与柏树", Group.CHINA, false, R.raw.face_boc_cypress, 0xff206e6d),
+    VILLAGE("boc_village", "中国银行", "村庄", Group.CHINA, false, R.raw.face_boc_village, 0xff546539),
+    SIGNATURE("boc_signature", "中国银行", "墨色长城", Group.CHINA, false, R.raw.face_boc_signature, 0xff27282f),
+    PLATINUM("boc_platinum", "中国银行", "银色长城", Group.CHINA, false, R.raw.face_boc_platinum, 0xff435368),
+    PEONY("icbc_peony", "工商银行", "鎏金牡丹", Group.CHINA, true, R.raw.face_icbc_peony, 0xff7c3724),
+    LANDSCAPE("abc_landscape", "农业银行", "青绿江山", Group.CHINA, false, R.raw.face_abc_landscape, 0xff16685d),
+    FLOWERS("psbc_flowers", "邮储银行", "春日铃兰", Group.CHINA, false, R.raw.face_psbc_flowers, 0xff51795c),
+    TEMPLE("boc_temple", "中国银行", "天坛映霞", Group.CHINA, false, R.raw.face_boc_temple, 0xff9a3b31),
+    CMB_SUN("cmb_sun", "招商银行", "金葵朝阳", Group.CHINA, false, 0, 0xffb51523),
+    CMB_BLUE("cmb_blue", "招商银行", "蓝银葵花", Group.CHINA, false, 0, 0xff004a87),
+    COMM_WAVE("comm_wave", "交通银行", "太平洋潮汐", Group.CHINA, false, 0, 0xff04579a),
 
-    PREFERRED("chase_preferred", "Chase", "Sapphire Preferred", Group.ABROAD, true,
-            R.raw.face_chase_preferred, 0xff064675),
-    RESERVE("chase_reserve", "Chase", "Sapphire Reserve", Group.ABROAD, true,
-            R.raw.face_chase_reserve, 0xff292f39),
-    VENTURE("capitalone_venture", "Capital One", "Venture X", Group.ABROAD, true,
-            R.raw.face_capitalone_venture, 0xff143959),
-    SAVOR("capitalone_savor", "Capital One", "Savor", Group.ABROAD, true,
-            R.raw.face_capitalone_savor, 0xff903717),
-    SILVER("capitalone_silver", "Capital One", "Quicksilver", Group.ABROAD, true,
-            R.raw.face_capitalone_silver, 0xff535e70),
-    SEA("usbank_sea", "U.S. Bank", "U.S. Bank · 海龟", Group.ABROAD, false,
-            R.raw.face_usbank_sea, 0xff0c549c, 2, 9, 424, 275),
-    BEACH("usbank_beach", "U.S. Bank", "U.S. Bank · 海滩", Group.ABROAD, false,
-            R.raw.face_usbank_beach, 0xff136b82, 2, 9, 424, 275),
-    DBS("dbs_union", "星展银行", "星展 · 银联白金", Group.ABROAD, false,
-            R.raw.face_dbs_union, 0xff495879, 81, 192, 700, 581),
+    PREFERRED("chase_preferred", "Chase", "蓝宝石", Group.ABROAD, true, 0, 0xff064675),
+    RESERVE("chase_reserve", "Chase", "曜石棱光", Group.ABROAD, true, 0, 0xff292f39),
+    VENTURE("capitalone_venture", "Capital One", "午夜深蓝", Group.ABROAD, true, 0, 0xff143959),
+    SAVOR("capitalone_savor", "Capital One", "赤铜", Group.ABROAD, true, 0, 0xff903717),
+    SILVER("capitalone_silver", "Capital One", "流银", Group.ABROAD, true, 0, 0xff535e70),
+    SEA("usbank_sea", "U.S. Bank", "深海海龟", Group.ABROAD, false, R.raw.face_usbank_sea, 0xff0c549c),
+    BEACH("usbank_beach", "U.S. Bank", "日落海滩", Group.ABROAD, false, R.raw.face_usbank_beach, 0xff136b82),
+    DBS("dbs_union", "星展银行", "双城天际线", Group.ABROAD, false, 0, 0xff495879),
 
     WECHAT("wechat", "微信", "微信支付", Group.PAY, false, 0, 0xff008954),
     ALIPAY("alipay", "支付宝", "支付宝", Group.PAY, false, 0, 0xff055de0);
@@ -60,11 +48,9 @@ enum CardFace {
     final Group group;
     final boolean credit;
     final int image, tint;
-    // Some banks publish their front artwork on a larger transparent or white canvas.
-    final int[] crop;
 
     CardFace(String id, String issuer, String title, Group group, boolean credit,
-             int image, int tint, int... crop) {
+             int image, int tint) {
         this.id = id;
         this.issuer = issuer;
         this.title = title;
@@ -72,7 +58,6 @@ enum CardFace {
         this.credit = credit;
         this.image = image;
         this.tint = tint;
-        this.crop = crop;
     }
 
     static CardFace of(Ledger.Account account) {
@@ -82,11 +67,7 @@ enum CardFace {
 
     boolean pale() {
         return this == WORLD || this == SIMPLE || this == DRAGON || this == TIGER
-                || this == PLATINUM || this == DBS;
-    }
-
-    boolean rightMark() {
-        return image != 0 && this != WORLD && !issuer.equals("Chase") && !issuer.equals("Capital One");
+                || this == PLATINUM || this == DBS || this == FLOWERS;
     }
 
     static CardFace resolve(String id, String icon, String name, String type, int color,
@@ -128,6 +109,7 @@ enum CardFace {
             case "boc": return "中国银行";
             case "ccb": return "建设银行";
             case "abc": return "农业银行";
+            case "bcm": case "bocom": case "comm": return "交通银行";
             case "psbc": return "邮储银行";
             case "alipay": return "支付宝";
             case "wechat": case "wechatpay": return "微信";
@@ -152,6 +134,7 @@ enum CardFace {
         if (value.contains("工商银行") || value.contains("工行")) return "工商银行";
         if (value.contains("建设银行") || value.contains("建行")) return "建设银行";
         if (value.contains("农业银行") || value.contains("农行")) return "农业银行";
+        if (value.contains("交通银行") || value.startsWith("交行")) return "交通银行";
         if (value.contains("邮储") || value.contains("邮政储蓄")) return "邮储银行";
         if (value.contains("中国银行") || value.startsWith("中行")) return "中国银行";
         if (key.startsWith("chase") || value.contains("大通银行")) return "Chase";

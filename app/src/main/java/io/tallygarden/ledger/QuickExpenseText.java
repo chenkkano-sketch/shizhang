@@ -37,7 +37,6 @@ final class QuickExpenseText {
             "(?m)^(?:(?:合计|订单|总计|共|总)?实付(?:款|金额|合计)?|实际支付(?:金额)?|实际付款|已付款|已支付|"
             + "付款成功|支付成功|交易成功|支出(?:金额)?)(?:\\(元\\))?[:\\s]*(?:¥|人民币|CNY)?"
             + "(?:\\d{1,3}(?:,\\d{3}){1,2}|\\d{1,9})(?:\\.\\d{1,2})?(?:元|圆|CNY)?[>›〉]?$");
-    private static final Pattern FLASH = Pattern.compile("闪购|饿了么|商家正在备餐|骑手已取餐|订单已送到指定位置");
     private static final Pattern SUMMARY = Pattern.compile(
             "(?:价格明细|费用明细|总优惠|共优惠|优惠总额)[\\s:¥元\\d.,+\\-∧∨^]*实付|订单实付|合计实付|实付合计");
     private static final Pattern SPLIT_PRICE = Pattern.compile(
@@ -50,10 +49,9 @@ final class QuickExpenseText {
     static boolean eligible(String ocrText, AutoBillParser.Result draft) {
         if (ocrText == null || ocrText.isEmpty() || ocrText.length() > 12_000 || draft == null || draft.income
                 || draft.cents <= 0 || !certainMerchant(draft.merchant)) return false;
-        String raw = Normalizer.normalize(ocrText, Normalizer.Form.NFKC)
+        String raw = OrderText.normalize(Normalizer.normalize(ocrText, Normalizer.Form.NFKC)
                 .replace('−', '-').replace('—', '-').replace('\r', '\n')
-                .replaceAll("[\\u200B-\\u200F\\uFEFF]", "").replaceAll("[\\p{Z}\\t]+", " ")
-                .replaceAll("(?<=\\d)\\s*[.·。•]\\s*(?=\\d)", ".")
+                .replaceAll("[\\u200B-\\u200F\\uFEFF]", "").replaceAll("[\\p{Z}\\t]+", " "))
                 .replaceAll("(?<!\\d\\d)(?<=\\d) +(?=\\d(?!\\d))", "");
         if (SPLIT_PRICE.matcher(raw).find()) return false;
         String lines = raw.replace(" ", "").replaceAll("\\n+", "\n").trim();
@@ -74,7 +72,7 @@ final class QuickExpenseText {
                 || compact.contains("配送地址" + shop)) return false;
 
         boolean success = SUCCESS.matcher(lines).find();
-        if (!success && FLASH.matcher(compact).find()) {
+        if (!success && OrderText.FLASH.matcher(compact).find()) {
             // Ignore individual dishes only when there is one independently readable order total.
             Matcher summary = SUMMARY.matcher(lines);
             if (!summary.find()) return false;

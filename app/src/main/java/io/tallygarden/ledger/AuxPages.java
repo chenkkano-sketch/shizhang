@@ -57,7 +57,7 @@ final class AuxPages {
                 rates::rate, rates.hasRate(preferred) ? preferred : "CNY");
     }
 
-    void assistant(LinearLayout parent, Runnable back) {
+    void assistant(LinearLayout parent, Runnable back, View backdrop) {
         AiGateway.Config aiConfig = AiGateway.config(context);
         boolean cloud = aiConfig.keyPresent && ThemeColors.settings(context).getBoolean(ReplicaSettings.AI_ONLINE, false)
                 && ThemeColors.settings(context).getBoolean(ReplicaSettings.NETWORK_ENABLED, false);
@@ -72,8 +72,8 @@ final class AuxPages {
         header.setClipToPadding(false);
         padding(header, 16, 10, 16, 8);
         GlassSurface goBack = new GlassSurface(context, 24);
-        goBack.setTint(0xdbffffff);
-        goBack.setSoftShadow(10, 0x4d514656);
+        goBack.styleControl(false);
+        goBack.setBackdrop(backdrop);
         goBack.setContentDescription("返回");
         Icon arrow = new Icon("back", INK);
         arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
