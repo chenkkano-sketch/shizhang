@@ -137,7 +137,7 @@ public final class AutoBookingService extends AccessibilityService
                     + "」", Toast.LENGTH_LONG).show();
             return;
         }
-        service.ask(null);
+        service.ask(null, null);
     }
 
     @Override protected void onServiceConnected() {
@@ -224,18 +224,10 @@ public final class AutoBookingService extends AccessibilityService
                     || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
             return;
         }
-        // HyperOS previews carry no consent to read either a window or an image.
-        if (observer == null || (overlay != null && overlay != Overlay.SCREENSHOT)
+        // A HyperOS preview is just a hint to check MediaStore. It may never be saved.
+        if (observer == null || booking != null
                 || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || !TextUtils.equals(event.getClassName(), "android.widget.RelativeLayout") || !ready()) return;
-        long preview = System.currentTimeMillis() - age;
-        if (request != null && request.samePreview(preview)) return;
-        if (booking != null) {
-            // A second preview makes a pending match ambiguous. Keep the first draft editable.
-            booking.stopWaiting();
-            return;
-        }
-        ask(ScreenshotRequest.preview(preview, request));
         observer.checkPreview();
     }
 
@@ -335,7 +327,7 @@ public final class AutoBookingService extends AccessibilityService
         if (pages == null || overlay != null || (floating != null && floating.busy()) || !pagesReady()
                 || !history.offer(page, SystemClock.elapsedRealtime())) return;
         startOverlay(Overlay.PAYMENT);
-        booking = new AutoBookingOverlay(this, false, this::finishOverlay);
+        booking = new AutoBookingOverlay(this, this::finishOverlay);
         PaymentPage reviewed;
         try {
             reviewed = booking.preparePage(page);
@@ -354,6 +346,7 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     void beginFloatingRead() {
+        cancelScreenshot();
         receiptUntil = 0;
         if (pages != null) pages.cancel();
     }
@@ -363,11 +356,12 @@ public final class AutoBookingService extends AccessibilityService
         startOverlay(Overlay.FLOATING);
         // A manual read takes precedence over an automatic prompt for the same payment.
         if (history != null && page.bill.cents > 0) history.offer(page, SystemClock.elapsedRealtime());
-        booking = new AutoBookingOverlay(this, false, this::finishOverlay);
+        booking = new AutoBookingOverlay(this, this::finishOverlay);
         booking.showFloating(page);
     }
 
     private void startOverlay(Overlay source) {
+        cancelScreenshot();
         overlay = source;
         if (floating != null) floating.pause();
         if (pages != null) pages.cancel();
@@ -380,40 +374,34 @@ public final class AutoBookingService extends AccessibilityService
         if (floating != null && floatingReady()) floating.resume();
     }
 
-    private void published(long id, long takenAt) {
-        if ((overlay != null && overlay != Overlay.SCREENSHOT) || (floating != null && floating.busy()) || !ready()) return;
-        long now = System.currentTimeMillis();
-        if (request != null && request.attach(id, takenAt, now)) {
-            // A declined or expired prompt stays dismissed even when the file arrives later.
-            if (booking != null) booking.recognize(ScreenshotObserver.imageUri(id));
-            return;
-        }
-        if (request != null && request.awaitingPublication(now)) {
-            if (request.tooEarly(takenAt)) return;
-            if (takenAt == 0 && prompt == null) {
-                // Never apply consent to an undated row or reopen a dismissed preview for it.
-                request = null;
-                if (booking != null) booking.stopWaiting();
-                return;
-            }
-        }
-        if (booking == null) ask(ScreenshotRequest.published(now, id));
+    private void published(long id) {
+        if (observer == null || !ready() || booking != null || (floating != null && floating.busy())) return;
+        // Retire the previous offer before a tap could confirm the wrong screenshot.
+        if (overlay == Overlay.SCREENSHOT && prompt != null) prompt.dismiss();
+        cancelScreenshot();
+        lastCapture = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
+        notifyStatus();
+        request = new ScreenshotRequest(this, id, (bill, source) -> {
+            request = null;
+            if (bill != null && observer != null && overlay == null && (floating == null || !floating.busy())
+                    && ready()) ask(bill, source);
+        });
     }
 
-    private void ask(ScreenshotRequest capture) {
-        if (booking != null || (capture != null && !ready())) return;
+    private void cancelScreenshot() {
+        if (request != null) request.cancel();
+        request = null;
+    }
+
+    // A missing bill is reserved for the explicit settings test, which never opens an image.
+    private void ask(ScreenshotBill bill, ScreenshotCleanup source) {
+        if (booking != null) return;
         if (prompt != null) prompt.dismiss();
         startOverlay(Overlay.SCREENSHOT);
-        boolean test = capture == null;
-        if (!test) {
-            request = capture;
-            lastCapture = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
-            notifyStatus();
-        }
-        boolean quick = MerchantCorrections.quickEnabled(this);
-        prompt = new AutoBookingPrompt(this, test, accepted -> {
+        boolean quick = bill != null && bill.quickEligible && MerchantCorrections.quickEnabled(this);
+        prompt = new AutoBookingPrompt(this, bill, quick, accepted -> {
             prompt = null;
-            if (test || !accepted) {
+            if (bill == null || !accepted) {
                 finishOverlay();
                 return;
             }
@@ -423,8 +411,8 @@ public final class AutoBookingService extends AccessibilityService
                 return;
             }
             // A background startActivity can be silently dropped even after a tap on the prompt.
-            booking = new AutoBookingOverlay(this, quick, this::finishOverlay);
-            booking.show(ScreenshotObserver.imageUri(capture.mediaId()));
+            booking = new AutoBookingOverlay(this, this::finishOverlay);
+            booking.showScreenshot(bill.draft, source, quick);
         });
         prompt.show();
     }
@@ -451,7 +439,7 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     private void stopScreenshots() {
-        request = null;
+        cancelScreenshot();
         if (observer != null) {
             observer.close();
             observer = null;
@@ -459,6 +447,7 @@ public final class AutoBookingService extends AccessibilityService
     }
 
     @Override public void onInterrupt() {
+        cancelScreenshot();
         receiptUntil = 0;
         if (pages != null) pages.cancel();
         dismissOverlays();

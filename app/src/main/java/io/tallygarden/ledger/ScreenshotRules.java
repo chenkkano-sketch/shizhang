@@ -24,7 +24,7 @@ final class ScreenshotRules {
                 // Other devices use different naming conventions.
             }
         }
-        // DATE_ADDED is publication time, not evidence that the user accepted this image.
+        // DATE_ADDED can be much later than the actual capture.
         return taken < 10_000_000_000L ? taken * 1000 : taken;
     }
 

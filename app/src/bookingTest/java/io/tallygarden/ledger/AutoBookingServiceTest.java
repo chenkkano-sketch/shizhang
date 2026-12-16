@@ -6,8 +6,10 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Application;
 import android.app.Dialog;
 import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -40,7 +42,10 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowAccessibilityService;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowToast;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -54,9 +59,25 @@ import static org.junit.Assert.*;
 
 /** Runs the actual service, overlays, SQLite and activity against synthetic Android windows. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 36, qualifiers = "zh-rCN-w390dp-h840dp-420dpi", shadows = AutoBookingServiceTest.Windows.class)
+@Config(sdk = 36, qualifiers = "zh-rCN-w390dp-h840dp-420dpi",
+        shadows = {AutoBookingServiceTest.Windows.class, AutoBookingServiceTest.ScreenshotOcr.class})
 @LooperMode(LooperMode.Mode.PAUSED)
 public class AutoBookingServiceTest {
+    // Substitute only the native image reader. Run the real worker, parser, prompt and editor.
+    @Implements(value = AutoBillOcr.class, isInAndroidSdk = false)
+    public static class ScreenshotOcr {
+        static AutoBillOcr.Reading reading;
+        static Uri image;
+        static int calls;
+
+        @Implementation protected static AutoBillOcr.Reading recognize(Context context, Uri uri) throws IOException {
+            calls++;
+            image = uri;
+            if (reading == null) throw new IOException("unreadable");
+            return reading;
+        }
+    }
+
     @Implements(AccessibilityService.class)
     public static class Windows extends ShadowAccessibilityService {
         AccessibilityServiceInfo info = new AccessibilityServiceInfo();
@@ -99,6 +120,8 @@ public class AutoBookingServiceTest {
     private Ledger ledger;
 
     @Before public void setup() {
+        ScreenshotOcr.calls = 0;
+        ScreenshotOcr.reading = null;
         app = RuntimeEnvironment.getApplication();
         Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_IMAGES);
         Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
@@ -218,6 +241,170 @@ public class AutoBookingServiceTest {
         assertTrue(button.performClick());
         idle(150);
         return button;
+    }
+
+    private void enableScreenshots() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        flag(AutoBooking.ENABLED, true);
+        assertTrue(AutoBookingService.isWatchingScreenshots());
+    }
+
+    // Leave completion queued on the main thread so that cancellation races are deterministic.
+    private void publish(long id, String text, boolean restored) throws Exception {
+        ScreenshotOcr.reading = text == null ? null : new AutoBillOcr.Reading(text, restored);
+        ScreenshotObserver.Listener listener = (ScreenshotObserver.Listener) field(field(service, "observer"), "listener");
+        listener.published(id);
+        ((Future<?>) field(field(service, "request"), "work")).get(5, TimeUnit.SECONDS);
+        assertEquals(ScreenshotObserver.imageUri(id), ScreenshotOcr.image);
+    }
+
+    @Test public void screenshotPreviewAndUnrelatedImagesStaySilentButManualTestWorks() throws Exception {
+        enableScreenshots();
+        AccessibilityEvent preview = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+        preview.setPackageName("com.miui.screenshot");
+        preview.setClassName("android.widget.RelativeLayout");
+        preview.setEventTime(SystemClock.uptimeMillis());
+        service.onAccessibilityEvent(preview);
+        preview.recycle();
+        assertNull(prompt());
+        assertEquals(0, ScreenshotOcr.calls);
+        publish(51, "本局胜利\n积分 +120\n用时 12:35", false);
+        idle(100);
+        assertFalse(AutoBookingService.lastCaptureTime().isEmpty());
+        assertNull(prompt());
+        publish(52, null, false);
+        idle(100);
+        assertNull(prompt());
+        assertNull(booking());
+        assertNull(ShadowToast.getTextOfLatestToast());
+        AutoBookingService.testPrompt(app);
+        click(prompt(), "知道了");
+        assertEquals(2, ScreenshotOcr.calls);
+        assertTrue(ledger.entries().isEmpty());
+    }
+
+    @Test public void screenshotReadsOnceAndRequiresAnExplicitChoice() throws Exception {
+        enableScreenshots();
+        publish(60, ORDER, false);
+        assertNull(prompt());
+        idle(100);
+        assertNotNull(prompt());
+        assertNull(booking());
+        assertTrue(ledger.entries().isEmpty());
+        click(prompt(), "否");
+        assertNull(booking());
+        assertTrue(ledger.entries().isEmpty());
+        publish(61, ORDER, false);
+        idle(100);
+        click(prompt(), "是");
+        assertNotNull(find(review(), "商家  青禾文具店"));
+        assertTrue(ledger.entries().isEmpty());
+        click(review(), "完成");
+        assertEquals(1, ledger.entries().size());
+        assertEquals(-3500, ledger.entries().get(0).cents);
+        assertEquals(2, ScreenshotOcr.calls);
+    }
+
+    @Test public void screenshotLateResultsLoseToNewerImagesLockAndRevocation() throws Exception {
+        enableScreenshots();
+        publish(70, ORDER, false);
+        publish(71, "无关截图", false);
+        idle(100);
+        assertNull(prompt());
+        publish(72, ORDER, false);
+        Shadows.shadowOf(app.getSystemService(KeyguardManager.class)).setKeyguardLocked(true);
+        idle(100);
+        assertNull(prompt());
+        Shadows.shadowOf(app.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
+        publish(73, ORDER, false);
+        service.onInterrupt();
+        idle(100);
+        assertNull(prompt());
+        publish(74, ORDER, false);
+        flag(AutoBooking.ENABLED, false);
+        assertNull(prompt());
+        assertFalse(AutoBookingService.isWatchingScreenshots());
+        assertTrue(ledger.entries().isEmpty());
+    }
+
+    @Test public void screenshotMerchantOnlyAndJdTotalBothOpenForReview() throws Exception {
+        enableScreenshots();
+        MerchantCorrections.setQuickEnabled(app, true);
+        publish(90, "商户名称：青禾书局", false);
+        idle(100);
+        click(prompt(), "是");
+        assertNotNull(find(review(), "商家  青禾书局"));
+        assertNull(field(booking(), "cleanup"));
+        booking().close();
+        publish(91, "已签收\n自营 京东\n到手¥7.9\n到手¥28.11\n实付款 共减¥11.83 合计¥35.97 >\n全部订单信息", false);
+        idle(100);
+        click(prompt(), "是");
+        assertTrue(ledger.entries().isEmpty());
+        click(review(), "完成");
+        assertEquals(-3597, ledger.entries().get(0).cents);
+    }
+
+    @Test public void screenshotNonBillDoesNotHideBallOrDisplaceAPayment() throws Exception {
+        enableScreenshots();
+        FloatingBall ball = showBall(PaymentPage.ALIPAY, PAYMENT);
+        publish(100, "游戏结算\n得分 +120", false);
+        idle(100);
+        assertNotNull(ball.getParent());
+        assertNull(prompt());
+        automatic();
+        AutoBookingPrompt payment = prompt();
+        ((ScreenshotObserver.Listener) field(field(service, "observer"), "listener")).published(101);
+        assertSame(payment, prompt());
+        assertEquals(1, ScreenshotOcr.calls);
+        click(payment, "忽略");
+    }
+
+    @Test public void screenshotQuickSaveRequiresConfirmationAndUncorrectedAmount() throws Exception {
+        enableScreenshots();
+        String shop = "青禾小馆";
+        String text = "商户名称：" + shop + "\n实付 ¥18.50";
+        long account = ledger.accounts().get(0).id;
+        for (int i = 0; i < 2; i++) {
+            ledger.saveTransaction(new Ledger.Entry(0, -100, account, 0, LocalDate.now(), "餐饮", shop), shop, "");
+        }
+        MerchantCorrections.update(ledger, shop, "drink", account);
+        MerchantCorrections.setQuickEnabled(app, true);
+        publish(80, text, true);
+        idle(100);
+        click(prompt(), "是");
+        assertNotNull(review());
+        booking().close();
+        publish(81, text, false);
+        idle(100);
+        assertEquals(2, ledger.entries().size());
+        click(prompt(), "是");
+        assertNull(booking());
+        assertEquals(3, ledger.entries().size());
+        assertEquals(1, ledger.entries().stream().filter(e -> e.cents == -1850).count());
+    }
+
+    @Test public void screenshotLegacyPermissionNeedsFreshOptIn() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES);
+        flag("enabled", true);
+        assertFalse(AutoBooking.enabled(app));
+        assertFalse(AutoBookingService.isWatchingScreenshots());
+        try (ActivityController<MainActivity> activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            View modal = ShadowDialog.getLatestDialog().getWindow().getDecorView();
+            assertNotNull(find(modal, "继续使用截屏自动记账？"));
+            assertFalse(AutoBooking.enabled(app));
+            click(modal, "同意并开启");
+            assertTrue(AutoBookingService.isWatchingScreenshots());
+            assertFalse(AutoBooking.takeLegacyScreenshotSetting(app));
+        }
+    }
+
+    @Test public void screenshotDecliningUpgradeLeavesRecognitionOff() {
+        flag("enabled", true);
+        try (ActivityController<MainActivity> activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+            click(ShadowDialog.getLatestDialog().getWindow().getDecorView(), "暂不开启");
+            assertFalse(AutoBooking.enabled(app));
+            assertFalse(AutoBooking.takeLegacyScreenshotSetting(app));
+        }
     }
 
     @Test public void confirmCommitsExactlyOnceAndSurvivesReopen() {
@@ -761,6 +948,29 @@ public class AutoBookingServiceTest {
         flag(AutoBooking.FLOATING, false);
         assertFalse(AutoBookingService.isWatching());
         assertEquals(1, windows.disabled);
+    }
+
+    @Test public void jdFloatingReadsGroupedSpokenTotalInALargeOrderWindow() {
+        FloatingBall ball = showBall(FloatingBill.JD, "完成\n已签收\n店铺名称 青禾文具店\n全部订单信息");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        for (int i = 0; i < 330; i++) {
+            AccessibilityNodeInfo spacer = AccessibilityNodeInfo.obtain();
+            spacer.setPackageName(FloatingBill.JD);
+            Shadows.shadowOf(root).addChild(spacer);
+        }
+        AccessibilityNodeInfo summary = AccessibilityNodeInfo.obtain();
+        summary.setVisibleToUser(true);
+        summary.setPackageName(FloatingBill.JD);
+        summary.setText("实付款");
+        summary.setContentDescription("共减￥11.83，合计￥35.97");
+        Shadows.shadowOf(root).addChild(summary);
+        ball.performClick();
+        flush("floating", 200);
+        assertEquals(0, windows.captures);
+        assertTrue(ledger.entries().isEmpty());
+        click(review(), "完成");
+        assertEquals("京东", ledger.entries().get(0).appName);
+        assertEquals(-3597, ledger.entries().get(0).cents);
     }
 
     @Test public void staleWindowAndRevokedOptionDiscardLateImage() {

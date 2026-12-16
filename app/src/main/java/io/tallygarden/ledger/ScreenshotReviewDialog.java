@@ -23,7 +23,7 @@ import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
-/** Focusable screenshot window, including the progress view shown before review. */
+/** Focusable review window shared by all automatic booking methods. */
 final class ScreenshotReviewDialog extends Dialog {
     private static final PathInterpolator SETTLE = new PathInterpolator(.2f, .8f, .2f, 1);
     private final int slop;
@@ -41,7 +41,7 @@ final class ScreenshotReviewDialog extends Dialog {
 
     ScreenshotReviewDialog(Context context) {
         super(context, android.R.style.Theme_Material_Light_NoActionBar);
-        // Set the surface format before show(), while the progress view is still being built.
+        // Set the surface format before show().
         Window window = getWindow();
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setFormat(PixelFormat.TRANSLUCENT);

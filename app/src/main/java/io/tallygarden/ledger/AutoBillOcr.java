@@ -4,7 +4,9 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
@@ -26,7 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** Worker-thread OCR shared by accepted MediaStore screenshots and opt-in window captures. */
+/** Worker-thread OCR shared by opt-in screenshot recognition and window captures. */
 final class AutoBillOcr {
     private AutoBillOcr() {}
 
@@ -53,7 +55,7 @@ final class AutoBillOcr {
         try (TextRecognizer recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build())) {
             normalizeBackground(bitmap);
             task = recognizer.process(InputImage.fromBitmap(bitmap, 0));
-            return readingOrder(Tasks.await(task, 20, TimeUnit.SECONDS), bitmap);
+            return readingOrder(Tasks.await(task, 20, TimeUnit.SECONDS), bitmap, recognizer);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IOException("识别已取消", error);
@@ -108,7 +110,7 @@ final class AutoBillOcr {
     }
 
     // Receipts often put labels and values in separate text blocks (columns).
-    private static Reading readingOrder(Text text, Bitmap bitmap) {
+    private static Reading readingOrder(Text text, Bitmap bitmap, TextRecognizer recognizer) {
         List<Text.Line> lines = new ArrayList<>();
         for (Text.TextBlock block : text.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
@@ -119,7 +121,7 @@ final class AutoBillOcr {
         lines.sort(Comparator.comparingInt(line -> line.getBoundingBox().centerY()));
         StringBuilder result = new StringBuilder();
         String previous = "";
-        boolean restored = false;
+        boolean restored = false, checkedTotal = false;
         int start = 0;
         while (start < lines.size()) {
             Rect first = lines.get(start).getBoundingBox();
@@ -138,7 +140,21 @@ final class AutoBillOcr {
                 joined.append(row.get(i).getText());
             }
             String raw = joined.toString();
-            String checked = checkPrice(bitmap, row.get(row.size() - 1).getBoundingBox(), previous, raw);
+            int last = row.size() - 1;
+            // The disclosure arrow following a JD total can form a separate text block.
+            if (last > 0 && row.get(last).getText().trim().matches("[>›»〉》]")) last--;
+            Rect anchor = row.get(last).getBoundingBox();
+            String checked = checkPrice(bitmap, anchor, previous, raw);
+            if (!checkedTotal && (raw.contains("计") || previous.contains("计"))) {
+                String label = previous.matches(".*合\\s*计[：: ¥￥]*") ? "合计" : "";
+                String price = JdOrder.amount(label + checked);
+                if (price.matches("\\d{1,6}\\.\\d{2}")) {
+                    checkedTotal = true;
+                    checked = checkTotal(bitmap, anchor, result, label + checked, price.indexOf('.'), recognizer);
+                    if (checked.isEmpty()) return new Reading("", true);
+                    checked = checked.substring(label.length());
+                }
+            }
             restored |= !raw.equals(checked);
             if (result.length() > 0) result.append('\n');
             result.append(checked);
@@ -146,6 +162,44 @@ final class AutoBillOcr {
             start = end;
         }
         return new Reading(result.toString(), restored);
+    }
+
+    // The first large digit sometimes gets merged with the small ¥. Include ink
+    // outside the reported bounding box, and retry just the number, once.
+    private static String checkTotal(Bitmap bitmap, Rect last, StringBuilder history, String row,
+                                     int digits, TextRecognizer recognizer) {
+        int h = last.height();
+        if (h < 12 || h > 160) return row;
+        int left = Math.max(0, last.right - h * (digits + 8));
+        int top = Math.max(0, last.top - h * 2 / 3);
+        int width = Math.min(bitmap.getWidth(), last.right + h / 2) - left;
+        int height = Math.min(bitmap.getHeight(), last.bottom + h / 3) - top;
+        if (width <= 0 || height <= 0 || width * height > 260_000) return row;
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, left, top, width, height);
+        ReceiptDecimal.Ink box = ReceiptDecimal.totalBox(pixels, width, height);
+        if (box == null || box.wholeDigits != digits + 1) return row;
+        Rect src = new Rect(left + box.left, top + box.top, left + box.right + 1, top + box.bottom + 1);
+        int w = Math.max(1, src.width() * 80 / src.height());
+        Bitmap number = Bitmap.createBitmap(w + 48, 128, Bitmap.Config.ARGB_8888);
+        Task<Text> task = null;
+        String isolated = "";
+        try {
+            Canvas canvas = new Canvas(number);
+            canvas.drawColor(Color.WHITE);
+            canvas.drawBitmap(bitmap, src, new Rect(24, 24, 24 + w, 104), new Paint(Paint.FILTER_BITMAP_FLAG));
+            task = recognizer.process(InputImage.fromBitmap(number, 0));
+            isolated = Tasks.await(task, 3, TimeUnit.SECONDS).getText();
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return "";
+        } catch (ExecutionException | TimeoutException | RuntimeException unavailable) {
+            // Independent item evidence may still confirm the digit count.
+        } finally {
+            if (task == null || task.isComplete()) number.recycle();
+            else task.addOnCompleteListener(Runnable::run, ignored -> number.recycle());
+        }
+        return JdOrder.verify(history.toString(), row, box.wholeDigits, isolated);
     }
 
     // A line may contain the discount as well. Anchor at the right of the last

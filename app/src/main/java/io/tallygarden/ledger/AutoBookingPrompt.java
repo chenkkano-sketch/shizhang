@@ -27,8 +27,11 @@ final class AutoBookingPrompt extends LinearLayout {
     private final Runnable timeout = this::dismiss;
     private boolean shown;
 
-    AutoBookingPrompt(Context context, boolean test, Consumer<Boolean> onChoice) {
-        this(context, test, null, "", choice -> onChoice.accept(choice == Choice.REVIEW));
+    AutoBookingPrompt(Context context, ScreenshotBill bill, boolean quick, Consumer<Boolean> onChoice) {
+        this(context, bill == null, null, bill == null ? "这条提示不会记账"
+                : quick ? "符合条件的常用商家将直接保存"
+                : bill.draft.cents > 0 ? "点「是」核对账单" : "已识别商家，点「是」补填金额",
+                choice -> onChoice.accept(choice == Choice.REVIEW));
     }
 
     AutoBookingPrompt(Context context, PaymentPage page, String summary, Consumer<Choice> onChoice) {
@@ -53,15 +56,14 @@ final class AutoBookingPrompt extends LinearLayout {
         ImageView logo = new ImageView(context);
         logo.setImageResource(R.drawable.app_icon);
         header.addView(logo, new LayoutParams(dp(22), dp(22)));
-        String source = test ? "提示测试" : page == null ? "检测到截屏" : page.source;
+        String source = test ? "提示测试" : page == null ? "截屏识别" : page.source;
         int muted = ThemeColors.text(context, 0xff65666d);
         TextView label = text(context.getString(R.string.app_name) + "  ·  " + source, 13, muted);
         label.setPadding(dp(8), 0, 0, 0);
         header.addView(label);
         addView(header);
         String heading = test ? "右侧提示显示正常" : "使用自动记账吗？";
-        boolean quick = !test && !payment && MerchantCorrections.quickEnabled(context);
-        String subtitle = test ? "这条提示不会记账" : quick ? "符合条件的常用商家将直接保存" : "在本机识别金额和备注";
+        String subtitle = summary;
         if (page != null) {
             String amount = ThemeColors.mask(context, ExchangeRates.format(page.bill.cents, "CNY"));
             heading = (page.bill.income ? "收入 " : "支出 ") + amount;

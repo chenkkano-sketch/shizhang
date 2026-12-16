@@ -1,56 +1,51 @@
 package io.tallygarden.ledger;
 
-/** Joins a Xiaomi preview and its MediaStore publication into a single consent prompt. */
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.BiConsumer;
+
+/** Screen one published screenshot without reserving a window or opening the ledger. */
 final class ScreenshotRequest {
-    private static final long PREVIEW_DELAY_MS = 1_500;
-    private static final long DUPLICATE_EVENT_MS = 200;
-    private static final long CLOCK_SKEW_MS = 50;
-    private final long detectedAt;
-    private final long earliestCapture;
-    private long mediaId;
+    private static final ExecutorService OCR = Executors.newSingleThreadExecutor();
+    private final Future<?> work;
+    private volatile boolean cancelled;
 
-    private ScreenshotRequest(long detectedAt, long earliestCapture, long mediaId) {
-        this.detectedAt = detectedAt;
-        this.earliestCapture = earliestCapture;
-        this.mediaId = mediaId;
+    ScreenshotRequest(AutoBookingService service, long id, BiConsumer<ScreenshotBill, ScreenshotCleanup> done) {
+        Handler main = new Handler(Looper.getMainLooper());
+        Context app = service.getApplicationContext();
+        Uri image = ScreenshotObserver.imageUri(id);
+        work = OCR.submit(() -> {
+            ScreenshotBill bill = null;
+            ScreenshotCleanup source = null;
+            try {
+                if (!cancelled && service.ready()) source = ScreenshotFolder.identify(app, image);
+                if (!cancelled && service.ready()) {
+                    AutoBillOcr.Reading reading = AutoBillOcr.recognize(app, image);
+                    if (cancelled) return;
+                    bill = ScreenshotBill.parse(reading.text,
+                            !reading.restoredDecimal && MerchantCorrections.quickEnabled(app));
+                }
+            } catch (IOException | RuntimeException | LinkageError | OutOfMemoryError unavailable) {
+                // An unreadable image or unavailable model should never interrupt the foreground app.
+            }
+            ScreenshotBill result = bill;
+            ScreenshotCleanup original = source;
+            main.post(() -> {
+                // Cancellation can race a completed recognition already posted to the main thread.
+                if (!cancelled) done.accept(result, original);
+            });
+        });
     }
 
-    static ScreenshotRequest preview(long at, ScreenshotRequest previous) {
-        long earliest = at - PREVIEW_DELAY_MS;
-        // A late file from the previous preview must not inherit a newer tap.
-        if (previous != null && previous.awaitingPublication(at)) {
-            earliest = Math.max(earliest, previous.detectedAt + CLOCK_SKEW_MS + 1);
-        }
-        return new ScreenshotRequest(at, earliest, 0);
-    }
-
-    static ScreenshotRequest published(long at, long id) {
-        return new ScreenshotRequest(at, 0, id);
-    }
-
-    long mediaId() {
-        return mediaId;
-    }
-
-    boolean samePreview(long eventAt) {
-        // Media may have been delivered before a queued preview event. A later
-        // preview, however, may represent a second rapid screenshot.
-        return eventAt >= detectedAt - PREVIEW_DELAY_MS && eventAt <= detectedAt + DUPLICATE_EVENT_MS;
-    }
-
-    boolean awaitingPublication(long now) {
-        return mediaId == 0 && now >= detectedAt && now - detectedAt <= ScreenshotRules.MAX_AGE_MS;
-    }
-
-    boolean tooEarly(long takenAt) {
-        return takenAt > 0 && takenAt < earliestCapture;
-    }
-
-    boolean attach(long id, long takenAt, long now) {
-        // A picture taken after the preview cannot be the one the user accepted.
-        if (!awaitingPublication(now) || id <= 0 || takenAt <= 0
-                || tooEarly(takenAt) || takenAt > detectedAt + CLOCK_SKEW_MS) return false;
-        mediaId = id;
-        return true;
+    void cancel() {
+        cancelled = true;
+        work.cancel(true);
     }
 }

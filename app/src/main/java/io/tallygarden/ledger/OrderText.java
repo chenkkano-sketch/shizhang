@@ -13,11 +13,14 @@ final class OrderText {
     private static final Pattern WRAPPED = Pattern.compile(
             "(\\([^()\\r\\n]{1,20})\\r?\\n([^()\\r\\n]{1,20}(?:店|分部)\\))");
     private static final Pattern DECIMAL = Pattern.compile("(?<=\\d)\\s*[.·。•‧∙⋅]\\s*(?=\\d)");
-    private static final Pattern YUAN = Pattern.compile("(实付(?:款|金额)?|实际支付|付款金额|支付金额)[:\\s]*[Yy](?=\\s*\\d)");
+    private static final Pattern YUAN = Pattern.compile("(实付(?:款|金额)?|实际支付|付款金额|支付金额|合计)[:\\s]*[Yy](?=\\s*\\d)");
+    // JD can expose both column titles before the two prices, even in separate nodes.
+    private static final Pattern SAVINGS_COLUMNS = Pattern.compile(
+            "共减[:\\s]*合计[:\\s]*([-+]?¥?\\s*[0-9.,]+元?)(?:\\s+|(?=¥))(¥?\\s*[0-9.,]+元?)(?=$|[\\s>›»〉》])");
     private static final Pattern SHOP_DOT = Pattern.compile("(?<=\\p{L}) *[•·∙] *(?=\\p{L})");
     private static final Pattern BROKEN_PAID = Pattern.compile(
-            "(?:实付(?:款|金额)?|实际支付(?:金额)?|实际付款|付款金额|支付金额|交易金额)[:\\s]*¥?\\s*"
-            + "(?:\\d[\\d.,]*[a-zA-Z](?![a-zA-Z])|\\d{1,9}\\s+\\d{1,2}(?= *元? *(?:\\n|$)))");
+            "(?:实付(?:款|金额)?|实际支付(?:金额)?|实际付款|付款金额|支付金额|交易金额|合计)[:\\s]*¥?\\s*"
+            + "(?:\\d[\\d.,]*[a-zA-Z](?![a-zA-Z])|\\d{1,9}\\s+\\d{1,2}(?= *元? *(?:[>›»〉》\\n]|$)))");
 
     static String joinBranches(String text) {
         String unwrapped = WRAPPED.matcher(text).replaceAll("$1$2");
@@ -28,6 +31,12 @@ final class OrderText {
     // shop names and grouped thousands independent from price punctuation.
     static String normalize(String text) {
         String joined = DECIMAL.matcher(text).replaceAll(".");
+        if (joined.contains("计")) {
+            joined = joined.replaceAll("合\\s+计", "合计").replaceAll("共\\s+减", "共减");
+            joined = SAVINGS_COLUMNS.matcher(joined).replaceAll("共减$1 合计$2");
+            // A lone value after both headings is ambiguous. Never take it as a total.
+            joined = joined.replaceAll("共减[:\\s]*合计", "共减");
+        }
         joined = YUAN.matcher(joined).replaceAll("$1¥");
         return SHOP_DOT.matcher(joined).replaceAll("·");
     }

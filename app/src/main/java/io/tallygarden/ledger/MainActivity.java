@@ -209,7 +209,16 @@ public final class MainActivity extends Activity {
         }
         followAutoBooking();
         render();
-        if (!presenting && newDemoWorkbook && saved == null) root.post(() -> LedgerReminders.requestFirstRunPermission(this));
+        if (AutoBooking.takeLegacyScreenshotSetting(this)) {
+            LedgerModal.confirm(this, LedgerModal.Mark.POST, "继续使用截屏自动记账？",
+                    "截屏记账已暂停。为了减少无关提示，新版会在询问前读取截图。\n\n" + AutoBooking.SCREENSHOT_DISCLOSURE,
+                    "暂不开启", "同意并开启", () -> {
+                        AutoBooking.setScreenshots(this, true);
+                        if (screen == Screen.SETTINGS) render();
+                    });
+        } else if (!presenting && newDemoWorkbook && saved == null) {
+            root.post(() -> LedgerReminders.requestFirstRunPermission(this));
+        }
         if (saved != null && scroll != null && (screen != Screen.PRIMARY || tab != 0)) {
             int savedScroll = saved.getInt("pageScroll");
             ScrollView target = scroll;

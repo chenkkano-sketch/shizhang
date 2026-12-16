@@ -1,5 +1,6 @@
 package io.tallygarden.ledger;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -27,6 +28,14 @@ final class FloatingBill {
             + "已支付|已付款|付款金额|支付金额|支付成功|付款成功|交易金额|支出(?:金额)?|收入(?:金额)?|收款成功)"
             + "[:\\s]*[+\\-]?(?:¥|人民币|CNY)?[+\\-]?\\s*\\d");
     private static final Pattern SIGNED = Pattern.compile("(?m)^(?:¥?[-+]|[-+]¥)\\s*\\d");
+    // A JD detail footer can read “实付款  共减¥11.83  合计¥35.97  >”.
+    private static final Pattern JD_TOTAL = Pattern.compile(
+            "(?m)(?:^|[0-9元]|实付款:?|订单)合计(?:\\(元\\))?[:\\s]*(?:¥|人民币|CNY)?\\s*\\d");
+    private static final Pattern JD_DETAIL = Pattern.compile(
+            "订单详情|订单编号|订单号|全部订单信息|支付方式|付款方式|已签收|已送达|实付");
+    private static final Pattern JD_LIST = Pattern.compile("筛选订单|批量管理");
+    private static final Pattern JD_FIELD = Pattern.compile("(?:订单)?(?:合计|实付(?:款|金额|总额)?|共减)[:：]?");
+    private static final Pattern JD_PRICE = Pattern.compile("(?:[¥￥]|人民币|CNY)?\\s*[\\d.,]+元?");
     private static final Pattern CONTACT = Pattern.compile(
             "(?m)^(?:联系方式|配送地址|收货地址|收件地址|送至|配送至|收货人|收件人|联系人|手机号|取单码|取餐码)[: ]*\\n?[^\\n]*$");
     private static final Pattern PERSONAL = Pattern.compile(
@@ -43,20 +52,69 @@ final class FloatingBill {
         return mayRead(text) && !NOT_A_BILL.matcher(text.replaceAll("\\s+", "")).find();
     }
 
+    // “全部订单信息” expands one JD order. “全部订单” by itself is a list.
+    static boolean jdSafe(String text) {
+        if (!mayRead(text)) return false;
+        String compact = text.replaceAll("\\s+", "").replace("全部订单信息", "");
+        return !NOT_A_BILL.matcher(compact).find() && !JD_LIST.matcher(compact).find()
+                && !multipleOrders(PaymentPage.normalize(text));
+    }
+
+    // Some versions expose a label as the node text and its price as the spoken label,
+    // or vice versa. Keep a separate reading so prices are never counted twice.
+    static String jdSpokenNode(String text, String description) {
+        if (JD_FIELD.matcher(text).matches() && (JD_PRICE.matcher(description).matches()
+                || description.startsWith("共减"))) {
+            return text + " " + description;
+        }
+        if (JD_FIELD.matcher(description).matches() && JD_PRICE.matcher(text).matches()) {
+            return description + " " + text;
+        }
+        return description;
+    }
+
+    static PaymentPage jdNodes(String visible, String spoken) {
+        PaymentPage primary = parse(JD, visible);
+        if (spoken.isEmpty()) return primary;
+        if (!jdSafe(visible) || !jdSafe(spoken)) return null;
+        if (primary == null) return parse(JD, spoken);
+        return combine(JD, primary, spoken);
+    }
+
     static List<String> names(String text) {
         return mayCapture(text) && !multipleOrders(PaymentPage.normalize(text))
                 ? MerchantSuggestions.names(text) : Collections.emptyList();
     }
 
-    // When a total is already available, an optional image may only add choices. Never
-    // replace the amount or import a store from a different order in the same window.
+    // An optional image normally adds only store choices. A clipped JD total needs
+    // both matching order metadata and an independently readable longer price.
     static PaymentPage combine(String pkg, PaymentPage original, String image) {
         PaymentPage scanned = parse(pkg, image);
         if (original == null) return scanned == null ? blank(pkg).withSuggestions(names(image)) : scanned;
-        if (scanned == null || scanned.bill.cents != original.bill.cents || scanned.bill.income != original.bill.income
+        if (scanned == null || scanned.bill.income != original.bill.income
                 || original.orderHash != 0 && scanned.orderHash != 0 && original.orderHash != scanned.orderHash
                 || original.time != null && scanned.time != null && !original.time.equals(scanned.time)) return original;
+        if (scanned.bill.cents != original.bill.cents) {
+            if (!JD.equals(pkg) || !fullJdTotal(image, original, scanned)) return original;
+            AutoBillParser.Result prior = original.bill;
+            original = original.withBill(new AutoBillParser.Result(scanned.bill.cents, prior.remark, false,
+                    prior.merchant, prior.merchantSuggestions));
+        }
         return original.withSuggestions(scanned.bill.merchantSuggestions);
+    }
+
+    static boolean verifyJdTotal(String text, PaymentPage page) {
+        return page != null && page.bill.cents < 1000 && JdOrder.summary(text, page.bill.cents);
+    }
+
+    private static boolean fullJdTotal(String image, PaymentPage original, PaymentPage scanned) {
+        boolean sameOrder = original.orderHash != 0 && original.orderHash == scanned.orderHash;
+        boolean samePurchase = original.time != null && original.time.equals(scanned.time)
+                && !original.bill.merchant.isEmpty() && original.bill.merchant.equals(scanned.bill.merchant);
+        if (!sameOrder && !samePurchase) return false;
+        String before = BigDecimal.valueOf(original.bill.cents, 2).toPlainString();
+        String after = BigDecimal.valueOf(scanned.bill.cents, 2).toPlainString();
+        return after.length() == before.length() + 1 && after.endsWith(before) && JdOrder.summary(image, scanned.bill.cents);
     }
 
     static PaymentPage parse(String pkg, String raw) {
@@ -65,7 +123,14 @@ final class FloatingBill {
                 .replaceAll("(?<=[一-龥]) +(?=[一-龥])", "")
                 .replaceAll("(?<=实付)(?:金额|款)?\\s*\\((?:(?:含|免|包)运费|含配送费|含邮费|含运费[¥\\d.]+元?)\\)", "")
                 .replaceAll("实付总额|实际付款", "实付金额");
-        if (NOT_A_BILL.matcher(text.replaceAll("\\s+", "")).find() || multipleOrders(text)) return null;
+        if (JD.equals(pkg)) {
+            if (!jdSafe(text)) return null;
+            text = text.replaceAll("实\\s*付\\s*款", "实付款")
+                    .replaceAll("实\\s*付\\s*金\\s*额", "实付金额")
+                    .replaceAll("(实付(?:款|金额)?[:\\s]*¥?\\s*\\d)\\s+(\\d\\.\\d{1,2})(?![\\d.])", "$1$2");
+            text = JdOrder.checkTotal(text);
+            if (text.isEmpty()) return null;
+        } else if (NOT_A_BILL.matcher(text.replaceAll("\\s+", "")).find() || multipleOrders(text)) return null;
 
         // Prefer the strict order totals (in particular, Taobao delivery subtotals are not bills).
         PaymentPage strict = PaymentPage.parse(pkg, text);
@@ -77,7 +142,8 @@ final class FloatingBill {
             return strict;
         }
         boolean wallet = PaymentPage.ALIPAY.equals(pkg);
-        if (!LABEL.matcher(text).find() && !(wallet && (text.contains("账单详情") || text.contains("交易详情"))
+        boolean jdTotal = JD.equals(pkg) && JD_DETAIL.matcher(text).find() && JD_TOTAL.matcher(text.replace(" ", "")).find();
+        if (!jdTotal && !LABEL.matcher(text).find() && !(wallet && (text.contains("账单详情") || text.contains("交易详情"))
                 && SIGNED.matcher(text).find())) return null;
         if (OrderText.FLASH.matcher(text).find() && !text.matches("(?s).*(?:价格明细|费用明细|总优惠|合计实付|订单实付).*")) return null;
         AutoBillParser.Result draft = AutoBillParser.parse(CONTACT.matcher(text).replaceAll(""));

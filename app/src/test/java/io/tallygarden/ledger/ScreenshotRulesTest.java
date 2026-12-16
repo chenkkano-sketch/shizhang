@@ -2,11 +2,29 @@ package io.tallygarden.ledger;
 
 import org.junit.Test;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public final class ScreenshotRulesTest {
     private static final long NOW = 1_800_000_000_500L;
+
+    @Test public void lateRedmiPublicationMustStillBelongToThisSession() {
+        long capture = LocalDateTime.of(2026, 12, 12, 10, 11, 12, 123_000_000)
+                .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        long saved = capture + 6500;
+        String name = "Screenshot_2026-12-12-10-11-12-123_com.tencent.mm.jpg";
+        long taken = ScreenshotRules.captureTime(name, saved);
+        assertEquals(capture, taken);
+        assertTrue(ScreenshotRules.matches(name, null, saved / 1000, taken, capture - 1, saved));
+        assertFalse(ScreenshotRules.matches(name, null, saved / 1000, taken, capture + 1, saved));
+        assertEquals(capture, ScreenshotRules.captureTime("Screenshot_2026-99-99-33-11-42-888.jpg", capture));
+        assertEquals(capture - 123, ScreenshotRules.captureTime(null, capture / 1000));
+        assertEquals(0, ScreenshotRules.captureTime("截屏.jpg", 0));
+    }
 
     @Test public void detectsNewScreenshotsByNameOrAlbum() {
         for (String name : new String[]{"Screenshot_20261212.png", "Screen Shot.png", "screen-capture.png",

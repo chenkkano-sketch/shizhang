@@ -38,7 +38,7 @@ final class AutoBillParser {
     // Require a whole token. Never match the tail of a date, a long ID or a malformed price.
     private static final Pattern MONEY = Pattern.compile(
             "(?<![0-9.,+/-])(?<![0-9]:)([+-]?(?:¥|人民币|CNY)?[+-]?)"
-            + "((?:[0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{1,9})(?:\\.[0-9]{1,2})?)(元|圆|CNY)?"
+            + "((?:[0-9]{1,3}(?:,[0-9]{3}){1,2}|[0-9]{1,9})(?:\\.[0-9]{1,2})?)(?!元[宝气素旦年件宵券])(元|圆|CNY)?"
             + "(?![0-9.,:/%年月日时分折万亿-]|[A-Z]{3}|[美港日澳欧]元|港币|英镑)");
     private static final String END = "(?:\\(元\\))?:?$";
     private static final Pattern PAID = Pattern.compile(
@@ -60,13 +60,15 @@ final class AutoBillParser {
             "适用门店|家门店|黄金会员|成长值|保级|评价有礼|写评价|评分|很糟|很棒|较差|^一般$|^还行$|已使用|待使用|"
             + "免预约|随时退|到店吃|过期自动退|安心吃保障|导航|距你|再来一单|美团券|^美团$|^单人[·•.]|^双人[·•.]");
     private static final Pattern OTHER = Pattern.compile(
-            "余额|可用|剩余|优惠|减免|抵扣|折扣|已省|立减|满减|淘金币|红包抵|运费|手续费|服务费|原价|单价|总价|已下满|实付满|"
+            "余额|可用|剩余|优惠|减免|抵扣|折扣|已省|立减|满减|共减|到手|商品合计|淘金币|红包抵|运费|手续费|服务费|原价|单价|总价|已下满|实付满|"
             + "编号|订单号|流水号|单号|手机号|卡号|尾号|银行卡|信用卡|储蓄卡|付款方式|时间|日期|积分|成长值|券|返现|找零");
     private static final Pattern PAYMENT = Pattern.compile(
             "(?:(?:支付|付款|交易|消费|转账|收款|到账|退款|入账|支出|收入)金额|"
             + "收款到账|收款成功|到账|退款成功|收入|支出|已支付|已收款)" + END);
     private static final Pattern DUE = Pattern.compile("(?:应付(?:款|金额)?|待支付|需支付)" + END);
     private static final Pattern TOTAL = Pattern.compile("(?:合计|总计|总额|金额)" + END);
+    private static final Pattern ORDER_TOTAL = Pattern.compile("^(?:订单|实付款:?)?合计" + END);
+    private static final int ORDER_TOTAL_RANK = 6;
     private static final Pattern INCOME = Pattern.compile(
             "微信收款|收款到账|收款成功|收款金额|入账金额|到账金额|已到账|收到转账|退款成功|退款金额|已退款|收入|实收|^已收款");
     private static final Pattern BILL = Pattern.compile("支付成功|付款成功|交易成功|账单详情|交易详情|收款成功|微信支付");
@@ -92,6 +94,10 @@ final class AutoBillParser {
             + "依据餐量提供餐具|添加备注|填写备注|[¥@]|(?:[0-9][ -]?){5}|^[^a-zA-Z一-龥]+$");
 
     static Result parse(String text) {
+        return parse(text, true);
+    }
+
+    static Result parse(String text, boolean allowBareAmounts) {
         String normalized = OrderText.normalize(Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC)
                 .replace('−', '-').replace('—', '-').replaceAll("[ \\t]+", " ")
                 .replaceAll("(?m)^[ ]+|[ ]+$", "").replaceAll("¥[\\r\\n]+(?=[0-9])", "¥").trim());
@@ -129,6 +135,9 @@ final class AutoBillParser {
                 start = money.end();
                 int rank = rank(label, money, line, summary);
                 if (rank == 0 || rank < best || (deal && rank < 5)) continue;
+                // A score (+20) or rating (4.8) needs receipt context. Match the currency
+                // on this price so an unrelated balance or discount cannot qualify it.
+                if (!allowBareAmounts && !clearAmount(rank, label, money)) continue;
                 long value = new BigDecimal(money.group(2).replace(",", "")).movePointRight(2).longValueExact();
                 if (rank == best) {
                     // Conflicting prices of equal priority are left for manual input.
@@ -153,14 +162,22 @@ final class AutoBillParser {
         return details(lines, row, BILL.matcher(normalized).find(), deal, cents, income);
     }
 
+    private static boolean clearAmount(int rank, String label, Matcher money) {
+        if (rank > ORDER_TOTAL_RANK || label.contains("金额") || label.contains("(元)")) return true;
+        if (rank == ORDER_TOTAL_RANK && money.group(2).contains(".")) return true;
+        String prefix = money.group(1);
+        return prefix.contains("¥") || prefix.contains("人民币") || prefix.contains("CNY") || money.group(3) != null;
+    }
+
     private static int rank(String label, Matcher money, String line, boolean summary) {
         if (FEE.matcher(label).find()) return 0;
-        if (summary && PAID.matcher(label).find()) return 10;
-        if (ORDER_PAID.matcher(label).find()) return 9;
-        if (PAID.matcher(label).find()) return 8;
+        if (summary && PAID.matcher(label).find()) return 11;
+        if (ORDER_PAID.matcher(label).find()) return 10;
+        if (PAID.matcher(label).find()) return 9;
         if (OTHER.matcher(label).find()) return 0;
-        if (PAYMENT.matcher(label).find()) return 7;
-        if (DUE.matcher(label).find()) return 6;
+        if (PAYMENT.matcher(label).find()) return 8;
+        if (DUE.matcher(label).find()) return 7;
+        if (ORDER_TOTAL.matcher(label).matches()) return ORDER_TOTAL_RANK;
         if (TOTAL.matcher(label).find()) return 5;
         String prefix = money.group(1);
         if (prefix.contains("+") || prefix.contains("-")) return 4;

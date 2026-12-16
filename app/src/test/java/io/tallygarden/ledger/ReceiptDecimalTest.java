@@ -13,6 +13,11 @@ public class ReceiptDecimalTest {
     @Test public void onlyInspectUnpunctuatedPaidTotalsAtTheEndOfTheRow() {
         assertEquals("174", ReceiptDecimal.digits("", ROW));
         assertEquals("174", ReceiptDecimal.digits("实付款", "¥ 17 4"));
+        assertEquals("3597", ReceiptDecimal.digits("", "实付款 共减¥11.83 合计¥3597"));
+        assertEquals("3597", ReceiptDecimal.digits("合 计", "￥ 35 97"));
+        String jd = "实付款 共减¥11.83 合计¥3597 〉";
+        assertEquals("3597", ReceiptDecimal.digits("", jd));
+        assertEquals("实付款 共减¥11.83 合计¥35.97 〉", ReceiptDecimal.insert(jd, "3597", 2));
         assertEquals("１７４", ReceiptDecimal.digits("", "实 付 款 ￥ １７４"));
         assertEquals("实付款￥１７.４", ReceiptDecimal.insert("实付款￥ １７４", "１７４", 1));
         assertEquals("¥17.4", ReceiptDecimal.insert("¥ 17 4", "174", 1));

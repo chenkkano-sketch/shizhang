@@ -132,19 +132,26 @@ final class FloatingBooking {
             long start = SystemClock.uptimeMillis();
             PaymentPage page = null;
             List<String> hints = Collections.emptyList();
-            boolean capture = false;
+            boolean capture = false, verifyTotal = false;
             try {
                 PaymentWindow.Snapshot snapshot = PaymentWindow.read(service, window.pkg, window.id,
                         () -> reading == this && SystemClock.uptimeMillis() - start < 3_000);
                 if (snapshot != null && !snapshot.sensitive && reading == this) {
                     String text = snapshot.visible();
-                    page = FloatingBill.parse(window.pkg, text);
-                    boolean safe = FloatingBill.mayCapture(text);
+                    boolean jd = FloatingBill.JD.equals(window.pkg);
+                    String spoken = snapshot.jdSpoken();
+                    boolean safe = jd ? FloatingBill.jdSafe(text) && FloatingBill.jdSafe(spoken)
+                            : FloatingBill.mayCapture(text);
+                    if (jd) {
+                        if (safe && !snapshot.missingChild) page = FloatingBill.jdNodes(text, spoken);
+                        verifyTotal = FloatingBill.verifyJdTotal(text, page) || FloatingBill.verifyJdTotal(spoken, page);
+                    } else page = FloatingBill.parse(window.pkg, text);
                     if (safe) {
                         hints = snapshot.additionalNames();
-                        if (page == null) hints = MerchantSuggestions.merge(FloatingBill.names(text), hints);
+                        if (page == null) hints = MerchantSuggestions.merge(
+                                jd ? MerchantSuggestions.names(text) : FloatingBill.names(text), hints);
                     }
-                    boolean missing = page == null || (page.bill.merchant.isEmpty()
+                    boolean missing = page == null || verifyTotal || (page.bill.merchant.isEmpty()
                             && page.bill.merchantSuggestions.isEmpty() && hints.isEmpty());
                     capture = missing && Build.VERSION.SDK_INT >= 34 && window.id >= 0 && FloatingBill.mayRead(text)
                             && (safe || PaymentPage.TAOBAO.equals(window.pkg) && TaobaoOrder.candidate(text));
@@ -155,6 +162,7 @@ final class FloatingBooking {
             PaymentPage draft = page;
             List<String> choices = hints;
             boolean useImage = capture;
+            boolean namesOnly = draft != null && !verifyTotal;
             main.post(() -> {
                 if (reading != this) return;
                 original = draft;
@@ -163,7 +171,7 @@ final class FloatingBooking {
                     finish(draft);
                     return;
                 }
-                if (draft != null) {
+                if (namesOnly) {
                     main.removeCallbacks(timeout);
                     main.postDelayed(timeout, 1800);
                 }

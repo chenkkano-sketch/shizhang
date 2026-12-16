@@ -339,12 +339,12 @@ final class ReplicaSettings {
                         : "点球后读取当前窗口的可见文字。此系统版本不支持单独截取应用窗口，识别不到的内容可手动补填。\n\n")
                         + "画面和识别原文不另存、不上传。点商家栏可选择店名或手动填写。核对后点「完成」入账。关闭此开关即停用悬浮球。",
                 checked -> setRecognition(AutoBooking.FLOATING, checked));
-        toggle(group, "film", "截屏自动记账", "在任意应用截屏后，从右下方询问是否记账。", enabled, true, checked -> {
-            AutoBooking.preferences(host).edit().putBoolean(AutoBooking.ENABLED, checked).apply();
-            build();
-            if (checked && !images) AutoBooking.requestImages(host);
-            else if (checked && !service) AutoBooking.openAccessibility(host);
-        });
+        recognitionOption(group, "film", "截屏自动记账",
+                "先在本机识别新截屏，发现明确的金额或商家信息时，才在右下方询问是否记账。",
+                enabled, true, AutoBooking.SCREENSHOT_DISCLOSURE, checked -> {
+                    AutoBooking.setScreenshots(host, checked);
+                    build();
+                });
 
         boolean cleanup = ScreenshotFolder.selected(host) != null;
         if (enabled || cleanup) {
@@ -386,7 +386,7 @@ final class ReplicaSettings {
                 service ? "已开启" : "去开启", () -> AutoBooking.openAccessibility(host),
                 (active || enabled || floating) && !service ? ORANGE : ink);
         if (enabled) {
-            link(permissions, "film", "照片访问", images ? "在系统相册中检测新保存的截屏。"
+            link(permissions, "film", "照片访问", images ? "在本机识别系统相册中新保存的截屏。"
                             : "截屏记账需要「允许所有照片」，仅选部分照片无法检测新截屏。",
                     images ? "已允许" : AutoBooking.partialImages(host) ? "部分允许" : "去授权",
                     () -> AutoBooking.requestImages(host), images ? ink : ORANGE);
@@ -402,7 +402,7 @@ final class ReplicaSettings {
             String time = AutoBookingService.lastCaptureTime();
             String help = watchingPages ? "主动识别已连接，可打开一笔微信支付账单试试。" : "";
             if (watchingFloating) help += "进入支持的应用即可看到右侧悬浮球。";
-            if (watchingScreenshots) help += time.isEmpty() ? "可以直接在本页截屏，检查是否弹出询问。"
+            if (watchingScreenshots) help += time.isEmpty() ? "可截取带有实付金额的账单，测试截屏记账。"
                     : "最近检测到截屏的时间为 " + time + "。";
             if (partial) help += !images && enabled ? "截屏记账还需照片权限。"
                     : (floating && !watchingFloating ? "悬浮球" : active && !watchingPages ? "主动识别" : "截屏记账")
@@ -424,7 +424,7 @@ final class ReplicaSettings {
         line(details, "floating", "悬浮球使用说明", "可拖动调整位置，点白条只会展开。点球识别后会打开核对表单，无法确定金额时请手动填写。"
                         + (supportsWindowCapture ? "文字不足时可读取当前窗口画面，不写入相册。" : "此系统版本仅支持文字识别。"),
                 "", null, null, false, ink, false);
-        line(details, "film", "手动截屏识别范围", "通过相册检测你保存的截屏，也支持小米系统的截屏预览信号。选择「是」后才在本机读取这张截图。截图和识别原文不会上传或另存。ML Kit 会向 Google 发送性能和使用统计。",
+        line(details, "film", "手动截屏识别范围", "开启后，手机解锁期间新保存的截屏会先在本机识别，可能包括聊天内容。没有明确的金额或商家信息时不提示。截图和识别原文不上传、不另存。ML Kit 会向 Google 发送性能和使用统计。",
                 "", null, null, false, ink, false);
         line(details, "book", "确认与保存", "主动识别提示中点「记账」直接保存，点「修改」可先调整。核对表单中点「完成」保存，返回或下拉顶部白条放弃。保存后，概览和日历会定位到入账日期。",
                 "", null, null, false, ink, false);
@@ -474,7 +474,7 @@ final class ReplicaSettings {
                         ? "将手机的「当前模式」改为「均衡模式」。此设置影响整部手机。"
                         : "在系统电池设置中关闭省电模式。此设置影响整部手机。",
                 saving ? "省电中" : "已关闭", () -> StabilitySettings.batterySaver(host), saving ? ORANGE : ink);
-        line(card(18), "info", "检查记账提示", "允许后台运行可能增加耗电。开启主动识别后，可打开微信支付的账单详情，停留几秒查看提示。开启截屏记账后，也可以在任意应用截屏测试。",
+        line(card(18), "info", "检查记账提示", "允许后台运行可能增加耗电。开启主动识别后，可打开微信支付的账单详情，停留几秒查看提示。开启截屏记账后，可截取带有实付金额的账单，等截图保存后查看提示。",
                 "", null, null, false, ink, false);
     }
 

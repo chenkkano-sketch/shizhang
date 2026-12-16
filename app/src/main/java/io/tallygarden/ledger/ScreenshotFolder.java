@@ -78,7 +78,7 @@ final class ScreenshotFolder {
         }
     }
 
-    // Runs on the OCR worker. Convert only the accepted row, never the most recent image.
+    // Snapshot the same row used for OCR. Only a confirmed save may request deletion.
     static ScreenshotCleanup identify(Context context, Uri image) {
         return identify(context, image, selected(context));
     }

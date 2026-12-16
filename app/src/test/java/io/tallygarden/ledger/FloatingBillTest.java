@@ -32,6 +32,76 @@ public class FloatingBillTest {
         require(JD, order.replace("实付款\n￥174.80", "实付总额：¥1,274.80"), "京东", "jd", 127480);
     }
 
+    private static String jdDelivery(String summary) {
+        return "完成\n已准时送达\n您的订单已签收\n自营 京东\n到手¥7.9 ¥11.9\n2元券\n到手¥28.11 ¥35.9\n"
+                + summary + "\n订单编号 1234567890123\n支付方式 银行卡支付\n全部订单信息\n更多 退款/售后";
+    }
+
+    @Test public void jdUsesOrderTotalAcrossRowsAndColumnsInsteadOfItemPricesOrSavings() {
+        for (String summary : new String[] {
+                "实付款 共减¥11.83 合计¥35.97 >",
+                "实付款\n共减\n￥11.83\n合计\n￥35.97\n>",
+                "实\n付\n款\n共\n减\n￥11.83\n合\n计\n￥\n3\n5\n.97\n〉",
+                "实付款\n共减 合计\n¥11.83 ¥35.97",
+                "实付款\n共减\n合计\n¥11.83\n¥35.97"
+        }) {
+            String order = jdDelivery(summary);
+            assertTrue(order, jdSafe(order));
+            PaymentPage page = require(JD, order, "京东", "jd", 3597);
+            assertFalse(page.bill.income);
+            assertEquals("shopping", page.categoryId);
+        }
+        require(JD, jdDelivery("商品合计 ¥47.80\n优惠合计 ¥11.83\n合计 ¥35.97\n实付款 ¥33.97"), "京东", "jd", 3397);
+    }
+
+    @Test public void jdSpokenPricesCanFillGapsButNotSupersedeReadableTotals() {
+        String visible = jdDelivery("实付款");
+        for (String summary : new String[] {
+                jdSpokenNode("实付款", "共减￥11.83，合计￥35.97"),
+                jdSpokenNode("合计", "￥35.97"), jdSpokenNode("35.97元", "合计"),
+                jdSpokenNode("实付款", "35.97元")
+        }) {
+            PaymentPage page = jdNodes(visible, jdDelivery(summary));
+            assertNotNull(summary, page);
+            assertEquals(summary, 3597, page.bill.cents);
+        }
+        assertEquals(3597, jdNodes(jdDelivery("实付款 ¥35.97"), jdDelivery("实付款 ¥700")).bill.cents);
+        assertNull(jdNodes(visible, jdDelivery("共减 ¥11.83")));
+        assertNull(jdNodes("订单列表\n" + visible, jdDelivery("实付款 ¥35.97")));
+        assertNull(jdNodes(visible, "请输入验证码\n" + jdDelivery("实付款 ¥35.97")));
+    }
+
+    @Test public void jdRechecksClippedTotalOnlyForTheSameOrderAndMatchingSuffix() {
+        String clipped = jdDelivery("实付款 共减¥11.83 合计¥5.97 〉");
+        assertNull(parse(JD, clipped));
+        assertEquals(3597, jdNodes(clipped, clipped.replace("合计¥5.97", "合计¥35.97")).bill.cents);
+        String order = "订单详情\n店铺名称：青禾文具店\n实付款 共减¥11.83 合计¥5.97\n订单编号 1234567890123";
+        String complete = order.replace("合计¥5.97", "合计¥35.97");
+        PaymentPage first = require(JD, order, "京东", "jd", 597);
+        assertTrue(verifyJdTotal(order, first));
+        assertEquals(3597, combine(JD, first, complete).bill.cents);
+        assertEquals(3597, jdNodes(order, complete).bill.cents);
+        assertSame(first, combine(JD, first, complete.replace("1234567890123", "1234567890124")));
+        assertSame(first, combine(JD, first, complete.replace("1234567890123", "")));
+        assertSame(first, combine(JD, first, complete.replace("35.97", "35.98")));
+        assertSame(first, combine(JD, first, complete.replace("共减¥11.83 合计", "")));
+        assertSame(first, combine(JD, first, "订单列表\n" + complete));
+        assertSame(first, combine(PDD, first, complete));
+    }
+
+    @Test public void jdRejectsMissingPaymentUnpaidAndOrderLists() {
+        for (String summary : new String[] {
+                "商品合计 ¥47.80", "优惠合计 ¥11.83", "实付款\n共减 ¥11.83", "实付款\n共减 合计\n¥11.83"
+        }) assertNull(summary, parse(JD, jdDelivery(summary)));
+        String paid = jdDelivery("实付款 共减¥11.83 合计¥35.97 >");
+        for (String prefix : new String[] {"待付款", "未支付", "全部订单", "订单列表", "筛选订单", "订单编号 1111111111111"}) {
+            assertNull(prefix, parse(JD, prefix + "\n" + paid));
+            assertFalse(prefix, jdSafe(prefix + "\n" + paid));
+        }
+        assertNull(parse(JD, "购物车\n合计 ¥35.97\n去结算"));
+        assertFalse(mayCapture("全部订单信息"));
+    }
+
     @Test public void pinduoduoLabelsAndGroupedDescriptions() {
         String order = "订单详情，拼单成功，春风生活旗舰店，商品金额，¥89.00，优惠券，-¥16.80，实付（含运费），￥72.20，待发货";
         PaymentPage page = require(PDD, order, "拼多多", "pinduoduo", 7220);

@@ -3,23 +3,12 @@ package io.tallygarden.ledger;
 import android.app.Dialog;
 import android.content.Context;
 import android.database.sqlite.SQLiteException;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.ContextThemeWrapper;
-import android.view.Gravity;
-import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.IOException;
 import java.time.LocalDate;
 import java.util.Collections;
 import java.util.List;
@@ -28,20 +17,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
-/** One accepted draft. Keep progress, review and pickers on the service's window token. */
+/** One accepted draft. Keep review and pickers on the service's window token. */
 final class AutoBookingOverlay extends ContextThemeWrapper {
-    private static final ExecutorService OCR = Executors.newSingleThreadExecutor();
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AutoBookingService service;
-    private final boolean quickAtPrompt;
     private final Runnable onClosed;
     private final ScreenshotReviewDialog dialog;
     private ScreenshotCleanup cleanup;
-    private final Runnable waitTimeout = this::stopWaiting;
-    private TextView progressLabel;
-    private TextView manual;
     private Dialog child;
-    private Future<?> work;
     private Future<?> merchantWork;
     private Ledger ledger;
     private List<Ledger.Entry> entries;
@@ -49,13 +33,8 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     private boolean closed;
 
     AutoBookingOverlay(AutoBookingService service, Runnable onClosed) {
-        this(service, MerchantCorrections.quickEnabled(service), onClosed);
-    }
-
-    AutoBookingOverlay(AutoBookingService service, boolean quickAtPrompt, Runnable onClosed) {
         super(service, R.style.AppTheme);
         this.service = service;
-        this.quickAtPrompt = quickAtPrompt;
         this.onClosed = onClosed;
         dialog = new ScreenshotReviewDialog(this);
         dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
@@ -89,22 +68,9 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         showEditor(page.bill, page, false);
     }
 
-    void show(Uri screenshot) {
-        Window window = dialog.getWindow();
-        if (screenshot == null) {
-            // Keep the system preview interactive while HyperOS finishes saving.
-            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
-            window.setLayout(-2, -2);
-        }
-        dialog.setContentView(progressView(screenshot == null));
-        if (!showDialog("截屏记账")) return;
-        if (screenshot == null) {
-            progressLabel.setText("正在等待系统保存截屏…");
-            main.postDelayed(waitTimeout, 12_000);
-        } else {
-            recognize(screenshot);
-        }
+    void showScreenshot(AutoBillParser.Result draft, ScreenshotCleanup source, boolean quick) {
+        if (draft.cents > 0) cleanup = source;
+        showEditor(draft, null, quick);
     }
 
     private boolean showDialog(String source) {
@@ -117,51 +83,6 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             close();
             return false;
         }
-    }
-
-    // Only the screenshot path creates a progress view and can accept a late image.
-    private boolean awaitingScreenshot() {
-        return !closed && progressLabel != null && work == null && ledger == null && dialog.isShowing();
-    }
-
-    void stopWaiting() {
-        if (!awaitingScreenshot()) return;
-        main.removeCallbacks(waitTimeout);
-        showEditor(new AutoBillParser.Result(0, "", false), null, false);
-    }
-
-    void recognize(Uri screenshot) {
-        if (!awaitingScreenshot()) return;
-        main.removeCallbacks(waitTimeout);
-        if (manual != null) manual.setVisibility(View.GONE);
-        progressLabel.setText("正在本机识别截屏…");
-        work = OCR.submit(() -> {
-            ScreenshotCleanup source = ScreenshotFolder.identify(getApplicationContext(), screenshot);
-            AutoBillParser.Result result;
-            boolean eligible = false;
-            try {
-                AutoBillOcr.Reading reading = AutoBillOcr.recognize(getApplicationContext(), screenshot);
-                String text = reading.text;
-                result = AutoBillParser.parse(text);
-                eligible = !reading.restoredDecimal && quickAtPrompt && MerchantCorrections.quickEnabled(this)
-                        && QuickExpenseText.eligible(text, result);
-                // Additional names are for review. They must never qualify an uncertain quick save.
-                AutoBillParser.Result enriched = MerchantSuggestions.enrich(PaymentPage.normalize(text), result);
-                eligible &= enriched.merchant.equals(result.merchant);
-                result = enriched;
-            } catch (IOException | RuntimeException | LinkageError unavailable) {
-                // A missing device-specific ML Kit native library must still allow manual entry.
-                result = new AutoBillParser.Result(0, "", false);
-            }
-            AutoBillParser.Result draft = result;
-            boolean clearExpense = eligible;
-            main.post(() -> {
-                // Cancellation and a completed recognition can already be queued together.
-                if (closed || !dialog.isShowing()) return;
-                if (draft.cents > 0) cleanup = source;
-                showEditor(draft, null, clearExpense);
-            });
-        });
     }
 
     void showChild(Dialog modal, Runnable show) {
@@ -178,42 +99,6 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         }
     }
 
-    private View progressView(boolean waiting) {
-        FrameLayout shade = new FrameLayout(this);
-        if (!waiting) {
-            shade.setBackgroundColor(0x33000000);
-            shade.setOnClickListener(view -> close());
-        }
-        LinearLayout message = new LinearLayout(this);
-        message.setGravity(Gravity.CENTER);
-        int unit = Math.round(8 * getResources().getDisplayMetrics().density);
-        message.setPadding(2 * unit, 2 * unit, 2 * unit, 2 * unit);
-        GradientDrawable background = new GradientDrawable();
-        background.setCornerRadius(3 * unit);
-        background.setColor(ThemeColors.surface(this, Color.WHITE));
-        message.setBackground(background);
-        message.addView(new ProgressBar(this), new LinearLayout.LayoutParams(3 * unit, 3 * unit));
-        progressLabel = new TextView(this);
-        progressLabel.setTextColor(ThemeColors.text(this, 0xff1b1b1d));
-        progressLabel.setPadding(unit, 0, 0, 0);
-        message.addView(progressLabel);
-        if (waiting) {
-            manual = new TextView(this);
-            manual.setText("手动填写");
-            manual.setTextColor(ThemeColors.text(this, 0xff0966e9));
-            manual.setPadding(2 * unit, 0, 0, 0);
-            manual.setGravity(Gravity.CENTER);
-            manual.setMinHeight(6 * unit);
-            manual.setOnClickListener(view -> stopWaiting());
-            message.setPadding(2 * unit, unit, 2 * unit, unit);
-            message.addView(manual);
-        }
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        position.bottomMargin = 8 * unit;
-        shade.addView(message, position);
-        return shade;
-    }
-
     private List<Ledger.Entry> entries() {
         if (entries == null) entries = ledger.entries();
         return entries;
@@ -223,7 +108,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         if (closed) return;
         if (merchantWork != null) merchantWork.cancel(true);
         Context app = getApplicationContext();
-        merchantWork = OCR.submit(() -> {
+        merchantWork = IO.submit(() -> {
             List<String> names;
             try (Ledger book = new Ledger(app, false)) {
                 names = MerchantSuggestions.recent(book.entries(), LedgerBackup.retainedTransactions(book.extras()),
@@ -239,7 +124,6 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
     }
 
     private AutoBillParser.Result prepareEditor(AutoBillParser.Result raw, PaymentPage page) {
-        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
         ledger = new Ledger(this, false);
         AutoBillParser.Result draft = MerchantCorrections.enabled(this)
                 ? MerchantNames.apply(ledger.getReadableDatabase(), raw) : raw;
@@ -291,7 +175,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
             close();
             return;
         }
-        if (quickAtPrompt && clearExpense && MerchantCorrections.quickEnabled(this)) {
+        if (clearExpense && MerchantCorrections.quickEnabled(this)) {
             boolean committed = false;
             try {
                 committed = editor.tryQuickSave(ledger, draft);
@@ -304,7 +188,7 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
                 return;
             }
         }
-        if (page != null && !showDialog(page.source)) return;
+        if (!showDialog(page == null ? "截屏记账" : page.source)) return;
         editor.showReview(dialog);
         if (draft.cents == 0) {
             Toast.makeText(this, "未能确定金额，请手动填写并核对商家和备注", Toast.LENGTH_LONG).show();
@@ -320,15 +204,13 @@ final class AutoBookingOverlay extends ContextThemeWrapper {
         cleanup = null;
         if (target != null) {
             Context app = getApplicationContext();
-            OCR.execute(() -> ScreenshotFolder.deleteUnchanged(app, target));
+            IO.execute(() -> ScreenshotFolder.deleteUnchanged(app, target));
         }
     }
 
     void close() {
         if (closed) return;
         closed = true;
-        main.removeCallbacks(waitTimeout);
-        if (work != null) work.cancel(true);
         if (merchantWork != null) merchantWork.cancel(true);
         if (child != null) child.dismiss();
         dialog.setOnDismissListener(null);

@@ -24,8 +24,8 @@ android {
         resValue 'string', 'auto_booking_service', ledgerLabel + ' · 自动记账'
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = '1.4.5'
+        versionCode = 38
+        versionName = '1.4.7'
     }
 
     compileOptions {

@@ -16,7 +16,7 @@ import android.provider.MediaStore.Images.Media;
 /** Watches new image metadata while unlocked. Never opens an image stream. */
 final class ScreenshotObserver extends ContentObserver {
     interface Listener {
-        void published(long id, long takenAt);
+        void published(long id);
     }
 
     private static final Uri IMAGES = Media.EXTERNAL_CONTENT_URI;
@@ -33,7 +33,7 @@ final class ScreenshotObserver extends ContentObserver {
     private final long entered = System.currentTimeMillis();
     private final Runnable scan = this::checkLatest;
     private volatile boolean closed;
-    private long lastAdded, lastId = -1, generation = -1;
+    private long lastAdded, lastTaken, lastId = -1, generation = -1;
     private int retry;
 
     ScreenshotObserver(Context context, Handler worker, Listener listener) {
@@ -97,14 +97,16 @@ final class ScreenshotObserver extends ContentObserver {
                 // Deleting the latest screenshot must not offer a previous one again.
                 if (added < lastAdded || (added == lastAdded && id <= lastId)) break;
                 String name = cursor.getString(1);
-                long taken = cursor.getLong(4);
+                long taken = ScreenshotRules.captureTime(name, cursor.getLong(4));
                 if (!ScreenshotRules.matches(name, cursor.getString(2),
                         scoped ? cursor.getString(5) : null, added, taken, entered, now)) continue;
+                // An older long screenshot can finish saving after a newer one.
+                if (taken > 0 && taken < lastTaken) continue;
                 lastAdded = added;
+                if (taken > 0) lastTaken = taken;
                 lastId = id;
-                long capturedAt = ScreenshotRules.captureTime(name, taken);
                 main.post(() -> {
-                    if (!closed) listener.published(id, capturedAt);
+                    if (!closed) listener.published(id);
                 });
                 return;
             }

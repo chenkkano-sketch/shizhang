@@ -22,11 +22,16 @@ import java.time.LocalDate;
 final class AutoBooking {
     private static final String SETTINGS = "auto_booking";
     static final int IMAGES_REQUEST = 415;
-    static final String ENABLED = "enabled";
+    private static final String LEGACY_SCREENSHOTS = "enabled";
+    static final String ENABLED = "recognize_screenshots";
     static final String ACTIVE = "recognize_payment_pages";
     static final String WINDOW_OCR = "payment_window_ocr";
     static final String FLOATING = "floating_bill";
     static final String PENDING_DAY = "last_saved_day";
+    static final String SCREENSHOT_DISCLOSURE =
+            "手机解锁时，盔盔记账会先在本机识别各应用新保存的截屏，可能包括聊天等私人内容。只有识别到明确的金额或商家信息，才会询问是否记账。\n\n"
+            + "需要照片访问权限和无障碍服务。截图和识别原文不会另存或上传。ML Kit 会向 Google 发送性能和使用统计。\n\n"
+            + "可随时在「设置 → 自动记账」关闭「截屏自动记账」，停止读取新截图。";
 
     // The service can save with the activity paused, still in focus, or not running at all.
     // Only a committed entry gets a landing date. Consume it once, even across a cold start.
@@ -54,6 +59,23 @@ final class AutoBooking {
 
     static boolean enabled(Context context) {
         return !DemoMode.enabled(context) && servicePreferences(context).getBoolean(ENABLED, false);
+    }
+
+    // The old switch allowed reading only after a tap. Offer the new opt-in once in the app.
+    static boolean takeLegacyScreenshotSetting(Context context) {
+        if (DemoMode.enabled(context)) return false;
+        SharedPreferences prefs = servicePreferences(context);
+        if (!prefs.getBoolean(LEGACY_SCREENSHOTS, false)) return false;
+        prefs.edit().remove(LEGACY_SCREENSHOTS).apply();
+        return !prefs.contains(ENABLED);
+    }
+
+    static void setScreenshots(Activity host, boolean enabled) {
+        if (DemoMode.enabled(host)) return;
+        servicePreferences(host).edit().putBoolean(ENABLED, enabled).apply();
+        if (!enabled) return;
+        if (!hasImages(host)) requestImages(host);
+        else if (!serviceEnabled(host)) openAccessibility(host);
     }
 
     static boolean active(Context context) {
